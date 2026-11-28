@@ -3712,10 +3712,10 @@ public enum Shell {
 
             let collector = OutputCollector()
             outPipe.fileHandleForReading.readabilityHandler = { handle in
-                collector.append(std: handle.availableData)
+                collector.consume(handle, channel: .stdout)
             }
             errPipe.fileHandleForReading.readabilityHandler = { handle in
-                collector.append(err: handle.availableData)
+                collector.consume(handle, channel: .stderr)
             }
 
             let watchdog = TimeoutWatchdog(seconds: timeout, process: process)
@@ -3723,11 +3723,13 @@ public enum Shell {
             let box = ContinuationBox(continuation)
             process.terminationHandler = { finished in
                 watchdog.cancel()
-                // Drain whatever the readability handlers have not yet observed.
-                collector.append(std: outPipe.fileHandleForReading.readDataToEndOfFile())
-                collector.append(err: errPipe.fileHandleForReading.readDataToEndOfFile())
+                // Clear both handlers before the final drain. Reading a
+                // FileHandle from here while its readability handler is still
+                // live is the race that drops the last bytes of a fast child.
                 outPipe.fileHandleForReading.readabilityHandler = nil
                 errPipe.fileHandleForReading.readabilityHandler = nil
+                collector.drain(outPipe.fileHandleForReading, channel: .stdout)
+                collector.drain(errPipe.fileHandleForReading, channel: .stderr)
                 let result = ShellResult(
                     exitCode: finished.terminationStatus,
                     stdout: collector.standardText,
@@ -3753,19 +3755,37 @@ public enum Shell {
 }
 
 /// Thread-safe stdout/stderr accumulator for `Pipe` readability handlers.
+/// Reads happen under the same lock that guards the buffers, so a handler
+/// invocation can never consume bytes and then lose the race to record them
+/// against the termination drain.
 final class OutputCollector: @unchecked Sendable {
+    enum Channel {
+        case stdout
+        case stderr
+    }
+
     private let lock = NSLock()
     private var standard = Data()
     private var error = Data()
 
-    func append(std data: Data) {
-        guard !data.isEmpty else { return }
-        lock.lock(); standard.append(data); lock.unlock()
+    func consume(_ handle: FileHandle, channel: Channel) {
+        lock.lock(); defer { lock.unlock() }
+        appendLocked(handle.availableData, to: channel)
     }
 
-    func append(err data: Data) {
+    func drain(_ handle: FileHandle, channel: Channel) {
+        lock.lock(); defer { lock.unlock() }
+        appendLocked(handle.readDataToEndOfFile(), to: channel)
+    }
+
+    private func appendLocked(_ data: Data, to channel: Channel) {
         guard !data.isEmpty else { return }
-        lock.lock(); error.append(data); lock.unlock()
+        switch channel {
+        case .stdout:
+            standard.append(data)
+        case .stderr:
+            error.append(data)
+        }
     }
 
     var standardText: String {
