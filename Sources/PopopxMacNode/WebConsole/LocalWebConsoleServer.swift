@@ -1462,6 +1462,41 @@ footer.app__foot{margin-top:var(--s5);padding-top:var(--s3);border-top:1px solid
 
   <div class="panel" style="margin-top:12px">
     <div class="panel__head">
+      <h3 data-i18n="dlTitle"></h3>
+      <span class="tag" id="dl-badge">—</span>
+    </div>
+    <p class="panel__sub" data-i18n="dlDesc"></p>
+    <div class="grid grid--stats" id="dl-stats"></div>
+    <p class="field__note mono" id="dl-state"></p>
+    <p class="field__note mono" id="dl-install"></p>
+    <hr class="hair">
+    <div class="grid grid--split">
+      <div class="stack">
+        <span class="field__label" data-i18n="dlPolicyTitle"></span>
+        <div id="dl-switch"></div>
+        <div id="dl-approval"></div>
+        <div class="fields" id="dl-fields"></div>
+        <p class="field__note" data-i18n="dlSwitchNote"></p>
+        <div class="btn-row" style="margin-top:8px">
+          <button class="btn btn--mini" onclick="PPX.dlDetect()" data-i18n="dlDetect"></button>
+          <button class="btn btn--tiny" onclick="PPX.dlControl('status')" data-i18n="cmpRefresh"></button>
+        </div>
+      </div>
+      <div class="stack">
+        <span class="field__label" data-i18n="dlToolsTitle"></span>
+        <div class="list" id="dl-tools"></div>
+        <p class="field__note" data-i18n="dlTierNote"></p>
+      </div>
+    </div>
+    <hr class="hair">
+    <p class="field__note" id="dl-boundary"></p>
+    <p class="field__note" id="dl-pii"></p>
+    <p class="field__note" id="dl-approval-policy"></p>
+    <p class="field__note" data-i18n="dlLangNote"></p>
+  </div>
+
+  <div class="panel" style="margin-top:12px">
+    <div class="panel__head">
       <h3 data-i18n="opTitle"></h3>
       <span class="tag" id="op-doctor-tag">—</span>
     </div>
@@ -1650,7 +1685,11 @@ var ROUTE = {
   // The compute card's one console-only path. The policy verbs persist to
   // settings; terminate / probe / purge never do, and every job verb runs on
   // the same manager the phone's `compute` namespace reaches.
-  computeControl: "/api/compute/control"
+  computeControl: "/api/compute/control",
+  // The optional Delistd connector's one console-only path: detect / enable /
+  // disable / status. Outbound erasure calls never come through here — they are
+  // proposals on the privacy ledger and run only after a phone approval.
+  delistdControl: "/api/delistd/control"
 };
 
 var LEVEL_GLYPH = { debug: "·", info: "›", notice: "•", success: "✓", warning: "!", error: "✕" };
@@ -2544,7 +2583,36 @@ var I18N = {
   cmpProbeNever: { zh: "尚未运行自检", en: "no self-check yet" },
   cmpFailed: { zh: "计算操作失败", en: "the compute action failed" },
   cmpTerminated: { zh: "已终止并清理", en: "terminated and cleaned up" },
-  cmpPolicySaved: { zh: "策略已保存", en: "policy saved" }
+  cmpPolicySaved: { zh: "策略已保存", en: "policy saved" },
+  /* ---- Optional Delistd connector: public data erasure ---- */
+  dlTitle: { zh: "公开数据擦除（Delistd 可选扩展）", en: "Public data erasure (optional Delistd extension)" },
+  dlDesc: { zh: "通过本机可选安装的 MIT 开源工具 delistd 扫描公开数据经纪商并提交 GDPR/CCPA 删除请求；Mac Node 不存储您的姓名与电话，每次外发均需手机端批准。", en: "Scan public data brokers and file GDPR/CCPA removal requests through the MIT-licensed delistd tool you install yourself; Mac Node stores neither your name nor your phone, and every outbound call needs phone approval." },
+  dlBadgeOn: { zh: "已开启", en: "on" },
+  dlBadgeOff: { zh: "已关闭", en: "off" },
+  dlBadgeMissing: { zh: "未安装", en: "not installed" },
+  dlStatInstalled: { zh: "本机安装", en: "Installed" },
+  dlStatInstalledNote: { zh: "只探测固定绝对路径", en: "fixed absolute paths only" },
+  dlStatPending: { zh: "待审批外发", en: "Pending calls" },
+  dlStatPendingNote: { zh: "逐次手机批准", en: "one phone approval each" },
+  dlStatApproval: { zh: "审批策略", en: "Approval" },
+  dlStatApprovalNote: { zh: "强制锁定", en: "always locked on" },
+  dlStatAuto: { zh: "自动群发", en: "Batch auto-send" },
+  dlStatAutoNote: { zh: "不存在", en: "does not exist" },
+  dlPolicyTitle: { zh: "连接器策略", en: "Connector policy" },
+  dlSwitch: { zh: "启用 Delistd 连接器", en: "Enable the Delistd connector" },
+  dlSwitchNote: { zh: "默认关闭；仅在你本机已安装 delistd 且手动开启时才写入一条 MCP 注册，不启动常驻进程。", en: "Off by default; only when delistd is installed on this Mac and you switch it on does it write one MCP registration. No daemon is started." },
+  dlApprovalLocked: { zh: "外发必须逐次手机批准（不可关闭）", en: "Outbound calls always need phone approval (locked on)" },
+  dlPathLabel: { zh: "二进制路径（可选）", en: "Binary path (optional)" },
+  dlPathNote: { zh: "留空则探测 go/bin、.local/bin 与 Homebrew 路径", en: "leave empty to probe go/bin, .local/bin and Homebrew locations" },
+  dlDetect: { zh: "重新检测", en: "Detect again" },
+  dlToolsTitle: { zh: "工具分级", en: "Tool tiers" },
+  dlTierRead: { zh: "只读", en: "read" },
+  dlTierWrite: { zh: "外发", en: "outbound" },
+  dlTierNote: { zh: "scan_brokers 与 check_removal_status 直接只读执行；send_gdpr_ccpa_request 与 submit_optout_form 一律拦截为待审批提案，未知工具按写类拒绝。", en: "scan_brokers and check_removal_status run as reads; send_gdpr_ccpa_request and submit_optout_form always become pending approvals, and unknown tools are refused as writes." },
+  dlSaved: { zh: "已保存", en: "saved" },
+  dlFailed: { zh: "Delistd 操作失败", en: "the Delistd action failed" },
+  dlNotInstalled: { zh: "未检测到 delistd，请先安装", en: "delistd was not found; install it first" },
+  dlLangNote: { zh: "本卡片覆盖六种目录（en、zh、zh-Hant 由 zh 派生、pt-BR、ko、ar），其余 15 语种回退英文。", en: "This card covers six catalogs (en, zh, zh-Hant derived from zh, pt-BR, ko, ar); the other 15 languages fall back to English." }
 };
 
 /* ------------------------------------------------------- locale registry */
@@ -5483,6 +5551,105 @@ function cmpControl(verb, taskID) {
     fail("cmpFailed", error);
   });
 }
+/* ---- Optional Delistd connector: public data erasure ---- */
+var DL_BUSY = false;
+function dlSnap() { return (S.snap && S.snap.delistd) || {}; }
+function renderDelistd() {
+  var snap = dlSnap(), badge = el("dl-badge");
+  if (badge) {
+    badge.textContent = !snap.installed ? t("dlBadgeMissing") : (snap.enabled ? t("dlBadgeOn") : t("dlBadgeOff"));
+    badge.className = "tag" + (!snap.installed ? " tag--warn" : snap.enabled ? " tag--ok" : " tag--off");
+  }
+  var stats = el("dl-stats");
+  if (stats) {
+    clear(stats);
+    stats.appendChild(statCard("dlStatInstalled", snap.installed ? t("yes") : t("no"), t("dlStatInstalledNote"), false));
+    stats.appendChild(statCard("dlStatPending", String(snap.pendingProposals || 0), t("dlStatPendingNote"), false));
+    stats.appendChild(statCard("dlStatApproval", t("dlBadgeOn"), t("dlStatApprovalNote"), false));
+    stats.appendChild(statCard("dlStatAuto", t("no"), t("dlStatAutoNote"), false));
+  }
+  setText("dl-state", String(snap.detail || "") + (snap.binaryPath ? " · " + String(snap.binaryPath) : ""));
+  var install = el("dl-install");
+  if (install) {
+    install.hidden = Boolean(snap.installed);
+    install.textContent = snap.installed ? "" : String(snap.installRecipe || "");
+  }
+  var tools = snap.tools || [], host = el("dl-tools");
+  if (host) {
+    clear(host);
+    tools.forEach(function (row) {
+      var outbound = String(row.safety || "") === "mutating";
+      host.appendChild(h("div", { cls: "list__row" }, [
+        h("span", { cls: "dot dot--" + (outbound ? "warn" : "ok") }),
+        h("span", { cls: "pv-line mono", text: String(row.name || "") }),
+        pvTag(outbound ? t("dlTierWrite") : t("dlTierRead"), outbound ? "warn" : "ok"),
+        h("span", { cls: "pv-meta", text: String(row.meaning || "") })
+      ]));
+    });
+  }
+  setText("dl-boundary", String(snap.boundary || ""));
+  setText("dl-pii", String(snap.piiPolicy || ""));
+  setText("dl-approval-policy", String(snap.approvalPolicy || ""));
+}
+function buildDelistdControls() {
+  var snap = dlSnap(), host = el("dl-switch"), approval = el("dl-approval"), fields = el("dl-fields");
+  if (host) {
+    clear(host);
+    var toggle = h("input", { type: "checkbox" });
+    toggle.checked = Boolean(snap.enabled);
+    toggle.disabled = !snap.installed && !snap.enabled;
+    toggle.addEventListener("change", function () { dlToggle(toggle.checked); });
+    host.appendChild(h("label", { cls: "check" }, [toggle, h("span", { text: t("dlSwitch") })]));
+  }
+  if (approval) {
+    clear(approval);
+    var locked = h("input", { type: "checkbox" });
+    locked.checked = true;
+    locked.disabled = true;
+    approval.appendChild(h("label", { cls: "check" }, [locked, h("span", { text: t("dlApprovalLocked") })]));
+  }
+  if (!fields) { return; }
+  clear(fields);
+  var pathInput = h("input", { type: "text", dir: "ltr", spellcheck: "false", value: String(snap.binaryPath || ""), placeholder: "/opt/homebrew/bin/delistd" });
+  fields.appendChild(fieldWrap("dlPathLabel", pathInput, note(t("dlPathNote"))));
+}
+function dlPost(json, done) {
+  api(ROUTE.delistdControl, { method: "POST", json: json }).then(function (report) {
+    DL_BUSY = false;
+    if (report && report.delistd) { S.snap.delistd = report.delistd; }
+    renderDelistd();
+    buildDelistdControls();
+    if (done) { done(report); }
+  }).catch(function (error) { DL_BUSY = false; fail("dlFailed", error); });
+}
+function dlToggle(on) {
+  if (DL_BUSY) { return; }
+  DL_BUSY = true;
+  var fields = el("dl-fields"), pathInput = fields ? fields.querySelector("input[type=text]") : null;
+  var binaryPath = pathInput ? String(pathInput.value || "").trim() : "";
+  dlPost({ verb: on ? "enable" : "disable", binaryPath: binaryPath }, function (report) {
+    var ok = Boolean(report && report.ok);
+    var outcome = String((report && report.outcome) || "");
+    toast(ok ? "ok" : "warn", String((report && report.detail)
+      || t(outcome === "not-installed" ? "dlNotInstalled" : ok ? "dlSaved" : "dlFailed")));
+    return refreshSnapshot(true);
+  });
+}
+function dlDetect() {
+  if (DL_BUSY) { return; }
+  DL_BUSY = true;
+  dlPost({ verb: "detect" }, function (report) {
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || t("dlSaved")));
+    return refreshSnapshot(true);
+  });
+}
+function dlControl(verb) {
+  if (DL_BUSY) { return; }
+  DL_BUSY = true;
+  dlPost({ verb: verb }, function (report) {
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || verb));
+  });
+}
 /* ---- Operations: doctor, sealed recall, voice memos, watchdog ---- */
 function opDoctorStateLabel(state) {
   if (state === "ok") { return t("opDoctorOk"); }
@@ -5687,6 +5854,8 @@ function renderStep5() {
   renderAssistantAudit();
   renderCompute();
   buildComputeControls();
+  renderDelistd();
+  buildDelistdControls();
   renderOperations();
   renderSaveBar();
 }
@@ -7020,6 +7189,9 @@ var PPX = {
   asAddRepair: asAddRepair,
   asRemoveRepair: asRemoveRepair,
   cmpControl: cmpControl,
+  dlDetect: dlDetect,
+  dlToggle: dlToggle,
+  dlControl: dlControl,
   opDoctor: opDoctor,
   opHistory: opHistory,
   opIndex: opIndex,
@@ -7824,6 +7996,25 @@ public actor LocalWebConsoleServer {
             )
             return try json(await facade.computeControl(control))
 
+        case ConsoleRoute.delistdControl:
+            // Console-only. The verb list is fixed here so the page cannot invent
+            // an action, and the path is length-capped before the connector sees
+            // it. Nothing in this route can send anything: an outbound call is a
+            // ledger proposal, approved only from the phone card.
+            let body: WEBDelistdControlRequest = try decode(WEBDelistdControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["detect", "enable", "disable", "status"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知 Delistd 指令 / unknown Delistd verb: \(verb)")
+            }
+            let binaryPath = (body.binaryPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard binaryPath.count <= 512 else {
+                throw WEBConsoleError.badEngine("路径过长 / the path is too long")
+            }
+            guard binaryPath.isEmpty || binaryPath.hasPrefix("/") else {
+                throw WEBConsoleError.badEngine("路径必须是绝对路径 / the path must be absolute")
+            }
+            return try json(await facade.delistdControl(DelistdControlRequest(verb: verb, binaryPath: binaryPath)))
+
         default:
             throw WEBConsoleError.notFound(path)
         }
@@ -8149,6 +8340,12 @@ public actor LocalWebConsoleServer {
         let enabled: Bool?
         let profile: String?
         let retention: String?
+    }
+    /// The Delistd card's control body: one fixed verb and, for `enable`, an
+    /// optional absolute path that the connector validates like any other.
+    struct WEBDelistdControlRequest: Codable {
+        let verb: String
+        let binaryPath: String?
     }
 
     struct WEBGodsEyeControlRequest: Codable { let verb: String }

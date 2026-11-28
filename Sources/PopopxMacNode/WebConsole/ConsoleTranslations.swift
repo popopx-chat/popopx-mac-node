@@ -895,6 +895,34 @@ cmpProbeNever	sem autoverificação ainda
 cmpFailed	a ação de computação falhou
 cmpTerminated	encerrado e limpo
 cmpPolicySaved	política salva
+dlTitle	Apagamento de dados públicos (extensão Delistd opcional)
+dlDesc	Verifique corretores de dados públicos e envie pedidos de remoção GDPR/CCPA pela ferramenta delistd de código aberto MIT que você instala neste Mac; o Mac Node não guarda seu nome nem seu telefone, e cada envio externo exige aprovação no telefone.
+dlBadgeOn	ativado
+dlBadgeOff	desativado
+dlBadgeMissing	não instalado
+dlStatInstalled	Instalado localmente
+dlStatInstalledNote	apenas caminhos absolutos fixos
+dlStatPending	Envios pendentes
+dlStatPendingNote	uma aprovação no telefone por envio
+dlStatApproval	Aprovação
+dlStatApprovalNote	sempre travada
+dlStatAuto	Envio automático em lote
+dlStatAutoNote	não existe
+dlPolicyTitle	Política do conector
+dlSwitch	Ativar o conector Delistd
+dlSwitchNote	Desativado por padrão; só quando o delistd está instalado neste Mac e você o ativa é gravado um registro MCP. Nenhum daemon é iniciado.
+dlApprovalLocked	Envios externos sempre exigem aprovação no telefone (não pode ser desligada)
+dlPathLabel	Caminho do binário (opcional)
+dlPathNote	deixe vazio para sondar go/bin, .local/bin e caminhos do Homebrew
+dlDetect	Detectar novamente
+dlToolsTitle	Níveis de ferramentas
+dlTierRead	leitura
+dlTierWrite	envio externo
+dlTierNote	scan_brokers e check_removal_status rodam como leitura; send_gdpr_ccpa_request e submit_optout_form sempre viram aprovações pendentes, e ferramentas desconhecidas são recusadas como escrita.
+dlSaved	salvo
+dlFailed	a ação do Delistd falhou
+dlNotInstalled	delistd não encontrado; instale primeiro
+dlLangNote	Este cartão cobre seis catálogos (en, zh, zh-Hant derivado de zh, pt-BR, ko, ar); os outros 15 idiomas usam o inglês.
 """#
 
     /// 한국어 — translated in full 2026-11-27.
@@ -1755,6 +1783,34 @@ cmpProbeNever	자체 점검 전
 cmpFailed	컴퓨트 작업 실패
 cmpTerminated	종료 및 정리됨
 cmpPolicySaved	정책 저장됨
+dlTitle	공개 데이터 삭제(선택형 Delistd 확장)
+dlDesc	직접 설치한 MIT 오픈소스 도구 delistd로 공개 데이터 브로커를 스캔하고 GDPR/CCPA 삭제 요청을 제출합니다. Mac Node는 이름과 전화번호를 저장하지 않으며, 모든 외부 전송은 휴대폰 승인이 필요합니다.
+dlBadgeOn	켜짐
+dlBadgeOff	꺼짐
+dlBadgeMissing	설치 안 됨
+dlStatInstalled	로컬 설치
+dlStatInstalledNote	고정 절대 경로만 확인
+dlStatPending	대기 중인 전송
+dlStatPendingNote	건당 휴대폰 승인
+dlStatApproval	승인
+dlStatApprovalNote	항상 잠김
+dlStatAuto	자동 일괄 전송
+dlStatAutoNote	존재하지 않음
+dlPolicyTitle	커넥터 정책
+dlSwitch	Delistd 커넥터 사용
+dlSwitchNote	기본값은 꺼짐이며, 이 Mac에 delistd가 설치되어 있고 직접 켤 때만 MCP 등록 한 건이 기록됩니다. 상주 프로세스는 시작되지 않습니다.
+dlApprovalLocked	외부 전송은 항상 휴대폰 승인이 필요합니다(끌 수 없음)
+dlPathLabel	바이너리 경로(선택)
+dlPathNote	비워 두면 go/bin, .local/bin 및 Homebrew 경로를 확인합니다
+dlDetect	다시 감지
+dlToolsTitle	도구 등급
+dlTierRead	읽기
+dlTierWrite	외부 전송
+dlTierNote	scan_brokers와 check_removal_status는 읽기로 실행되고, send_gdpr_ccpa_request와 submit_optout_form은 항상 승인 대기 제안이 되며, 알 수 없는 도구는 쓰기로 거부됩니다.
+dlSaved	저장됨
+dlFailed	Delistd 작업 실패
+dlNotInstalled	delistd를 찾지 못했습니다. 먼저 설치하세요
+dlLangNote	이 카드는 여섯 개 카탈로그(en, zh, zh-Hant는 zh에서 파생, pt-BR, ko, ar)를 다루며 나머지 15개 언어는 영어로 대체됩니다.
 """#
 
     /// العربية — translated in full 2026-11-27; the page flips to `dir="rtl"` for this catalog.
@@ -2615,5 +2671,33 @@ cmpProbeNever	لا تشخيص بعد
 cmpFailed	فشلت عملية الحوسبة
 cmpTerminated	أُنهي ونُظف
 cmpPolicySaved	حُفظت السياسة
+dlTitle	محو البيانات العامة (امتداد ⁨Delistd⁩ الاختياري)
+dlDesc	افحص وسطاء البيانات العامة وقدّم طلبات حذف ⁨GDPR/CCPA⁩ عبر أداة ⁨delistd⁩ مفتوحة المصدر برخصة ⁨MIT⁩ التي تنصّبها بنفسك على هذا الـ⁨Mac⁩؛ لا يخزّن ⁨Mac Node⁩ اسمك أو رقم هاتفك، وكل إرسال خارجي يتطلب موافقة الهاتف.
+dlBadgeOn	مفعّل
+dlBadgeOff	متوقف
+dlBadgeMissing	غير مثبّت
+dlStatInstalled	مثبّت محليًا
+dlStatInstalledNote	مسارات مطلقة ثابتة فقط
+dlStatPending	إرسالات معلّقة
+dlStatPendingNote	موافقة هاتف لكل إرسال
+dlStatApproval	الموافقة
+dlStatApprovalNote	مقفلة دائمًا
+dlStatAuto	إرسال جماعي تلقائي
+dlStatAutoNote	غير موجود
+dlPolicyTitle	سياسة الموصل
+dlSwitch	تفعيل موصل ⁨Delistd⁩
+dlSwitchNote	متوقف افتراضيًا؛ لا يُكتب سجل ⁨MCP⁩ إلا عند تثبيت ⁨delistd⁩ على هذا الـ⁨Mac⁩ وتفعيله يدويًا، ولا تبدأ أي عملية دائمة.
+dlApprovalLocked	الإرسال الخارجي يتطلب دائمًا موافقة الهاتف (لا يمكن إيقافها)
+dlPathLabel	مسار الملف التنفيذي (اختياري)
+dlPathNote	اتركه فارغًا لفحص مسارات ⁨go/bin⁩ و⁨.local/bin⁩ و⁨Homebrew⁩
+dlDetect	إعادة الكشف
+dlToolsTitle	تصنيف الأدوات
+dlTierRead	قراءة
+dlTierWrite	إرسال خارجي
+dlTierNote	تُنفَّذ ⁨scan_brokers⁩ و⁨check_removal_status⁩ كقراءة؛ و⁨send_gdpr_ccpa_request⁩ و⁨submit_optout_form⁩ تصبح دائمًا عروضًا معلّقة، والأدوات غير المعروفة تُرفض كتابةً.
+dlSaved	تم الحفظ
+dlFailed	فشل إجراء ⁨Delistd⁩
+dlNotInstalled	لم يتم العثور على ⁨delistd⁩؛ ثبّته أولًا
+dlLangNote	تغطي هذه البطاقة ستة كتالوجات (⁨en⁩، ⁨zh⁩، ⁨zh-Hant⁩ مشتق من ⁨zh⁩، ⁨pt-BR⁩، ⁨ko⁩، ⁨ar⁩) وتعود اللغات الخمس عشرة الأخرى إلى الإنجليزية.
 """#
 }

@@ -193,6 +193,10 @@ public actor NodeConsole: NodeConsoleFacade {
     /// off: the card has to be able to say *why* it is off, and the boot purge
     /// belongs to the same owner.
     private var compute: ComputeManager?
+    /// The optional Delistd connector. Built with the privacy stack on first
+    /// configuration and kept across saves so the detection cache survives. It owns
+    /// one registry entry and no process of its own.
+    private var delistd: DelistdConnector?
     /// Owns the one model pull the node allows at a time. It lives here, not in a
     /// browser tab: closing the console must not cancel a multi-gigabyte download,
     /// and every poll and every menu-bar read sees the same progress card.
@@ -237,7 +241,7 @@ public actor NodeConsole: NodeConsoleFacade {
         // The card's association is an MCP registration, so switching the card on is
         // also a decision to let the MCP tier run. The writer applies it once, where
         // it is visible in the settings document, not only in this process's memory.
-        let synchronised = Self.synchronisingGodsEyeMCP(current)
+        let synchronised = Self.synchronisingMCPTier(current)
         if synchronised != current {
             current = await settings.apply(synchronised)
         }
@@ -245,6 +249,7 @@ public actor NodeConsole: NodeConsoleFacade {
             from: current,
             nodeReference: Digest.short(Data(identity.nodeId.utf8), length: 8)
         )
+        await configureDelistd(from: current)
         await configureUpdates(from: current)
         await configureDiscover(from: current)
         await configureGodsEye(from: current)
@@ -443,7 +448,8 @@ public actor NodeConsole: NodeConsoleFacade {
         // effective config carries the switch even if a hand edit dropped it. The
         // settings writer persists the same decision on save.
         var effectiveHubs = hubs
-        if settings.godsEyeConfig.enabled, !effectiveHubs.allowMcpBridge {
+        if settings.godsEyeConfig.enabled || settings.delistdConfig.enabled,
+           !effectiveHubs.allowMcpBridge {
             effectiveHubs.allowMcpBridge = true
         }
         // The file is re-read on every settings save, never watched: an owner edits
@@ -480,17 +486,28 @@ public actor NodeConsole: NodeConsoleFacade {
         }
         let gateway = EventKitCalendarGateway()
         let executor = PrivacyExecutorHub(gateway: gateway, sandbox: sandbox)
+        let signer = PrivacyApprovalSigner.loadOrCreate(at: AppPaths.privacyApprovalKeyFile)
+        // The notifier holds the same signer the ledger does, so the card it pushes
+        // to the phone carries receipts this node will honour — and only for
+        // proposals of the optional Delistd connector.
         let ledger = PrivacyProposalLedger(
-            signer: PrivacyApprovalSigner.loadOrCreate(at: AppPaths.privacyApprovalKeyFile),
+            signer: signer,
             executor: executor,
-            notifier: PrivacyCenterNotifier(hub: hub),
+            notifier: PrivacyCenterNotifier(
+                hub: hub,
+                signer: signer,
+                deliver: { [weak self] result in
+                    guard let self else { return false }
+                    return await self.deliverDelistdProposalCard(result)
+                }
+            ),
             fileURL: AppPaths.privacyLedgerFile
         )
         await ledger.setNotificationsEnabled(bridges.notifyOnProposal)
         let secrets = HubSecrets.makeStore()
         let mcp = MCPBridge(
             registry: hubRegistry, ledger: ledger, config: effectiveHubs,
-            toolGate: GodsEyeViewToolGate()
+            toolGate: StrictestToolGate([GodsEyeViewToolGate(), DelistdToolGate()])
         )
         let smartHome = SmartHomeBridge(config: effectiveHubs, secrets: secrets, ledger: ledger)
         let calDav = CalDavBridge(config: effectiveHubs, secrets: secrets)
@@ -583,11 +600,12 @@ public actor NodeConsole: NodeConsoleFacade {
 
     // MARK: God's Eye View
 
-    /// Switches the card on ⇒ the MCP tier is available to carry the association.
-    /// The reverse is not implied: switching the card off leaves the owner's other
-    /// MCP servers exactly as they were.
-    private static func synchronisingGodsEyeMCP(_ settings: NodeSettings) -> NodeSettings {
-        guard settings.godsEyeConfig.enabled, !settings.hubs.allowMcpBridge else { return settings }
+    /// Switches the Gods Eye View card — or the optional Delistd connector — on ⇒ the
+    /// MCP tier is available to carry the association. The reverse is not implied:
+    /// switching either off leaves the owner's other MCP servers exactly as they were.
+    private static func synchronisingMCPTier(_ settings: NodeSettings) -> NodeSettings {
+        guard (settings.godsEyeConfig.enabled || settings.delistdConfig.enabled),
+              !settings.hubs.allowMcpBridge else { return settings }
         var hubs = settings.hubs
         hubs.allowMcpBridge = true
         return settings.withHubs(hubs)
@@ -758,6 +776,62 @@ public actor NodeConsole: NodeConsoleFacade {
     /// Resolved per call, because a settings save can rebuild the privacy stack
     /// (and with it the MCP bridge) without rebuilding the compute manager.
     private func currentMCPBridge() -> MCPBridge? { privacy?.mcp }
+
+    /// Pushes one Delistd approval card to the paired phone, mirroring
+    /// `deliverAssistantCard`: recorded locally, delivered on the privacy `mcp`
+    /// channel, and announced either way so an offline phone does not hide the card.
+    private func deliverDelistdProposalCard(_ result: CommandResult) async -> Bool {
+        record(result)
+        let delivered = await signaling.deliver(result, to: PrivacyToolNamespace.mcp.rawValue)
+        await hub.publish(
+            .system,
+            delivered
+                ? "Delistd 审批卡已推送手机 / the Delistd approval card reached the phone"
+                : "Delistd 审批卡待回传 / the Delistd card is queued in the outbox",
+            level: delivered ? .notice : .warning,
+            payload: ["card": .string(String(result.headline.prefix(80))), "delivered": .bool(delivered)]
+        )
+        return delivered
+    }
+
+    // MARK: Optional Delistd connector
+
+    /// Built once and re-applied on every save, like the other feature cards. The
+    /// connector owns one registry entry and nothing else — no process is started
+    /// here and none is started by the connector itself; the entry only makes the
+    /// four declared tools *reachable* through the existing MCP bridge.
+    private func configureDelistd(from settings: NodeSettings) async {
+        let config = settings.delistdConfig.normalised
+        let state: DelistdConnector.State
+        if let delistd {
+            state = await delistd.apply(config: config)
+        } else {
+            let connector = DelistdConnector(registry: hubRegistry)
+            delistd = connector
+            state = await connector.apply(config: config)
+        }
+        // Nothing registered ⇒ no channel. Without this a switched-off connector
+        // could keep a spawned delistd session answering from the bridge's cache.
+        if !state.registered {
+            await currentMCPBridge()?.disconnect(serverID: DelistdPolicy.connectorID)
+        }
+    }
+
+    private func delistdSnapshotValue(from settings: NodeSettings) async -> DelistdSnapshot {
+        let config = settings.delistdConfig.normalised
+        var pending = 0
+        if let ledger = privacy?.ledger {
+            pending = await ledger.pending()
+                .filter { $0.hubCall?.serverID == DelistdPolicy.connectorID }
+                .count
+        }
+        guard let delistd else {
+            return DelistdSnapshot.off(config, detection: DelistdConnector.Detection(
+                candidates: DelistdPolicy.defaultSearchPaths()
+            ), pending: pending)
+        }
+        return await delistd.snapshot(config: config, pendingProposals: pending)
+    }
 
     private func deliverComputeReceipt(_ receipt: ComputeErasureReceipt) async {
         let result = CommandResult(
@@ -1498,7 +1572,8 @@ public actor NodeConsole: NodeConsoleFacade {
             assistant: await assistantSnapshotValue(),
             watchdog: await watchdog?.card() ?? .disabled,
             model: await modelCardValue(saved: current),
-            compute: computeValue
+            compute: computeValue,
+            delistd: await delistdSnapshotValue(from: current)
         )
     }
 
@@ -1614,13 +1689,16 @@ public actor NodeConsole: NodeConsoleFacade {
         merged.ark.lastHeartbeatAt = existing.ark.lastHeartbeatAt
         merged.ark.releasedAt = existing.ark.releasedAt
         // The compute policy is owned by its own card route. A tab that was open
-        // before the owner changed it must not silently roll the policy back.
+        // before the owner changed it must not silently roll the policy back. Same
+        // for the Delistd connector: enable/disable belongs to its card.
         merged.compute = existing.compute
-        merged = Self.synchronisingGodsEyeMCP(merged)
+        merged.delistd = existing.delistd
+        merged = Self.synchronisingMCPTier(merged)
         let stored = await settings.apply(merged)
         // The bridges read their switches, directories and timezone out of the same
         // document, so saving it is the only way they change.
         await configurePrivacy(from: stored)
+        await configureDelistd(from: stored)
         await configureUpdates(from: stored)
         await configureDiscover(from: stored)
         // After the privacy stack: a save may have rebuilt it, and the Gods Eye
@@ -2003,6 +2081,97 @@ public actor NodeConsole: NodeConsoleFacade {
                 "未知计算操作 / unknown compute verb: \(request.verb)", verb: request.verb,
                 snapshot: await compute.snapshot()
             )
+        }
+    }
+
+    // MARK: NodeConsoleFacade — optional Delistd connector
+
+    /// One owner click on the Delistd card. `enable` requires a detected binary: an
+    /// enabled connector without one would register nothing, so the click is refused
+    /// with the install recipe instead of persisting a switch that cannot act.
+    /// `disable` unregisters the entry and voids this connector's pending proposals —
+    /// nobody approves a send for a card that is off.
+    public func delistdControl(_ request: DelistdControlRequest) async -> DelistdControlReport {
+        let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let current = await settings.current()
+        guard let delistd else {
+            return .refused(verb, "Delistd 连接器未装配 / the Delistd connector is not assembled")
+        }
+        switch verb {
+        case "status":
+            return DelistdControlReport(
+                ok: true, verb: verb, outcome: "status", detail: "已刷新 / refreshed",
+                delistd: await delistdSnapshotValue(from: current)
+            )
+        case "detect":
+            await delistd.apply(config: current.delistdConfig)
+            let snapshot = await delistdSnapshotValue(from: current)
+            return DelistdControlReport(
+                ok: true, verb: verb, outcome: "detected",
+                detail: snapshot.detail, delistd: snapshot
+            )
+        case "enable":
+            var config = current.delistdConfig.normalised
+            if !request.binaryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                config.binaryPath = request.binaryPath
+            }
+            config.enabled = true
+            let state = await delistd.apply(config: config)
+            guard state.detection.installed else {
+                // Not installed: keep the stored document exactly as it was. Flipping
+                // it on anyway would leave a switch that reads "on" while nothing is
+                // registered — the card's most confusing possible state.
+                await delistd.apply(config: current.delistdConfig)
+                let snapshot = await delistdSnapshotValue(from: current)
+                return DelistdControlReport(
+                    ok: false, verb: verb, outcome: "not-installed",
+                    detail: state.detail.isEmpty
+                        ? "未检测到 delistd，连接器保持关闭 / delistd was not found; the connector stays off"
+                        : state.detail,
+                    delistd: snapshot
+                )
+            }
+            let stored = await settings.apply(Self.synchronisingMCPTier(current.withDelistd(config.normalised)))
+            // The MCP tier may only now become constructible (Delistd being the sole
+            // feature that needs it), so the privacy stack is reconfigured before the
+            // connector re-applies against the freshly reloaded registry.
+            await configurePrivacy(from: stored)
+            await configureDelistd(from: stored)
+            await hub.publish(
+                .settings,
+                "Delistd 连接器已开启 / the Delistd connector is on",
+                level: .success,
+                payload: ["enabled": .bool(true), "path": .string(state.detection.path)]
+            )
+            return DelistdControlReport(
+                ok: true, verb: verb, outcome: "enabled",
+                detail: "已注册本机 delistd；外发仍需逐次手机批准 / registered; outbound still needs per-call phone approval",
+                delistd: await delistdSnapshotValue(from: await settings.current())
+            )
+        case "disable":
+            var config = current.delistdConfig
+            config.enabled = false
+            let stored = await settings.apply(current.withDelistd(config.normalised))
+            await configureDelistd(from: stored)
+            let voided = await privacy?.ledger.cancelPendingProposals(
+                domain: .mcp, serverID: DelistdPolicy.connectorID,
+                reason: "Delistd 连接器已关闭 / the Delistd connector was switched off"
+            ) ?? 0
+            await hub.publish(
+                .settings,
+                "Delistd 连接器已关闭 / the Delistd connector is off",
+                level: .notice,
+                payload: ["enabled": .bool(false), "voided": .int(voided)]
+            )
+            return DelistdControlReport(
+                ok: true, verb: verb, outcome: "disabled",
+                detail: voided > 0
+                    ? "已取消 \(voided) 个待审批提案 / \(voided) pending proposal(s) voided"
+                    : "已从 mcp_servers.json 移除条目 / the registry entry was removed",
+                delistd: await delistdSnapshotValue(from: await settings.current())
+            )
+        default:
+            return .refused(verb, "未知 Delistd 操作 / unknown Delistd verb: \(request.verb)")
         }
     }
 

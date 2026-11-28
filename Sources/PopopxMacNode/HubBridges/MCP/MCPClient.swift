@@ -131,12 +131,18 @@ public actor MCPClient {
     /// tool through the proposal ledger instead of calling this.** The guard below is
     /// defence in depth for the case where a caller forgets: `allowMutating` is a parameter
     /// that only the ledger's executor passes, after a 「批准」.
+    ///
+    /// `declaredReadOnly` is the gate-owned seam: `MCPBridge` sets it only after a gate
+    /// that defines the connector's contract named the tool a read, so a server that
+    /// sends no `readOnlyHint` does not demote its own read tool to a proposal. The
+    /// client cannot verify a gate, so the default stays `false`.
     public func call(
         name: String,
         arguments: [String: JSONValue],
-        allowMutating: Bool = false
+        allowMutating: Bool = false,
+        declaredReadOnly: Bool = false
     ) async -> Result<MCPToolResult, MCPRpcError> {
-        if !allowMutating, await safety(for: name) == .mutating {
+        if !allowMutating, !declaredReadOnly, await safety(for: name) == .mutating {
             return .failure(.invalidResponse("tool \(name) is not read-only; it requires an approved proposal"))
         }
         return await performCall(name: name, arguments: arguments)

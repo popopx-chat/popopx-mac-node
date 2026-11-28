@@ -26,12 +26,26 @@ import Foundation
 
 /// A bridge-specific second opinion on a tool's tier.
 ///
-/// The contract is one-way: the bridge takes the stricter of this answer and the
-/// server's own hint, so a gate can turn a read into a write but never the reverse.
-/// It exists because one integration (God's Eye View) has a canvas where `mark_route`
-/// is a shared write even when a server advertises it as a harmless operation.
+/// `effectiveSafety` is one-way: the bridge takes the stricter of that answer and
+/// the server's own hint, so a gate can turn a read into a write but never the
+/// reverse. It exists because one integration (God's Eye View) has a canvas where
+/// `mark_route` is a shared write even when a server advertises it as a harmless
+/// operation.
+///
+/// `declaredSafety` is the opposite seam, deliberately narrow: a gate that defines
+/// a connector's whole contract (the Delistd template's four named tools) may name
+/// the tier exactly — otherwise a read-only scan tool would be proposed as a write
+/// merely because the vendor server sends no `readOnlyHint`. It only applies to
+/// servers the gate claims, and `StrictestToolGate` lets any other gate veto a
+/// loosening with `.mutating`.
 public protocol MCPToolGate: Sendable {
     func effectiveSafety(serverID: String, tool: MCPTool) -> MCPToolSafety
+    /// A per-call refusal the gate wants before anything runs or is proposed. The
+    /// default in `DelistdPolicy.swift` answers nil; a gate that inspects arguments
+    /// (the Delistd PII wall) overrides it. A default that says "no opinion" keeps
+    /// existing conformers source-compatible without letting them see arguments.
+    func refusal(serverID: String, toolName: String, arguments: [String: JSONValue]) -> String?
+    func declaredSafety(serverID: String, tool: MCPTool) -> MCPToolSafety?
 }
 
 /// The console's row for one registered server.
@@ -289,6 +303,20 @@ public actor MCPBridge {
             ))
             return .refused("该工具未在 allowedTools 中勾选 / tool is not in this server's allow-list: \(tool.name)")
         }
+        // A gate may refuse the *arguments* before anything is proposed or executed.
+        // Placed after the allow-list so the audit line names the sharper refusal,
+        // and before the payload so a refused call never reaches a card the owner
+        // would then have to judge.
+        if let gate = toolGate,
+           let reason = gate.refusal(serverID: serverID, toolName: tool.name, arguments: arguments) {
+            await ledger.record(PrivacyAuditEntry(
+                domain: PrivacyDomain.mcp.rawValue,
+                action: PrivacyProposalAction.invoke.rawValue,
+                outcome: "refused",
+                detail: "gated \(serverID)/\(tool.name)"
+            ))
+            return .refused(reason)
+        }
 
         let payload = HubCallPayload(
             kind: .mcpTool,
@@ -299,7 +327,10 @@ public actor MCPBridge {
         )
 
         if tier == .readOnly {
-            guard let result = await run(payload: payload, allowMutating: false) else {
+            // If a gate owned this tier (rather than the server's own hint), the client's
+            // hint-based guard must be told, or a hint-less vendor read is refused twice.
+            let declared = toolGate?.declaredSafety(serverID: serverID, tool: tool) == .readOnly
+            guard let result = await run(payload: payload, allowMutating: false, declaredReadOnly: declared) else {
                 return .refused("调用失败 / the call failed: \(lastFailureText())")
             }
             await ledger.record(PrivacyAuditEntry(
@@ -342,7 +373,20 @@ public actor MCPBridge {
         guard config.allowMcpBridge else {
             return PrivacyExecution(ok: false, message: "MCP 桥接已关闭 / the MCP bridge was switched off")
         }
-        guard let result = await run(payload: payload, allowMutating: true) else {
+        // Defense in depth: the arguments were judged when the proposal was minted,
+        // but the card sat on a phone for up to fifteen minutes. Re-ask the gate so a
+        // receipt for a call that later became inadmissible executes nothing.
+        if let gate = toolGate,
+           let reason = gate.refusal(serverID: payload.serverID, toolName: payload.target, arguments: payload.arguments) {
+            await ledger.record(PrivacyAuditEntry(
+                domain: PrivacyDomain.mcp.rawValue,
+                action: PrivacyProposalAction.invoke.rawValue,
+                outcome: "refused",
+                detail: "gated at execution \(payload.serverID)/\(payload.target)"
+            ))
+            return PrivacyExecution(ok: false, message: reason)
+        }
+        guard let result = await run(payload: payload, allowMutating: true, declaredReadOnly: false) else {
             return PrivacyExecution(ok: false, message: "执行失败 / execution failed: \(lastFailureText())")
         }
         await ledger.record(PrivacyAuditEntry(
@@ -404,6 +448,12 @@ public actor MCPBridge {
 
     /// The stricter of the server's own hint and any bridge-specific gate.
     private func safety(of tool: MCPTool, serverID: String) -> MCPToolSafety {
+        // A gate that owns the connector's contract names the tier exactly; both
+        // directions are its call (`send_*` stays a write, `scan_brokers` stays a
+        // read even with no annotation from the server).
+        if let declared = toolGate?.declaredSafety(serverID: serverID, tool: tool) {
+            return declared
+        }
         guard let toolGate else { return tool.safety }
         let gated = toolGate.effectiveSafety(serverID: serverID, tool: tool)
         if tool.safety == .mutating || gated == .mutating { return .mutating }
@@ -437,14 +487,19 @@ public actor MCPBridge {
     /// Runs a payload. `allowMutating` is true only from the approved path; `MCPClient`
     /// refuses the call itself if the tier and the flag disagree, so a read-only path
     /// cannot reach a mutating tool by mislabelling it.
-    private func run(payload: HubCallPayload, allowMutating: Bool) async -> MCPToolResult? {
+    private func run(
+        payload: HubCallPayload,
+        allowMutating: Bool,
+        declaredReadOnly: Bool
+    ) async -> MCPToolResult? {
         let allowed = await registry.allowedCommands
         guard let spec = await registry.server(id: payload.serverID),
               let client = await client(for: spec, allowed: allowed) else {
             lastFailure = "无法建立会话 / no session could be opened for \(payload.serverID)"
             return nil
         }
-        switch await client.call(name: payload.target, arguments: payload.arguments, allowMutating: allowMutating) {
+        switch await client.call(name: payload.target, arguments: payload.arguments,
+                                  allowMutating: allowMutating, declaredReadOnly: declaredReadOnly) {
         case let .success(result):
             lastFailure = ""
             return result

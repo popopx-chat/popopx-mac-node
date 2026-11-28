@@ -696,12 +696,14 @@ public actor PrivacyProposalLedger {
 
     /// Clears every proposal and returns how many were dropped. Used when the owner
     /// turns a bridge off: a proposal that can no longer be honored must not stay
-    /// approvable.
+    /// approvable. `serverID` narrows the sweep to one MCP connector, so switching
+    /// Delistd off does not void an unrelated server's pending call.
     @discardableResult
-    public func cancelPendingProposals(domain: PrivacyDomain? = nil, reason: String = "") -> Int {
+    public func cancelPendingProposals(domain: PrivacyDomain? = nil, serverID: String? = nil, reason: String = "") -> Int {
         var dropped = 0
         for (id, proposal) in proposals where proposal.isPending {
             guard domain == nil || domain == proposal.domain else { continue }
+            if let serverID, proposal.hubCall?.serverID != serverID { continue }
             var closed = proposal
             closed.state = .rejected
             closed.resolvedAt = Date()

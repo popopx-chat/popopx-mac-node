@@ -2142,6 +2142,9 @@ public struct NodeSettings: Codable, Sendable, Equatable {
     /// Ephemeral compute workspaces. Optional so a document from an earlier
     /// build still decodes; absent reads as disabled.
     public var compute: ComputeConfig?
+    /// Optional Delistd connector. Optional like every other feature document:
+    /// absent reads as off, and the gate policy is pinned by `DelistdConfig`.
+    public var delistd: DelistdConfig?
     public var revision: Int
     public var updatedAt: Date
 
@@ -2170,6 +2173,7 @@ public struct NodeSettings: Codable, Sendable, Equatable {
         godsEye: GodsEyeViewConfig? = nil,
         assistant: AssistantConfig? = nil,
         compute: ComputeConfig? = nil,
+        delistd: DelistdConfig? = nil,
         revision: Int = 0,
         updatedAt: Date = Date()
     ) {
@@ -2197,6 +2201,7 @@ public struct NodeSettings: Codable, Sendable, Equatable {
         self.godsEye = godsEye
         self.assistant = assistant
         self.compute = compute
+        self.delistd = delistd
         self.revision = revision
         self.updatedAt = updatedAt
     }
@@ -2286,6 +2291,15 @@ public struct NodeSettings: Codable, Sendable, Equatable {
     public func withCompute(_ config: ComputeConfig) -> NodeSettings {
         var copy = self
         copy.compute = config
+        return copy
+    }
+
+    /// The Delistd connector, read like every other feature: absent means off.
+    public var delistdConfig: DelistdConfig { delistd ?? .disabled }
+
+    public func withDelistd(_ config: DelistdConfig) -> NodeSettings {
+        var copy = self
+        copy.delistd = config
         return copy
     }
 
@@ -2966,6 +2980,7 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
     public var watchdog: SystemWatchdogCard
     public var model: LocalModelCard
     public var compute: ComputeSnapshot
+    public var delistd: DelistdSnapshot
 
     public init(
         node: NodeIdentity,
@@ -2993,7 +3008,8 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
         assistant: AssistantSnapshot = .empty,
         watchdog: SystemWatchdogCard = .disabled,
         model: LocalModelCard = .idle,
-        compute: ComputeSnapshot = .disabled
+        compute: ComputeSnapshot = .disabled,
+        delistd: DelistdSnapshot = .disabled
     ) {
         self.node = node
         self.version = NodeVersion.current.semanticString
@@ -3023,6 +3039,7 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
         self.watchdog = watchdog
         self.model = model
         self.compute = compute
+        self.delistd = delistd
     }
 }
 
@@ -4027,6 +4044,10 @@ public protocol NodeConsoleFacade: Sendable {
     /// `terminate`. The manager checks the policy inside, so a facade cannot
     /// answer an action the node was not authorized to run.
     func computeControl(_ request: ComputeControlRequest) async -> ComputeControlReport
+    /// One owner click on the Delistd card: `detect`, `status`, `enable` or
+    /// `disable`. There is deliberately no "send now" verb: outbound calls can only
+    /// become proposals.
+    func delistdControl(_ request: DelistdControlRequest) async -> DelistdControlReport
 }
 
 public extension NodeConsoleFacade {
@@ -4165,6 +4186,16 @@ public extension NodeConsoleFacade {
             compute: .disabled
         )
     }
+
+    func delistdControl(_ request: DelistdControlRequest) async -> DelistdControlReport {
+        DelistdControlReport(
+            ok: false,
+            verb: request.verb,
+            outcome: "refused",
+            detail: "本节点没有 Delistd 连接器 / this facade has no Delistd connector",
+            delistd: .disabled
+        )
+    }
 }
 
 // MARK: - Console API paths
@@ -4264,6 +4295,10 @@ public enum ConsoleRoute {
     /// terminate. The phone's `compute` namespace is the second entry point and
     /// shares the same manager.
     public static let computeControl = "/api/compute/control"
+    /// Console-only: the optional Delistd connector's detect / enable / disable /
+    /// status. Registration goes through `config/mcp_servers.json`; outbound calls
+    /// still go through the privacy ledger's approval routes, never through here.
+    public static let delistdControl = "/api/delistd/control"
 
     /// `/v1/tools/{domain}/proposals/{id}/{verb}` — the approval gate, addressed by
     /// proposal id.
@@ -4293,7 +4328,7 @@ public enum ConsoleRoute {
         godsEyeControl, godsEyeCredential,
         assistantControl, assistantDecision, assistantMailCredential,
         assistantDoctor, assistantHistory, watchdogControl,
-        modelControl, computeControl
+        modelControl, computeControl, delistdControl
     ]
 
     /// The tool endpoints, kept out of `all` because `all` is the SPA surface the
