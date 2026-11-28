@@ -35,7 +35,7 @@ jobs:
 
     steps:
       - name: Checkout · 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -54,7 +54,7 @@ jobs:
           swift --version
 
       - name: Cache SwiftPM · 缓存 .build
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .build
           key: ${{ runner.os }}-spm-${{ runner.arch }}-${{ hashFiles('Package.swift', '**/Package.resolved') }}
