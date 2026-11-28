@@ -1,0 +1,69 @@
+name: CI · POPOPX Mac Node
+
+# POPOPX Mac Node — 推送或 PR 合入 main 时的编译与单元测试门禁。
+# Build and test gate for pushes and pull requests to main.
+#
+# 只运行 swift build --build-tests 与 swift test；不触碰证书、签名、公证
+# 与发布资产。发版仍由 release.yml 负责（仅 v* 标签或 workflow_dispatch），
+# 两个工作流互不依赖。
+# This workflow never touches signing certificates, notarization or release
+# assets; releasing stays in release.yml and the two workflows are independent.
+#
+# Copyright (C) 2026 POPOPX Chat
+# SPDX-License-Identifier: AGPL-3.0-only
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: Build and test (macOS 15 / Apple Silicon)
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout · 检出代码
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode · 选择稳定版工具链
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Toolchain report · 工具链自检
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          xcodebuild -version || true
+          xcrun --sdk macosx --show-sdk-version
+          swift --version
+
+      - name: Cache SwiftPM · 缓存 .build
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-spm-${{ runner.arch }}-${{ hashFiles('Package.swift', '**/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-${{ runner.arch }}-
+            ${{ runner.os }}-spm-
+
+      - name: Build tests · 编译测试目标
+        run: swift build --build-tests
+
+      - name: Test · 单元测试
+        run: swift test
