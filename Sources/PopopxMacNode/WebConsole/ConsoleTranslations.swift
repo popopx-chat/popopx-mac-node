@@ -837,6 +837,64 @@ opWatchIdle	Nenhuma verificação registrada ainda
 opWatchNote	O LaunchAgent usa argv fixos de loopback; saídas inesperadas reiniciam com backoff exponencial, e os alertas são deduplicados por 30 minutos e enviados ao celular.
 opWatchInstalled	instalado
 opWatchAbsent	não instalado
+cmpTitle	Executor de computação · espaços isolados
+cmpDesc	Um espaço de trabalho isolado por tarefa: o token de capacidade é a única chave e o espaço é destruído com a tarefa; sem shell nem Process, e as leituras nunca saem do espaço.
+cmpLangNote	Este cartão cobre seis catálogos (en, zh, zh-Hant derivado do zh, pt-BR, ko, ar); os outros 15 idiomas recorrem ao inglês.
+cmpBadgeOn	ativado
+cmpBadgeOff	desativado
+cmpStatActive	Espaços ativos
+cmpStatActiveNote	em execução
+cmpStatQueued	Na fila
+cmpStatQueuedNote	aguardando uma vaga
+cmpStatWorkers	Executores
+cmpStatWorkersNote	prontos
+cmpStatZero	Retenção zero
+cmpStatZeroNote	sobrescrito ao terminar
+cmpProbe	Verificar executor
+cmpRefresh	Atualizar estado
+cmpPurge	Limpar resíduos
+cmpProbeNote	A autoverificação faz um ciclo real de criar, resumir e apagar e assina o recibo com a chave do cofre.
+cmpPolicyTitle	Política de execução
+cmpPolicyNote	Desativado por padrão; a política é gravada em config/settings.json na hora. Os limites seguem o perfil: 2 ou 4 simultâneos, 512 MiB ou 2 GiB por espaço, 15 ou 60 minutos.
+cmpSwitch	Ativar o executor de computação
+cmpProfile	Perfil de recursos
+cmpProfilePersonal	Nó pessoal
+cmpProfileDedicated	Trabalhador dedicado
+cmpRetention	Retenção padrão
+cmpRetainZero	Retenção zero (sobrescrever)
+cmpRetainSession	Apagar ao terminar
+cmpRetainRetained	Manter o resultado
+cmpWorkersTitle	Estado dos executores
+cmpWorkersNote	O modelo local usa Ollama em 127.0.0.1; a automação aceita apenas ferramentas MCP somente leitura, e ferramentas de escrita são recusadas sem proposta.
+cmpWorkerFile	Tarefa de arquivo
+cmpWorkerModel	Modelo local
+cmpWorkerAutomation	Automação (MCP somente leitura)
+cmpStateReady	pronto
+cmpStateOff	desligado
+cmpStateLightweight	modo leve
+cmpStateUnavailable	indisponível
+cmpJobsTitle	Tarefas e tokens
+cmpJobsIdle	Nenhuma tarefa registrada ainda
+cmpJobsNote	Só o resumo do token é guardado; expiração ou revogação o encerram, e conclusão, falha ou cancelamento revogam o acesso na hora.
+cmpStatusQueued	na fila
+cmpStatusRunning	em execução
+cmpStatusCompleted	concluída
+cmpStatusFailed	falhou
+cmpStatusCancelled	cancelada
+cmpJobTerminate	Encerrar e apagar
+cmpJobToken	token restante
+cmpJobFiles	arquivos
+cmpErasureTitle	Recibos de apagamento
+cmpErasureNote	Cada recibo cobre o resumo do manifesto e é assinado com HMAC-SHA256; os últimos 64 ficam em ledger/compute.json.
+cmpErasureIdle	Nenhum recibo ainda
+cmpErasureRemoved	apagado
+cmpErasureKept	mantido
+cmpProbeOk	autoverificação aprovada
+cmpProbeFailed	autoverificação falhou
+cmpProbeNever	sem autoverificação ainda
+cmpFailed	a ação de computação falhou
+cmpTerminated	encerrado e limpo
+cmpPolicySaved	política salva
 """#
 
     /// 한국어 — translated in full 2026-11-27.
@@ -1639,6 +1697,64 @@ opWatchIdle	아직 기록된 점검 없음
 opWatchNote	LaunchAgent는 고정된 루프백 argv를 사용합니다. 예기치 않은 종료는 지수 백오프로 재시작하며, 알림은 30분간 중복 제거되어 휴대폰으로 전송됩니다.
 opWatchInstalled	설치됨
 opWatchAbsent	설치 안 됨
+cmpTitle	컴퓨트 실행기 · 격리 작업 공간
+cmpDesc	작업마다 격리된 작업 공간 하나: 능력 토큰이 유일한 열쇠이며 작업과 함께 공간이 소각됩니다. shell과 Process는 없고 읽기는 작업 공간을 벗어나지 않습니다.
+cmpLangNote	이 카드는 여섯 개 카탈로그(en, zh, zh에서 파생된 zh-Hant, pt-BR, ko, ar)를 제공하며 나머지 15개 언어는 영어로 대체됩니다.
+cmpBadgeOn	켜짐
+cmpBadgeOff	꺼짐
+cmpStatActive	활성 작업 공간
+cmpStatActiveNote	실행 중
+cmpStatQueued	대기열
+cmpStatQueuedNote	슬롯 대기 중
+cmpStatWorkers	작업자
+cmpStatWorkersNote	준비됨
+cmpStatZero	제로 보존
+cmpStatZeroNote	종료 시 덮어쓰기
+cmpProbe	실행기 검증
+cmpRefresh	상태 새로고침
+cmpPurge	잔여물 정리
+cmpProbeNote	자체 점검은 실제 생성, 요약, 삭제 왕복을 수행하고 보관 키로 영수증에 서명합니다.
+cmpPolicyTitle	실행 정책
+cmpPolicyNote	기본은 꺼짐이며 정책은 즉시 config/settings.json에 기록됩니다. 상한은 등급을 따릅니다: 동시 2 또는 4, 작업 공간당 512 MiB 또는 2 GiB, 실행 15 또는 60분.
+cmpSwitch	컴퓨트 실행기 켜기
+cmpProfile	자원 등급
+cmpProfilePersonal	개인 노드
+cmpProfileDedicated	전용 작업자
+cmpRetention	기본 보존 모드
+cmpRetainZero	제로 보존 (덮어쓰기)
+cmpRetainSession	종료 시 삭제
+cmpRetainRetained	결과 보존
+cmpWorkersTitle	작업자 상태
+cmpWorkersNote	로컬 모델은 127.0.0.1 Ollama를 사용하고 자동화는 MCP 읽기 전용 도구만 허용하며 쓰기 도구는 제안 없이 거부됩니다.
+cmpWorkerFile	파일 작업
+cmpWorkerModel	로컬 모델
+cmpWorkerAutomation	자동화 (MCP 읽기 전용)
+cmpStateReady	준비됨
+cmpStateOff	꺼짐
+cmpStateLightweight	경량 모드
+cmpStateUnavailable	사용 불가
+cmpJobsTitle	작업과 토큰
+cmpJobsIdle	아직 기록된 작업이 없습니다
+cmpJobsNote	토큰은 요약만 저장되며 만료나 철회로 즉시 무효가 되고 완료, 실패, 취소 모두 접근을 즉시 회수합니다.
+cmpStatusQueued	대기 중
+cmpStatusRunning	실행 중
+cmpStatusCompleted	완료
+cmpStatusFailed	실패
+cmpStatusCancelled	취소됨
+cmpJobTerminate	종료 및 삭제
+cmpJobToken	남은 토큰
+cmpJobFiles	파일
+cmpErasureTitle	삭제 영수증
+cmpErasureNote	각 영수증은 매니페스트 요약을 담고 HMAC-SHA256으로 서명되며 최근 64개가 ledger/compute.json에 보관됩니다.
+cmpErasureIdle	아직 영수증이 없습니다
+cmpErasureRemoved	삭제됨
+cmpErasureKept	보존됨
+cmpProbeOk	자체 점검 통과
+cmpProbeFailed	자체 점검 실패
+cmpProbeNever	자체 점검 전
+cmpFailed	컴퓨트 작업 실패
+cmpTerminated	종료 및 정리됨
+cmpPolicySaved	정책 저장됨
 """#
 
     /// العربية — translated in full 2026-11-27; the page flips to `dir="rtl"` for this catalog.
@@ -2441,5 +2557,63 @@ opWatchIdle	لا فحوص مسجلة بعد
 opWatchNote	يستخدم LaunchAgent وسائط argv ثابتة عبر loopback؛ وتعاد التشغيلات غير المتوقعة بتباعد أسي متزايد، وتزال التكرارات في التنبيهات خلال 30 دقيقة وترسل إلى الهاتف.
 opWatchInstalled	مثبت
 opWatchAbsent	غير مثبت
+cmpTitle	منفّذ الحوسبة · مساحات معزولة
+cmpDesc	مساحة عمل معزولة لكل مهمة: رمز القدرة هو المفتاح الوحيد وتُحرق المساحة مع المهمة؛ لا shell ولا Process، والقراءة لا تتجاوز المساحة.
+cmpLangNote	تغطي هذه البطاقة ست لغات (en, zh, وzh-Hant المشتقة من zh، وpt-BR، وko، وar) وتعتمد اللغات الخمس عشرة الأخرى على الإنجليزية.
+cmpBadgeOn	مفعّل
+cmpBadgeOff	متوقف
+cmpStatActive	مساحات نشطة
+cmpStatActiveNote	قيد التنفيذ
+cmpStatQueued	في الانتظار
+cmpStatQueuedNote	بانتظار مقعد
+cmpStatWorkers	المنفّذات
+cmpStatWorkersNote	جاهزة
+cmpStatZero	احتفاظ صفري
+cmpStatZeroNote	يُطمس عند الانتهاء
+cmpProbe	تحقق من المنفّذ
+cmpRefresh	تحديث الحالة
+cmpPurge	إزالة المخلفات
+cmpProbeNote	يفحص التشخيص دورة حقيقية إنشاء ثم بصمة ثم محو ويوقّع الإيصال بمفتاح الخزنة.
+cmpPolicyTitle	سياسة التنفيذ
+cmpPolicyNote	متوقف افتراضيًا وتُكتب السياسة فورًا في config/settings.json. تتبع الحدود الفئة: 2 أو 4 متزامنة، و512 MiB أو 2 GiB لكل مساحة، و15 أو 60 دقيقة.
+cmpSwitch	تفعيل منفّذ الحوسبة
+cmpProfile	فئة الموارد
+cmpProfilePersonal	عقدة شخصية
+cmpProfileDedicated	عامل مخصص
+cmpRetention	وضع الاحتفاظ الافتراضي
+cmpRetainZero	احتفاظ صفري (طمس)
+cmpRetainSession	حذف عند الانتهاء
+cmpRetainRetained	الإبقاء على النتيجة
+cmpWorkersTitle	حالة المنفّذات
+cmpWorkersNote	يستخدم النموذج المحلي Ollama على 127.0.0.1 وتقبل الأتمتة أدوات MCP للقراءة فقط، وترفض أدوات الكتابة دون اقتراح.
+cmpWorkerFile	مهمة ملفات
+cmpWorkerModel	نموذج محلي
+cmpWorkerAutomation	أتمتة (MCP للقراءة فقط)
+cmpStateReady	جاهز
+cmpStateOff	متوقف
+cmpStateLightweight	وضع خفيف
+cmpStateUnavailable	غير متاح
+cmpJobsTitle	المهام والرموز
+cmpJobsIdle	لا مهام مسجلة بعد
+cmpJobsNote	يُخزَّن ملخص الرمز فقط، والانتهاء أو الإلغاء يبطله، والإكمال أو الفشل أو الإلغاء يسحب الوصول فورًا.
+cmpStatusQueued	في الانتظار
+cmpStatusRunning	قيد التنفيذ
+cmpStatusCompleted	مكتملة
+cmpStatusFailed	فشلت
+cmpStatusCancelled	ملغاة
+cmpJobTerminate	إنهاء ومحو
+cmpJobToken	الرمز المتبقي
+cmpJobFiles	ملفات
+cmpErasureTitle	إيصالات المحو
+cmpErasureNote	يغطي كل إيصال بصمة القائمة ويُوقَّع بـ HMAC-SHA256، ويُحفظ آخر 64 في ledger/compute.json.
+cmpErasureIdle	لا إيصالات بعد
+cmpErasureRemoved	محي
+cmpErasureKept	محتفظ به
+cmpProbeOk	نجح التشخيص
+cmpProbeFailed	فشل التشخيص
+cmpProbeNever	لا تشخيص بعد
+cmpFailed	فشلت عملية الحوسبة
+cmpTerminated	أُنهي ونُظف
+cmpPolicySaved	حُفظت السياسة
 """#
 }

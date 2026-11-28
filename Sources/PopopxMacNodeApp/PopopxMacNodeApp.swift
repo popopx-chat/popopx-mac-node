@@ -189,6 +189,10 @@ public actor NodeConsole: NodeConsoleFacade {
     /// Built once at `start()`. The LaunchAgent switch and its last check rows live
     /// here even when the assistant is off, because these are node-level seams.
     private var watchdog: SystemWatchdog?
+    /// Ephemeral compute workspaces. Built at `start()` even while the feature is
+    /// off: the card has to be able to say *why* it is off, and the boot purge
+    /// belongs to the same owner.
+    private var compute: ComputeManager?
     /// Owns the one model pull the node allows at a time. It lives here, not in a
     /// browser tab: closing the console must not cancel a multi-gigabyte download,
     /// and every poll and every menu-bar read sees the same progress card.
@@ -246,6 +250,7 @@ public actor NodeConsole: NodeConsoleFacade {
         await configureGodsEye(from: current)
         await configureAssistant(from: current)
         await assistant?.setLightweight(current.isLightweight)
+        await configureCompute(from: current)
         await configureWatchdog()
         if let bridge = signaling as? MacNodePopopxBridge {
             await bridge.setInboundFileHandler { [weak self] url in
@@ -279,6 +284,7 @@ public actor NodeConsole: NodeConsoleFacade {
         clockTask = nil
         await modelPull.cancel()
         await assistant?.stop()
+        await compute?.shutdown()
         await godsEye?.shutdown()
         await signaling.stop()
         await hub.publish(.system, "节点已停止 / node stopped", level: .warning)
@@ -337,6 +343,20 @@ public actor NodeConsole: NodeConsoleFacade {
             await hub.publish(
                 .system,
                 delivered ? "私人助手回执已回传 / decision delivered" : "私人助手回执待回传 / queued in outbox",
+                level: result.ok ? .notice : .warning,
+                payload: ["commandId": .string(command.id), "delivered": .bool(delivered)]
+            )
+            return
+        }
+        if command.serviceId == "compute" {
+            let result = await handleComputeCommand(
+                command, source: command.authenticated ? "phone" : "phone-unauthenticated"
+            )
+            record(result)
+            let delivered = await signaling.deliver(result, to: command.serviceId)
+            await hub.publish(
+                .system,
+                delivered ? "计算执行回执已回传 / compute reply delivered" : "计算执行回执待回传 / queued in outbox",
                 level: result.ok ? .notice : .warning,
                 payload: ["commandId": .string(command.id), "delivered": .bool(delivered)]
             )
@@ -690,6 +710,88 @@ public actor NodeConsole: NodeConsoleFacade {
         )
     }
 
+    // MARK: Ephemeral compute
+
+    /// Built once at `start()` and re-applied on every save. The boot purge runs
+    /// on the first construction only: a later switch must not walk the tree
+    /// again while jobs from this process are alive.
+    private func configureCompute(from settings: NodeSettings) async {
+        let config = settings.computeConfig.normalised
+        if let compute {
+            await compute.setLightweight(settings.isLightweight)
+            await compute.apply(config: config)
+            return
+        }
+        let manager = ComputeManager(
+            dependencies: ComputeDependencies(
+                workspacesDirectory: AppPaths.computeWorkspaces,
+                ledgerURL: AppPaths.computeLedgerFile,
+                signer: ComputeReceiptSigner.loadOrCreate(at: AppPaths.computeApprovalKeyFile),
+                model: LoopbackComputeModel(),
+                automation: MCPComputeAutomation(bridgeProvider: { [weak self] in
+                    await self?.currentMCPBridge()
+                }),
+                loadProvider: { [weak self] in
+                    guard let self else { return ComputeDependencies.neutralLoad }
+                    return await self.environment.loadSample()
+                },
+                onReceipt: { [weak self] receipt in
+                    await self?.deliverComputeReceipt(receipt)
+                }
+            ),
+            config: config
+        )
+        compute = manager
+        await manager.setLightweight(settings.isLightweight)
+        let bootReceipts = await manager.start()
+        if !bootReceipts.isEmpty {
+            await hub.publish(
+                .system,
+                "计算执行器 · 启动清剿 \(bootReceipts.count) 个残留工作区 / leftover workspaces erased at boot",
+                level: .notice,
+                payload: ["erased": .int(bootReceipts.count)]
+            )
+        }
+        await manager.apply(config: config)
+    }
+
+    /// Resolved per call, because a settings save can rebuild the privacy stack
+    /// (and with it the MCP bridge) without rebuilding the compute manager.
+    private func currentMCPBridge() -> MCPBridge? { privacy?.mcp }
+
+    private func deliverComputeReceipt(_ receipt: ComputeErasureReceipt) async {
+        let result = CommandResult(
+            engine: .shadowCos,
+            ok: receipt.removed,
+            deterministic: true,
+            headline: receipt.removed
+                ? "计算工作区已抹除 / workspace erased"
+                : "计算工作区未抹除 / workspace not erased",
+            body: [
+                "任务 / task: \(receipt.taskID)",
+                "模式 / mode: \(receipt.mode.rawValue)",
+                "文件 / files: \(receipt.files) · \(receipt.bytes) B",
+                "摘要 / digest: \(receipt.digest)",
+                "回执 / receipt: \(receipt.receipt)"
+            ].joined(separator: "\n"),
+            metrics: [
+                "taskId": .string(receipt.taskID),
+                "mode": .string(receipt.mode.rawValue),
+                "removed": .bool(receipt.removed),
+                "digest": .string(receipt.digest)
+            ],
+            cardLabel: "POPOPX 计算执行 / Compute"
+        )
+        record(result)
+        let delivered = await signaling.deliver(result, to: "compute")
+        await hub.publish(
+            .system,
+            delivered ? "计算回执已回传 / compute receipt delivered" : "计算回执待回传 / queued in outbox",
+            level: receipt.removed ? .notice : .warning,
+            payload: ["taskId": .string(receipt.taskID), "delivered": .bool(delivered)]
+        )
+    }
+
     /// Built once, after the assistant so the local-model probe reads the adapter that
     /// was just assembled. The probes are the node-level seams; the restart closure
     /// only ever restarts the daemon, because the Ollama/MLX runtime is the owner's.
@@ -848,6 +950,107 @@ public actor NodeConsole: NodeConsoleFacade {
             headline: "私人助手 · \(report.outcome) / \(report.ok ? "applied" : "not applied")",
             body: report.detail,
             metrics: ["outcome": .string(report.outcome), "source": .string(source)],
+            cardLabel: label
+        )
+    }
+
+    // MARK: Ephemeral compute — phone namespace
+
+    /// The phone's `compute` namespace bodies. Only the fields a job needs are
+    /// accepted; everything the manager refuses (shell-shaped payloads, absolute
+    /// paths, write-shaped MCP tools) is refused there, not here.
+    private struct ComputePhoneRequest: Decodable {
+        var taskId: String
+        var worker: String?
+        var retention: String?
+        var read: Bool?
+        var write: Bool?
+        var prompt: String?
+        var model: String?
+        var files: [ComputeSeedFile]?
+        var server: String?
+        var tool: String?
+        var arguments: [String: JSONValue]?
+    }
+
+    private func handleComputeCommand(_ command: NodeCommand, source: String) async -> CommandResult {
+        let label = "POPOPX 计算执行 / Compute"
+        guard command.action == "run" || command.action == "terminate" || command.action == "status" else {
+            return CommandResult(
+                commandID: command.id, engine: .shadowCos, ok: false,
+                headline: "未知计算操作 / unknown compute action: \(command.action)",
+                cardLabel: label
+            )
+        }
+        guard let compute else {
+            return CommandResult(
+                commandID: command.id, engine: .shadowCos, ok: false,
+                headline: "计算执行器未装配 / compute is not assembled", cardLabel: label
+            )
+        }
+        if command.action == "status" {
+            let snapshot = await compute.snapshot()
+            return CommandResult(
+                commandID: command.id, engine: .shadowCos, ok: true,
+                headline: "计算执行器 · \(snapshot.activeWorkspaces) 个活跃工作区 / active workspaces",
+                body: [
+                    "开关 / enabled: \(snapshot.enabled)",
+                    "档位 / profile: \(snapshot.profile.rawValue)",
+                    "默认留存 / default retention: \(snapshot.defaultRetention.rawValue)",
+                    "活跃 / active: \(snapshot.activeWorkspaces) · 排队 / queued: \(snapshot.queuedJobs)",
+                    "内存压力 / memory pressure: \(snapshot.memoryPressure)"
+                ].joined(separator: "\n"),
+                metrics: [
+                    "active": .int(snapshot.activeWorkspaces),
+                    "queued": .int(snapshot.queuedJobs),
+                    "source": .string(source)
+                ],
+                cardLabel: label
+            )
+        }
+        guard let payload = NodeJSON.decode(ComputePhoneRequest.self, from: Data(command.payload.utf8)),
+              !payload.taskId.isEmpty else {
+            return CommandResult(
+                commandID: command.id, engine: .shadowCos, ok: false,
+                headline: "计算载荷无效 / malformed compute payload", cardLabel: label
+            )
+        }
+        let report: ComputeControlReport
+        if command.action == "terminate" {
+            report = await compute.terminate(taskID: payload.taskId)
+        } else {
+            let retention = ComputeRetentionMode(rawValue: payload.retention ?? "") ?? .zeroRetention
+            let permissions = ComputePermissions(
+                read: payload.read ?? true,
+                write: payload.write ?? true
+            )
+            let request = ComputeJobRequest(
+                taskID: payload.taskId,
+                worker: ComputeWorkerKind(rawValue: payload.worker ?? "") ?? .fileTask,
+                retention: retention,
+                permissions: permissions,
+                payload: ComputeJobPayload(
+                    prompt: payload.prompt ?? "",
+                    model: payload.model ?? "",
+                    files: payload.files ?? [],
+                    automationServer: payload.server ?? "",
+                    automationTool: payload.tool ?? "",
+                    automationArguments: payload.arguments ?? [:]
+                )
+            )
+            report = await compute.submit(request)
+        }
+        return CommandResult(
+            commandID: command.id,
+            engine: .shadowCos,
+            ok: report.ok,
+            headline: "计算执行 · \(report.outcome) / \(report.ok ? "accepted" : "refused")",
+            body: report.detail,
+            metrics: [
+                "taskId": .string(report.taskID ?? payload.taskId),
+                "outcome": .string(report.outcome),
+                "source": .string(source)
+            ],
             cardLabel: label
         )
     }
@@ -1257,13 +1460,23 @@ public actor NodeConsole: NodeConsoleFacade {
         let current = await settings.current()
         let hardware = await profile
         let backlog = await events
+        let loadValue = await load
+        let computeValue: ComputeSnapshot
+        if let compute {
+            computeValue = await compute.snapshot(load: loadValue)
+        } else {
+            computeValue = ComputeSnapshot.off(
+                current.computeConfig,
+                memoryPressure: loadValue.memoryPressure.rawValue
+            )
+        }
         return ConsoleSnapshot(
             node: await identity,
             hardware: hardware,
             // The ladder the page paints is the ladder the engines will run, so it
             // has to carry the owner's model selection rather than only the tier.
             plan: (await plan).applying(selection: current.llmModelOverride, memoryGB: hardware.memoryGB),
-            load: await load,
+            load: loadValue,
             toolchain: await toolchain,
             install: await install,
             bridge: await bridge,
@@ -1284,7 +1497,8 @@ public actor NodeConsole: NodeConsoleFacade {
             godsEye: await godsEyeSnapshotValue(),
             assistant: await assistantSnapshotValue(),
             watchdog: await watchdog?.card() ?? .disabled,
-            model: await modelCardValue(saved: current)
+            model: await modelCardValue(saved: current),
+            compute: computeValue
         )
     }
 
@@ -1399,6 +1613,9 @@ public actor NodeConsole: NodeConsoleFacade {
         merged.sentinel.lastLockAt = existing.sentinel.lastLockAt
         merged.ark.lastHeartbeatAt = existing.ark.lastHeartbeatAt
         merged.ark.releasedAt = existing.ark.releasedAt
+        // The compute policy is owned by its own card route. A tab that was open
+        // before the owner changed it must not silently roll the policy back.
+        merged.compute = existing.compute
         merged = Self.synchronisingGodsEyeMCP(merged)
         let stored = await settings.apply(merged)
         // The bridges read their switches, directories and timezone out of the same
@@ -1411,6 +1628,7 @@ public actor NodeConsole: NodeConsoleFacade {
         await configureGodsEye(from: stored)
         await configureAssistant(from: stored)
         await assistant?.setLightweight(stored.isLightweight)
+        await configureCompute(from: stored)
         await hub.publish(
             .settings,
             "配置已保存（修订 \(stored.revision)）/ settings saved",
@@ -1448,6 +1666,12 @@ public actor NodeConsole: NodeConsoleFacade {
         }
         if command.serviceId == "assistant" {
             let result = await handleAssistantCommand(command, source: "console-drawer")
+            record(result)
+            await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
+            return result
+        }
+        if command.serviceId == "compute" {
+            let result = await handleComputeCommand(command, source: "console-drawer")
             record(result)
             await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
             return result
@@ -1714,6 +1938,72 @@ public actor NodeConsole: NodeConsoleFacade {
             payload: ["kind": .string(kind), "reference": .string(report.reference)]
         )
         return report
+    }
+
+    // MARK: NodeConsoleFacade — ephemeral compute
+
+    /// The console card's one control surface. Policy changes are persisted to
+    /// `config/settings.json` here, so a restart keeps the owner's choice; job
+    /// verbs (`terminate`, `probe`, `purge`, `status`) never touch settings.
+    public func computeControl(_ request: ComputeControlRequest) async -> ComputeControlReport {
+        let current = await settings.current()
+        guard let compute else {
+            return .refused(
+                "计算执行器未装配 / compute is not assembled",
+                verb: request.verb,
+                snapshot: ComputeSnapshot.off(current.computeConfig)
+            )
+        }
+        switch request.verb {
+        case "status":
+            let snapshot = await compute.snapshot()
+            return ComputeControlReport(
+                ok: true, verb: request.verb, outcome: "status",
+                detail: "已刷新 / refreshed", compute: snapshot
+            )
+        case "probe":
+            return await compute.probe()
+        case "purge":
+            return await compute.purge()
+        case "terminate":
+            guard let taskID = request.taskID, !taskID.isEmpty else {
+                return .refused(
+                    "缺少任务 ID / missing task id", verb: request.verb,
+                    snapshot: await compute.snapshot()
+                )
+            }
+            return await compute.terminate(taskID: taskID)
+        case "configure":
+            var config = current.computeConfig
+            if let enabled = request.enabled { config.enabled = enabled }
+            if let profile = request.profile.flatMap(ComputeProfile.init(rawValue:)) { config.profile = profile }
+            if let retention = request.retention.flatMap(ComputeRetentionMode.init(rawValue:)) {
+                config.defaultRetention = retention
+            }
+            let stored = await settings.apply(current.withCompute(config.normalised))
+            await configureCompute(from: stored)
+            await hub.publish(
+                .settings,
+                config.enabled
+                    ? "计算执行器已开启 / compute enabled"
+                    : "计算执行器已关闭 / compute disabled",
+                level: .success,
+                payload: [
+                    "enabled": .bool(config.enabled),
+                    "profile": .string(config.profile.rawValue)
+                ]
+            )
+            return ComputeControlReport(
+                ok: true, verb: request.verb, outcome: config.enabled ? "enabled" : "disabled",
+                detail: "策略已写入配置 / policy saved to settings",
+                compute: await compute.snapshot()
+            )
+        default:
+            return .refused(
+                "未知计算操作 / unknown compute verb: \(request.verb)", verb: request.verb,
+                snapshot: await compute.snapshot()
+            )
+        }
     }
 
     // MARK: NodeConsoleFacade — doctor, recall, watchdog

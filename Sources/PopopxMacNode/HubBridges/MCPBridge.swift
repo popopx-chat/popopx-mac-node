@@ -229,6 +229,24 @@ public actor MCPBridge {
 
     // MARK: - Calling
 
+    /// The tier `invoke` would apply, without running anything, recording an
+    /// audit row or creating a proposal. The compute automation worker asks this
+    /// first, so a mutating tool is refused before it can be queued as a
+    /// proposal nobody asked for. `nil` means "this call would not execute as a
+    /// read" — unregistered, disabled, unlisted, outside the allow-list, or the
+    /// bridge is off.
+    public func toolSafety(serverID: String, toolName: String) async -> MCPToolSafety? {
+        guard config.allowMcpBridge else { return nil }
+        guard let spec = await registry.server(id: serverID) else { return nil }
+        let allowed = await registry.allowedCommands
+        guard spec.acceptance(inside: allowed) == nil, spec.enabled else { return nil }
+        guard let tool = await tool(named: toolName, in: serverID) else { return nil }
+        let tier = safety(of: tool, serverID: serverID)
+        guard tier == .readOnly,
+              Self.permits(tool: tool, allowed: spec.allowedTools, safety: tier) else { return nil }
+        return .readOnly
+    }
+
     /// The single entry point for "call this tool". Read-only runs; mutating is queued.
     public func invoke(
         serverID: String,

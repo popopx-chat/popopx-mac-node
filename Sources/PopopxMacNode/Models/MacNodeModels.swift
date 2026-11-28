@@ -2139,6 +2139,9 @@ public struct NodeSettings: Codable, Sendable, Equatable {
     public var discover: DiscoverConfig?
     public var godsEye: GodsEyeViewConfig?
     public var assistant: AssistantConfig?
+    /// Ephemeral compute workspaces. Optional so a document from an earlier
+    /// build still decodes; absent reads as disabled.
+    public var compute: ComputeConfig?
     public var revision: Int
     public var updatedAt: Date
 
@@ -2166,6 +2169,7 @@ public struct NodeSettings: Codable, Sendable, Equatable {
         discover: DiscoverConfig? = nil,
         godsEye: GodsEyeViewConfig? = nil,
         assistant: AssistantConfig? = nil,
+        compute: ComputeConfig? = nil,
         revision: Int = 0,
         updatedAt: Date = Date()
     ) {
@@ -2192,6 +2196,7 @@ public struct NodeSettings: Codable, Sendable, Equatable {
         self.discover = discover
         self.godsEye = godsEye
         self.assistant = assistant
+        self.compute = compute
         self.revision = revision
         self.updatedAt = updatedAt
     }
@@ -2271,6 +2276,16 @@ public struct NodeSettings: Codable, Sendable, Equatable {
     public func withAssistant(_ config: AssistantConfig) -> NodeSettings {
         var copy = self
         copy.assistant = config
+        return copy
+    }
+
+    /// Ephemeral compute workspaces, read like every other feature: absent means
+    /// off, so upgrading a node never turns it into a worker by default.
+    public var computeConfig: ComputeConfig { compute ?? .disabled }
+
+    public func withCompute(_ config: ComputeConfig) -> NodeSettings {
+        var copy = self
+        copy.compute = config
         return copy
     }
 
@@ -2950,6 +2965,7 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
     public var assistant: AssistantSnapshot
     public var watchdog: SystemWatchdogCard
     public var model: LocalModelCard
+    public var compute: ComputeSnapshot
 
     public init(
         node: NodeIdentity,
@@ -2976,7 +2992,8 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
         godsEye: GodsEyeViewSnapshot = .disabled,
         assistant: AssistantSnapshot = .empty,
         watchdog: SystemWatchdogCard = .disabled,
-        model: LocalModelCard = .idle
+        model: LocalModelCard = .idle,
+        compute: ComputeSnapshot = .disabled
     ) {
         self.node = node
         self.version = NodeVersion.current.semanticString
@@ -3005,6 +3022,7 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
         self.assistant = assistant
         self.watchdog = watchdog
         self.model = model
+        self.compute = compute
     }
 }
 
@@ -3219,6 +3237,10 @@ public enum AppPaths {
     /// The Discover aggregator's own output and signing key. Separate from
     /// `pairing/` so this key can never sign a pairing offer.
     public static var discover: URL { root.appendingPathComponent("discover", isDirectory: true) }
+    /// Ephemeral compute workspaces. Separate from `sandboxes/` so a crash purge
+    /// can never wander into the mesh engine's job directories.
+    public static var compute: URL { root.appendingPathComponent("compute", isDirectory: true) }
+    public static var computeWorkspaces: URL { compute.appendingPathComponent("workspaces", isDirectory: true) }
 
     public static var settingsFile: URL { config.appendingPathComponent("settings.json") }
     /// Optional `{ "refs": { "<catalog id>": "<ollama reference>" } }` document:
@@ -3269,6 +3291,12 @@ public enum AppPaths {
     /// The watchdog's own JSONL trace, next to the node log so a restart can be
     /// audited without opening the assistant ledger.
     public static var watchdogAuditFile: URL { logs.appendingPathComponent("watchdog.jsonl") }
+    /// The compute ledger: the last 64 signed erasure receipts. No file bodies,
+    /// no prompts, no token values — a receipt names a task and a digest.
+    public static var computeLedgerFile: URL { ledger.appendingPathComponent("compute.json") }
+    /// HMAC key for cleanup receipts. Losing it only makes old receipts
+    /// unverifiable; it authorizes nothing.
+    public static var computeApprovalKeyFile: URL { vault.appendingPathComponent("compute-approval.key") }
     /// Generated only when the owner flips 「开机自启」. Fixed name so removing the
     /// switch is the same path every time.
     public static var launchAgentFile: URL {
@@ -3289,7 +3317,7 @@ public enum AppPaths {
         let directories = [
             root, engines, ltxWorkspace, weights, logs, config, vault, sealed,
             pairing, popopx, outbox, sandboxes, ledger, output, quarantine,
-            updates, updateStaging, discover
+            updates, updateStaging, discover, compute, computeWorkspaces
         ]
         for url in directories {
             try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
@@ -3975,6 +4003,10 @@ public protocol NodeConsoleFacade: Sendable {
     /// The wizard's 「发送测试简报」: pushes one briefing card to the paired phone
     /// and reports whether any device actually accepted it.
     func pairingTestPush() async -> PairingTestReport
+    /// One owner click on the compute card: `configure`, `probe`, `purge` or
+    /// `terminate`. The manager checks the policy inside, so a facade cannot
+    /// answer an action the node was not authorized to run.
+    func computeControl(_ request: ComputeControlRequest) async -> ComputeControlReport
 }
 
 public extension NodeConsoleFacade {
@@ -4103,6 +4135,16 @@ public extension NodeConsoleFacade {
             detail: "本节点没有配对通道 / this facade has no pairing channel"
         )
     }
+
+    func computeControl(_ request: ComputeControlRequest) async -> ComputeControlReport {
+        ComputeControlReport(
+            ok: false,
+            verb: request.verb,
+            outcome: "refused",
+            detail: "本节点没有计算执行器 / this facade has no compute executor",
+            compute: .disabled
+        )
+    }
 }
 
 // MARK: - Console API paths
@@ -4198,6 +4240,10 @@ public enum ConsoleRoute {
     /// Loopback Ollama is the only downloader, so this route can never name a
     /// remote registry; `lightweightOn/Off` persists to `settings.json`.
     public static let modelControl = "/api/model/control"
+    /// Console-only: the compute card's policy switch, probe, purge and one-click
+    /// terminate. The phone's `compute` namespace is the second entry point and
+    /// shares the same manager.
+    public static let computeControl = "/api/compute/control"
 
     /// `/v1/tools/{domain}/proposals/{id}/{verb}` — the approval gate, addressed by
     /// proposal id.
@@ -4227,7 +4273,7 @@ public enum ConsoleRoute {
         godsEyeControl, godsEyeCredential,
         assistantControl, assistantDecision, assistantMailCredential,
         assistantDoctor, assistantHistory, watchdogControl,
-        modelControl
+        modelControl, computeControl
     ]
 
     /// The tool endpoints, kept out of `all` because `all` is the SPA surface the

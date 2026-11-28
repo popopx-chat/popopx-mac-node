@@ -1416,6 +1416,52 @@ footer.app__foot{margin-top:var(--s5);padding-top:var(--s3);border-top:1px solid
 
   <div class="panel" style="margin-top:12px">
     <div class="panel__head">
+      <h3 data-i18n="cmpTitle"></h3>
+      <span class="tag" id="cmp-badge">—</span>
+    </div>
+    <p class="panel__sub" data-i18n="cmpDesc"></p>
+    <div class="grid grid--stats" id="cmp-stats"></div>
+    <p class="field__note" id="cmp-boundary"></p>
+    <p class="field__note" data-i18n="cmpLangNote"></p>
+    <div class="btn-row" style="margin-top:8px">
+      <button class="btn btn--mini" id="cmp-probe-btn" onclick="PPX.cmpControl('probe')" data-i18n="cmpProbe"></button>
+      <button class="btn btn--tiny" onclick="PPX.cmpControl('status')" data-i18n="cmpRefresh"></button>
+      <button class="btn btn--tiny" onclick="PPX.cmpControl('purge')" data-i18n="cmpPurge"></button>
+    </div>
+    <p class="field__note mono" id="cmp-probe"></p>
+    <p class="field__note" data-i18n="cmpProbeNote"></p>
+    <hr class="hair">
+    <div class="grid grid--split">
+      <div class="stack">
+        <span class="field__label" data-i18n="cmpPolicyTitle"></span>
+        <div id="cmp-switch"></div>
+        <div class="fields" id="cmp-fields"></div>
+        <p class="field__note" data-i18n="cmpPolicyNote"></p>
+      </div>
+      <div class="stack">
+        <span class="field__label" data-i18n="cmpWorkersTitle"></span>
+        <div class="list" id="cmp-workers"></div>
+        <p class="field__note" data-i18n="cmpWorkersNote"></p>
+      </div>
+    </div>
+    <hr class="hair">
+    <div class="panel__head">
+      <h3 data-i18n="cmpJobsTitle"></h3>
+      <span class="tag" id="cmp-jobs-tag">0</span>
+    </div>
+    <div class="list" id="cmp-jobs"><div class="empty" data-i18n="cmpJobsIdle"></div></div>
+    <p class="field__note" data-i18n="cmpJobsNote"></p>
+    <hr class="hair">
+    <div class="panel__head">
+      <h3 data-i18n="cmpErasureTitle"></h3>
+      <span class="tag" id="cmp-erasure-tag">0</span>
+    </div>
+    <div class="list" id="cmp-erasures"></div>
+    <p class="field__note" data-i18n="cmpErasureNote"></p>
+  </div>
+
+  <div class="panel" style="margin-top:12px">
+    <div class="panel__head">
       <h3 data-i18n="opTitle"></h3>
       <span class="tag" id="op-doctor-tag">—</span>
     </div>
@@ -1600,7 +1646,11 @@ var ROUTE = {
   watchdogControl: "/api/watchdog/control",
   // The model card's one console-only path: pull / cancel / status against the
   // loopback Ollama daemon, and the zero-model switch that persists to settings.
-  modelControl: "/api/model/control"
+  modelControl: "/api/model/control",
+  // The compute card's one console-only path. The policy verbs persist to
+  // settings; terminate / probe / purge never do, and every job verb runs on
+  // the same manager the phone's `compute` namespace reaches.
+  computeControl: "/api/compute/control"
 };
 
 var LEVEL_GLYPH = { debug: "·", info: "›", notice: "•", success: "✓", warning: "!", error: "✕" };
@@ -2436,7 +2486,65 @@ var I18N = {
   opWatchIdle: { zh: "还没有检查记录", en: "No checks recorded yet" },
   opWatchNote: { zh: "LaunchAgent 使用固定回环参数；异常退出按指数退避重启，告警 30 分钟内去重并推送到手机。", en: "The LaunchAgent uses fixed loopback argv; unexpected exits restart with exponential backoff, and alerts are deduped for 30 minutes and pushed to the phone." },
   opWatchInstalled: { zh: "已安装", en: "installed" },
-  opWatchAbsent: { zh: "未安装", en: "not installed" }
+  opWatchAbsent: { zh: "未安装", en: "not installed" },
+  cmpTitle: { zh: "计算执行器 · 隔离工作区", en: "Compute executor · isolated workspaces" },
+  cmpDesc: { zh: "每个任务一个隔离工作区：令牌即权、任务即焚；没有 shell 与 Process，读取范围不越出工作区。", en: "One isolated workspace per task: the capability token is the only key, and the workspace burns with the task; no shell or Process, and reads never leave the workspace." },
+  cmpLangNote: { zh: "本卡片覆盖六种目录（en、zh、zh-Hant 由 zh 派生、pt-BR、ko、ar），其余 15 语种回退英文。", en: "This card covers six catalogs (en, zh, zh-Hant derived from zh, pt-BR, ko, ar); the other 15 languages fall back to English." },
+  cmpBadgeOn: { zh: "已开启", en: "on" },
+  cmpBadgeOff: { zh: "已关闭", en: "off" },
+  cmpStatActive: { zh: "活跃工作区", en: "Active" },
+  cmpStatActiveNote: { zh: "正在执行", en: "running" },
+  cmpStatQueued: { zh: "排队", en: "Queued" },
+  cmpStatQueuedNote: { zh: "等待并发名额", en: "waiting for a slot" },
+  cmpStatWorkers: { zh: "工作器", en: "Workers" },
+  cmpStatWorkersNote: { zh: "就绪", en: "ready" },
+  cmpStatZero: { zh: "零留存", en: "Zero-retention" },
+  cmpStatZeroNote: { zh: "结束后覆盖抹除", en: "overwritten at finish" },
+  cmpProbe: { zh: "验证执行器", en: "Verify executor" },
+  cmpRefresh: { zh: "刷新状态", en: "Refresh" },
+  cmpPurge: { zh: "清除全部残留", en: "Purge leftovers" },
+  cmpProbeNote: { zh: "自检在真实工作区完成一次 创建→摘要→抹除 往返，并用回执密钥签名。", en: "The self-check runs one real create, digest and erase round trip and signs the receipt with the vault key." },
+  cmpPolicyTitle: { zh: "执行策略", en: "Execution policy" },
+  cmpPolicyNote: { zh: "默认关闭；策略即时写入 config/settings.json。上限随档位：并发 2/4、单工作区 512 MiB 或 2 GiB、运行 15 或 60 分钟。", en: "Off by default; the policy is written to config/settings.json immediately. Caps follow the profile: 2 or 4 concurrent, 512 MiB or 2 GiB per workspace, 15 or 60 minutes." },
+  cmpSwitch: { zh: "启用计算执行器", en: "Enable the compute executor" },
+  cmpProfile: { zh: "资源档位", en: "Resource profile" },
+  cmpProfilePersonal: { zh: "个人节点", en: "Personal node" },
+  cmpProfileDedicated: { zh: "专用工作节点", en: "Dedicated worker" },
+  cmpRetention: { zh: "默认留存模式", en: "Default retention" },
+  cmpRetainZero: { zh: "零留存（覆盖抹除）", en: "Zero-retention (overwrite)" },
+  cmpRetainSession: { zh: "结束即删", en: "Delete when finished" },
+  cmpRetainRetained: { zh: "保留结果", en: "Keep the result" },
+  cmpWorkersTitle: { zh: "工作器状态", en: "Worker status" },
+  cmpWorkersNote: { zh: "本地模型走 127.0.0.1 Ollama；自动化只接 MCP 只读工具，写工具一律拒绝且不生成提案。", en: "The local model uses 127.0.0.1 Ollama; automation accepts MCP read-only tools only, and write tools are refused without a proposal." },
+  cmpWorkerFile: { zh: "文件任务", en: "File task" },
+  cmpWorkerModel: { zh: "本地模型", en: "Local model" },
+  cmpWorkerAutomation: { zh: "自动化（MCP 只读）", en: "Automation (MCP read-only)" },
+  cmpStateReady: { zh: "就绪", en: "ready" },
+  cmpStateOff: { zh: "关闭", en: "off" },
+  cmpStateLightweight: { zh: "轻量模式", en: "lightweight" },
+  cmpStateUnavailable: { zh: "不可用", en: "unavailable" },
+  cmpJobsTitle: { zh: "任务与令牌", en: "Jobs and tokens" },
+  cmpJobsIdle: { zh: "没有任务记录", en: "No jobs recorded yet" },
+  cmpJobsNote: { zh: "令牌只存摘要，到期或撤销即失效；完成、失败、取消都会立即收回访问权。", en: "Only a token digest is stored; expiry or revocation kills it, and completion, failure or cancellation revokes access immediately." },
+  cmpStatusQueued: { zh: "排队", en: "queued" },
+  cmpStatusRunning: { zh: "执行中", en: "running" },
+  cmpStatusCompleted: { zh: "完成", en: "completed" },
+  cmpStatusFailed: { zh: "失败", en: "failed" },
+  cmpStatusCancelled: { zh: "已取消", en: "cancelled" },
+  cmpJobTerminate: { zh: "终止并抹除", en: "Terminate and erase" },
+  cmpJobToken: { zh: "剩余令牌", en: "token left" },
+  cmpJobFiles: { zh: "文件", en: "files" },
+  cmpErasureTitle: { zh: "抹除回执", en: "Erasure receipts" },
+  cmpErasureNote: { zh: "回执覆盖清单摘要并以 HMAC-SHA256 签名，落盘 ledger/compute.json 最近 64 条。", en: "Each receipt covers the manifest digest and is signed with HMAC-SHA256; the last 64 are kept in ledger/compute.json." },
+  cmpErasureIdle: { zh: "还没有回执", en: "No receipts yet" },
+  cmpErasureRemoved: { zh: "已抹除", en: "erased" },
+  cmpErasureKept: { zh: "未抹除", en: "kept" },
+  cmpProbeOk: { zh: "自检通过", en: "self-check passed" },
+  cmpProbeFailed: { zh: "自检失败", en: "self-check failed" },
+  cmpProbeNever: { zh: "尚未运行自检", en: "no self-check yet" },
+  cmpFailed: { zh: "计算操作失败", en: "the compute action failed" },
+  cmpTerminated: { zh: "已终止并清理", en: "terminated and cleaned up" },
+  cmpPolicySaved: { zh: "策略已保存", en: "policy saved" }
 };
 
 /* ------------------------------------------------------- locale registry */
@@ -5191,6 +5299,190 @@ function asRemoveRepair(index) {
   markDirty();
   renderAssistantRepairs();
 }
+/* ---- Ephemeral compute: isolated workspaces, worker scheduler, secure cleanup ---- */
+var CMP_BUSY = false;
+function cmpSnap() { return (S.snap && S.snap.compute) || {}; }
+function cmpWorkerLabel(kind) {
+  if (kind === "local_model") { return t("cmpWorkerModel"); }
+  if (kind === "automation") { return t("cmpWorkerAutomation"); }
+  return t("cmpWorkerFile");
+}
+function cmpWorkerStateLabel(state) {
+  if (state === "ready") { return t("cmpStateReady"); }
+  if (state === "lightweight") { return t("cmpStateLightweight"); }
+  if (state === "unavailable") { return t("cmpStateUnavailable"); }
+  return t("cmpStateOff");
+}
+function cmpWorkerStateKind(state) {
+  return state === "ready" ? "ok" : state === "lightweight" ? "warn"
+    : state === "unavailable" ? "bad" : "off";
+}
+function cmpRetentionLabel(mode) {
+  if (mode === "session") { return t("cmpRetainSession"); }
+  if (mode === "retained") { return t("cmpRetainRetained"); }
+  return t("cmpRetainZero");
+}
+function cmpStatusLabel(status) {
+  if (status === "running") { return t("cmpStatusRunning"); }
+  if (status === "queued") { return t("cmpStatusQueued"); }
+  if (status === "completed") { return t("cmpStatusCompleted"); }
+  if (status === "cancelled") { return t("cmpStatusCancelled"); }
+  return t("cmpStatusFailed");
+}
+function cmpStatusKind(status) {
+  return status === "completed" ? "ok" : status === "running" ? "accent"
+    : status === "queued" ? "warn" : status === "cancelled" ? "off" : "bad";
+}
+function renderCompute() {
+  var snap = cmpSnap(), badge = el("cmp-badge");
+  if (badge) {
+    badge.textContent = snap.enabled ? t("cmpBadgeOn") : t("cmpBadgeOff");
+    badge.className = "tag" + (snap.enabled ? " tag--ok" : " tag--off");
+  }
+  var stats = el("cmp-stats");
+  if (stats) {
+    clear(stats);
+    var workers = snap.workers || [];
+    var ready = workers.filter(function (row) { return row.state === "ready"; }).length;
+    stats.appendChild(statCard("cmpStatActive", String(snap.activeWorkspaces || 0), t("cmpStatActiveNote"), false));
+    stats.appendChild(statCard("cmpStatQueued", String(snap.queuedJobs || 0), t("cmpStatQueuedNote"), false));
+    stats.appendChild(statCard("cmpStatWorkers", String(ready) + " / " + String(workers.length), t("cmpStatWorkersNote"), false));
+    stats.appendChild(statCard("cmpStatZero", String(snap.zeroRetentionCount || 0), t("cmpStatZeroNote"), false));
+  }
+  setText("cmp-boundary", String(snap.boundary || ""));
+  var probe = snap.lastProbe;
+  setText("cmp-probe", probe
+    ? (probe.ok ? t("cmpProbeOk") : t("cmpProbeFailed")) + " · " + pvWhen(probe.at)
+      + " · " + String(probe.digest || "").slice(0, 16) + " · " + bytes(probe.bytes)
+    : t("cmpProbeNever"));
+  var workerHost = el("cmp-workers");
+  if (workerHost) {
+    clear(workerHost);
+    workers.forEach(function (row) {
+      var state = String(row.state || "off");
+      workerHost.appendChild(h("div", { cls: "list__row" }, [
+        h("span", { cls: "dot dot--" + cmpWorkerStateKind(state) }),
+        h("span", { cls: "pv-line", text: cmpWorkerLabel(String(row.kind || "")) }),
+        pvTag(cmpWorkerStateLabel(state), cmpWorkerStateKind(state)),
+        h("span", { cls: "pv-meta", text: String(row.detail || "").slice(0, 160) })
+      ]));
+    });
+  }
+  var jobs = snap.jobs || [];
+  var jobsTag = el("cmp-jobs-tag");
+  if (jobsTag) {
+    jobsTag.textContent = String(jobs.length);
+    jobsTag.className = "tag" + (snap.activeWorkspaces ? " tag--warn" : "");
+  }
+  var jobHost = el("cmp-jobs");
+  if (jobHost) {
+    clear(jobHost);
+    if (!jobs.length) { jobHost.appendChild(h("div", { cls: "empty", text: t("cmpJobsIdle") })); }
+    jobs.forEach(function (row) {
+      var status = String(row.status || "");
+      var terminate = h("button", { cls: "btn btn--tiny", text: t("cmpJobTerminate"), type: "button" });
+      if (!row.canTerminate) { terminate.classList.add("is-disabled"); }
+      terminate.addEventListener("click", function () {
+        cmpControl("terminate", String(row.taskID || ""));
+      });
+      jobHost.appendChild(h("div", { cls: "list__row" }, [
+        h("span", { cls: "dot dot--" + (status === "running" ? "ok" : status === "queued" ? "warn" : status === "failed" ? "bad" : "off") }),
+        h("span", { cls: "pv-line mono", text: String(row.taskID || "") }),
+        pvTag(cmpWorkerLabel(String(row.worker || "")), "accent"),
+        pvTag(cmpStatusLabel(status), cmpStatusKind(status)),
+        pvTag(cmpRetentionLabel(String(row.retention || "")), row.retention === "retained" ? "warn" : "ok"),
+        h("span", { cls: "pv-meta mono", text: t("cmpJobFiles") + " " + String(row.files || 0) + " · " + bytes(row.bytes || 0) }),
+        h("span", { cls: "pv-meta mono", text: t("cmpJobToken") + " " + String(row.tokenExpiresInSeconds || 0) + "s" }),
+        terminate
+      ]));
+      if (row.detail) {
+        jobHost.appendChild(h("div", { cls: "pv-meta", text: String(row.detail).slice(0, 240) }));
+      }
+    });
+  }
+  var erasures = snap.erasures || [];
+  var erasureTag = el("cmp-erasure-tag");
+  if (erasureTag) { erasureTag.textContent = String(erasures.length); }
+  var erasureHost = el("cmp-erasures");
+  if (erasureHost) {
+    clear(erasureHost);
+    if (!erasures.length) { erasureHost.appendChild(h("div", { cls: "empty", text: t("cmpErasureIdle") })); }
+    erasures.forEach(function (row) {
+      erasureHost.appendChild(h("div", { cls: "list__row" }, [
+        pvTag(row.removed ? t("cmpErasureRemoved") : t("cmpErasureKept"), row.removed ? "ok" : "bad"),
+        h("span", { cls: "pv-line mono", text: String(row.taskID || "") }),
+        pvTag(cmpRetentionLabel(String(row.mode || "")), "accent"),
+        h("span", { cls: "pv-meta mono", text: String(row.files || 0) + " · " + bytes(row.bytes || 0) }),
+        h("span", { cls: "pv-meta mono", text: String(row.digest || "").slice(0, 16) }),
+        h("span", { cls: "pv-meta mono", text: String(row.receipt || "").slice(0, 12) }),
+        h("span", { cls: "pv-meta", text: pvWhen(row.issuedAt) })
+      ]));
+    });
+  }
+}
+function buildComputeControls() {
+  var host = el("cmp-switch"), fields = el("cmp-fields"), snap = cmpSnap();
+  if (host) {
+    clear(host);
+    var toggle = h("input", { type: "checkbox" });
+    toggle.checked = Boolean(snap.enabled);
+    toggle.addEventListener("change", function () {
+      cmpConfigure({ enabled: toggle.checked });
+    });
+    host.appendChild(h("label", { cls: "check" }, [toggle, h("span", { text: t("cmpSwitch") })]));
+  }
+  if (!fields) { return; }
+  clear(fields);
+  var profileSelect = h("select");
+  [["personal_node", t("cmpProfilePersonal")], ["dedicated_worker", t("cmpProfileDedicated")]].forEach(function (pair) {
+    profileSelect.appendChild(h("option", { value: pair[0], text: pair[1] }));
+  });
+  profileSelect.value = snap.profile === "dedicated_worker" ? "dedicated_worker" : "personal_node";
+  profileSelect.addEventListener("change", function () { cmpConfigure({ profile: profileSelect.value }); });
+  fields.appendChild(fieldWrap("cmpProfile", profileSelect, null));
+  var retentionSelect = h("select");
+  [["zero_retention", t("cmpRetainZero")], ["session", t("cmpRetainSession")], ["retained", t("cmpRetainRetained")]].forEach(function (pair) {
+    retentionSelect.appendChild(h("option", { value: pair[0], text: pair[1] }));
+  });
+  retentionSelect.value = String(snap.defaultRetention || "zero_retention");
+  retentionSelect.addEventListener("change", function () { cmpConfigure({ retention: retentionSelect.value }); });
+  fields.appendChild(fieldWrap("cmpRetention", retentionSelect, null));
+}
+function cmpPost(json, done) {
+  api(ROUTE.computeControl, { method: "POST", json: json }).then(function (report) {
+    if (report && report.compute) { S.snap.compute = report.compute; }
+    renderCompute();
+    buildComputeControls();
+    if (done) { done(report); }
+  }).catch(function (error) { fail("cmpFailed", error); });
+}
+function cmpConfigure(patch) {
+  var body = { verb: "configure" };
+  Object.keys(patch).forEach(function (key) { body[key] = patch[key]; });
+  cmpPost(body, function (report) {
+    var ok = Boolean(report && report.ok);
+    toast(ok ? "ok" : "warn", String((report && report.detail) || t(ok ? "cmpPolicySaved" : "cmpFailed")));
+  });
+}
+function cmpControl(verb, taskID) {
+  if (CMP_BUSY) { return; }
+  CMP_BUSY = true;
+  var body = { verb: verb };
+  if (taskID) { body.taskID = taskID; }
+  api(ROUTE.computeControl, { method: "POST", json: body }).then(function (report) {
+    CMP_BUSY = false;
+    if (report && report.compute) { S.snap.compute = report.compute; }
+    renderCompute();
+    buildComputeControls();
+    var ok = Boolean(report && report.ok);
+    toast(ok ? "ok" : "warn",
+      String((report && report.outcome) || verb) + (report && report.detail ? " · " + String(report.detail) : ""));
+    if (ok && verb === "terminate") { toast("ok", t("cmpTerminated")); }
+  }).catch(function (error) {
+    CMP_BUSY = false;
+    fail("cmpFailed", error);
+  });
+}
 /* ---- Operations: doctor, sealed recall, voice memos, watchdog ---- */
 function opDoctorStateLabel(state) {
   if (state === "ok") { return t("opDoctorOk"); }
@@ -5393,6 +5685,8 @@ function renderStep5() {
   renderAssistantCredentials();
   renderAssistantPending();
   renderAssistantAudit();
+  renderCompute();
+  buildComputeControls();
   renderOperations();
   renderSaveBar();
 }
@@ -6725,6 +7019,7 @@ var PPX = {
   asDecide: asDecide,
   asAddRepair: asAddRepair,
   asRemoveRepair: asRemoveRepair,
+  cmpControl: cmpControl,
   opDoctor: opDoctor,
   opHistory: opHistory,
   opIndex: opIndex,
@@ -7494,6 +7789,41 @@ public actor LocalWebConsoleServer {
             }
             return try json(await facade.modelControl(verb: verb, model: model))
 
+        case ConsoleRoute.computeControl:
+            // Console-only. The policy verbs persist; the job verbs never do. The
+            // verb list and the field ranges are fixed here so the page cannot
+            // invent an action or smuggle a path into a task id.
+            let body: WEBComputeControlRequest = try decode(WEBComputeControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["configure", "terminate", "status", "probe", "purge"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知计算指令 / unknown compute verb: \(verb)")
+            }
+            let taskID = (body.taskID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard taskID.count <= 64 else {
+                throw WEBConsoleError.badEngine("任务 ID 过长 / the task id is too long")
+            }
+            if verb == "terminate" {
+                guard !taskID.isEmpty else {
+                    throw WEBConsoleError.badEngine("没有指定任务 / no task was named")
+                }
+            }
+            let profile = (body.profile ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard profile.isEmpty || ComputeProfile(rawValue: profile) != nil else {
+                throw WEBConsoleError.badEngine("未知计算档位 / unknown compute profile: \(profile)")
+            }
+            let retention = (body.retention ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard retention.isEmpty || ComputeRetentionMode(rawValue: retention) != nil else {
+                throw WEBConsoleError.badEngine("未知留存模式 / unknown retention mode: \(retention)")
+            }
+            let control = ComputeControlRequest(
+                verb: verb,
+                taskID: taskID.isEmpty ? nil : taskID,
+                enabled: body.enabled,
+                profile: profile.isEmpty ? nil : profile,
+                retention: retention.isEmpty ? nil : retention
+            )
+            return try json(await facade.computeControl(control))
+
         default:
             throw WEBConsoleError.notFound(path)
         }
@@ -7809,6 +8139,16 @@ public actor LocalWebConsoleServer {
         let verb: String
         /// Optional on purpose: `cancel`/`status`/the lightweight switch carry no model.
         let model: String?
+    }
+    /// The compute card's control body: a fixed verb plus only the fields that
+    /// verb needs. Unknown fields are ignored by the decoder; unknown verbs are
+    /// refused before the manager sees the request.
+    struct WEBComputeControlRequest: Codable {
+        let verb: String
+        let taskID: String?
+        let enabled: Bool?
+        let profile: String?
+        let retention: String?
     }
 
     struct WEBGodsEyeControlRequest: Codable { let verb: String }
