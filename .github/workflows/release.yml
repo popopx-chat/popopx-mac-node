@@ -266,7 +266,7 @@ jobs:
           echo "ZIP ${ZIP_SHA} ${ZIP_SIZE} bytes"
 
       - name: Upload artifact · 上传 Actions 构建产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: |
@@ -295,7 +295,7 @@ jobs:
           persist-credentials: false
 
       - name: Download artifact · 下载待校验产物
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: verify
@@ -396,7 +396,7 @@ jobs:
 
     steps:
       - name: Download artifact · 下载已校验产物
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: dist
@@ -412,7 +412,7 @@ jobs:
           sha256sum -c "${SUMS_NAME}"
 
       - name: Publish GitHub Release · 发布正式 Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.build-macos.outputs.tag }}
           name: POPOPX Mac Node ${{ needs.build-macos.outputs.version }}
@@ -424,7 +424,7 @@ jobs:
             dist/${{ env.DMG_NAME }}
             dist/${{ env.ZIP_NAME }}
             dist/${{ env.SUMS_NAME }}
-          # 这就是本工作流的双语 release 正文模板。action-gh-release@v2 的正式输入名是
+          # 这就是本工作流的双语 release 正文模板。action-gh-release@v3 的正式输入名是
           # `body`（仓库源码里并无 `body_template` 输入；写错名字会被 Actions 忽略并产生
           # "Unexpected input(s)" 警告，release 正文会静默丢失）。
           # 按官方文档，当同时提供 body 与 generate_release_notes 时，此处的正文会被
