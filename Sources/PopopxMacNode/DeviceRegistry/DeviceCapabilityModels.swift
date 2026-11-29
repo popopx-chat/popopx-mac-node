@@ -51,6 +51,10 @@ public enum DeviceType: String, Codable, Sendable, CaseIterable, Equatable {
     /// type rather than `mcp.server` so the phone can revoke camera access
     /// without revoking the MCP tools of every other server.
     case visionCamera = "cctv.frigate"
+    /// The optional Telegram / WhatsApp / WeCom bridge. One row for all three
+    /// platforms: the phone revokes `im.send` or `im.receive` once and every
+    /// enabled platform follows.
+    case imBridge = "im.bridge"
 }
 
 /// The capability identifiers the registry reasons about. Bridges may add their
@@ -74,6 +78,11 @@ public enum DeviceCapabilities {
     public static let cameraHealth = "camera.health"
     public static let cameraEvents = "camera.events"
     public static let cameraSnapshot = "camera.snapshot"
+    /// The two directions of the optional external-IM bridges. Receiving is a
+    /// read whose text is fenced as untrusted; sending is a write and starts at
+    /// `ask`, where the "ask" is a one-shot HMAC card on the phone.
+    public static let imReceive = "im.receive"
+    public static let imSend = "im.send"
 
     /// The ids that may never default to `allow`. `sensor.capture` is the umbrella
     /// the three concrete capture ids roll up to; all four concrete captures are
@@ -95,7 +104,7 @@ public enum DeviceCapabilities {
     public static func defaultPermission(for id: String) -> DeviceCapabilityPermission {
         if isSensitive(id) { return .ask }
         switch id {
-        case mqttPublish, mcpTool, calendarNegotiate:
+        case mqttPublish, mcpTool, calendarNegotiate, imSend:
             return .ask
         default:
             return .allow

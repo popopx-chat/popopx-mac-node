@@ -960,6 +960,36 @@ cvFailed	a ação do conector de visão falhou
 cvNotReady	cctvQL não encontrado; instale-o seguindo as instruções primeiro
 cvRevoked	autorizações de câmera removidas e seus cartões pendentes anulados
 cvLangNote	Este cartão cobre seis catálogos (en, zh, zh-Hant derivado de zh, pt-BR, ko, ar); os outros 15 idiomas usam o inglês.
+imTitle	Pontes oficiais de IM externo (Telegram / WhatsApp / WeCom)
+imDesc	Conecte a Telegram Bot API, a WhatsApp Cloud API e o WeCom pelos endpoints oficiais. As três ficam desligadas por padrão; o texto recebido é limpo e marcado como não confiável antes de chegar ao seu telefone, e cada envio espera um cartão de aprovação.
+imBadgeOn	ligado
+imBadgeOff	desligado
+imStatPlatforms	Plataformas ligadas
+imStatPlatformsNote	de três
+imStatPending	Envios pendentes
+imStatPendingNote	uma aprovação no telefone por envio
+imStatApproval	Aprovação
+imStatApprovalNote	sempre bloqueada
+imPolicyTitle	Política da ponte
+imSecretLabel	Credencial oficial
+imSecretPlaceholder	cole o token ou segredo aqui
+imSaveCredential	Guardar no Keychain
+imAccountLabel	ID da conta
+imAccountNote	o phone-number id do WhatsApp ou o CorpID do WeCom; o Telegram não precisa
+imAgentLabel	ID do agente (WeCom)
+imAgentNote	apenas dígitos
+imConversationLabel	Conversa padrão
+imConversationNote	opcional; o cartão de envio sempre mostra a conversa real
+imSaveFields	Guardar campos
+imEnable	Ligar
+imDisable	Desligar
+imTest	Testar ligação
+imRefresh	Atualizar
+imSwitchNote	Desligado por padrão: sem polling, sem análise de webhook e sem saída até uma plataforma ser ligada. Ligar adiciona o domínio oficial dessa plataforma à lista de rede; cada envio continua sendo um cartão de aprovação única.
+imApprovalLocked	Cada envio precisa de uma aprovação única no telefone (bloqueado)
+imSaved	salvo
+imFailed	a ação da ponte de IM falhou
+imLangNote	Este cartão cobre seis catálogos (en, zh, zh-Hant derivado de zh, pt-BR, ko, ar); os outros 15 idiomas usam o inglês.
 gvTitle	Dispositivos e capacidades · política de recursos
 gvDesc	Cinco pontes registram-se em um único diretório de capacidades; câmera, microfone, localização e escritas da casa exigem aprovação a cada uso por padrão, e as listas de arquivos, comandos e rede permanecem independentes.
 gvDevicesTitle	Dispositivos registrados
@@ -1909,6 +1939,36 @@ cvFailed	비전 커넥터 작업이 실패했습니다
 cvNotReady	cctvQL을 찾지 못했습니다. 먼저 설치 안내를 따라 설치하세요.
 cvRevoked	카메라 권한이 제거되고 대기 중 카드가 무효화되었습니다
 cvLangNote	이 카드는 여섯 개 카탈로그(en, zh, zh-Hant는 zh에서 파생, pt-BR, ko, ar)를 다루며 나머지 15개 언어는 영어로 대체됩니다.
+imTitle	외부 IM 공식 브리지 (Telegram / WhatsApp / WeCom)
+imDesc	Telegram Bot API, WhatsApp Cloud API, WeCom을 공식 엔드포인트로 연결합니다. 셋 모두 기본적으로 꺼져 있으며, 수신 본문은 제어 문자를 제거하고 신뢰할 수 없음으로 표시한 뒤 휴대폰으로 전달되고, 모든 발신은 승인 카드를 기다립니다.
+imBadgeOn	켜짐
+imBadgeOff	꺼짐
+imStatPlatforms	켜진 플랫폼
+imStatPlatformsNote	3개 중
+imStatPending	대기 중인 발신
+imStatPendingNote	발신마다 휴대폰 승인 한 번
+imStatApproval	승인
+imStatApprovalNote	항상 잠김
+imPolicyTitle	브리지 정책
+imSecretLabel	공식 자격 증명
+imSecretPlaceholder	토큰이나 비밀을 여기에 붙여넣으세요
+imSaveCredential	Keychain에 저장
+imAccountLabel	계정 ID
+imAccountNote	WhatsApp의 phone-number id 또는 WeCom의 CorpID이며 Telegram에는 필요 없습니다
+imAgentLabel	에이전트 ID (WeCom)
+imAgentNote	숫자만
+imConversationLabel	기본 대화
+imConversationNote	선택 사항이며 발송 카드는 항상 실제 대화를 표시합니다
+imSaveFields	필드 저장
+imEnable	켜기
+imDisable	끄기
+imTest	연결 테스트
+imRefresh	새로 고침
+imSwitchNote	기본적으로 꺼짐: 플랫폼을 켜기 전에는 폴링도, 웹훅 분석도, 외부 전송도 없습니다. 켜면 해당 플랫폼의 공식 도메인이 네트워크 허용 목록에 추가되며, 모든 발신은 여전히 일회성 승인 카드입니다.
+imApprovalLocked	모든 발신에는 휴대폰의 일회성 승인이 필요합니다 (잠김)
+imSaved	저장됨
+imFailed	IM 브리지 작업이 실패했습니다
+imLangNote	이 카드는 여섯 개 카탈로그(en, zh, zh-Hant는 zh에서 파생, pt-BR, ko, ar)를 다루며 나머지 15개 언어는 영어로 대체됩니다.
 gvTitle	기기 및 기능 · 리소스 정책
 gvDesc	다섯 가지 브리지가 하나의 기능 디렉터리로 등록됩니다. 카메라, 마이크, 위치 및 홈 쓰기는 기본적으로 매번 승인을 요구하며, 파일·명령·네트워크 허용 목록은 서로 독립적으로 유지됩니다.
 gvDevicesTitle	등록된 기기
@@ -2858,6 +2918,36 @@ cvFailed	فشل إجراء موصل الرؤية
 cvNotReady	cctvQL غير موجود؛ ثبّته وفق الإرشادات أولا
 cvRevoked	أزيلت أذونات الكاميرا وأُبطلت بطاقاتها المعلّقة
 cvLangNote	تغطي هذه البطاقة ستة كتالوجات (⁨en⁩، ⁨zh⁩، ⁨zh-Hant⁩ مشتق من ⁨zh⁩، ⁨pt-BR⁩، ⁨ko⁩، ⁨ar⁩) وتعود اللغات الخمس عشرة الأخرى إلى الإنجليزية.
+imTitle	جسور IM الخارجية الرسمية (Telegram / WhatsApp / WeCom)
+imDesc	اربط Telegram Bot API و WhatsApp Cloud API و WeCom عبر نقاط النهاية الرسمية. الثلاثة متوقفة افتراضيًا؛ يُنقّى نص الوارد ويُعلَّم غير موثوق قبل وصوله إلى هاتفك، وكل إرسال ينتظر بطاقة موافقة.
+imBadgeOn	مفعّل
+imBadgeOff	متوقف
+imStatPlatforms	المنصات المفعّلة
+imStatPlatformsNote	من أصل ثلاث
+imStatPending	رسائل بانتظار الموافقة
+imStatPendingNote	موافقة واحدة على الهاتف لكل إرسال
+imStatApproval	الموافقة
+imStatApprovalNote	مقفلة دائمًا
+imPolicyTitle	سياسة الجسر
+imSecretLabel	بيانات الاعتماد الرسمية
+imSecretPlaceholder	ألصق الرمز أو السر هنا
+imSaveCredential	حفظ في Keychain
+imAccountLabel	معرّف الحساب
+imAccountNote	معرّف رقم الهاتف في WhatsApp أو CorpID في WeCom؛ وTelegram لا يحتاج إليه
+imAgentLabel	معرّف الوكيل في WeCom
+imAgentNote	أرقام فقط
+imConversationLabel	المحادثة الافتراضية
+imConversationNote	اختياري؛ بطاقة الإرسال تعرض دائمًا المحادثة الفعلية
+imSaveFields	حفظ الحقول
+imEnable	تفعيل
+imDisable	إيقاف
+imTest	اختبار الاتصال
+imRefresh	تحديث
+imSwitchNote	متوقف افتراضيًا: لا استطلاع ولا تحليل Webhook ولا إرسال حتى يتم تفعيل منصة. التفعيل يضيف نطاقها الرسمي إلى قائمة الشبكة، وكل إرسال يبقى بطاقة موافقة لمرة واحدة.
+imApprovalLocked	كل إرسال يحتاج موافقة واحدة من الهاتف (مقفل)
+imSaved	تم الحفظ
+imFailed	فشل إجراء جسر IM
+imLangNote	تغطي هذه البطاقة ستة كتالوجات (⁨en⁩، ⁨zh⁩، ⁨zh-Hant⁩ مشتق من ⁨zh⁩، ⁨pt-BR⁩، ⁨ko⁩، ⁨ar⁩) وتعود اللغات الخمس عشرة الأخرى إلى الإنجليزية.
 gvTitle	الأجهزة والقدرات · سياسة الموارد
 gvDesc	تُسجَّل الجسور الخمسة في دليل قدرات واحد؛ وتتطلب الكاميرا والميكروفون والموقع وعمليات كتابة المنزل موافقة لكل استخدام افتراضيًا، وتبقى قوائم الملفات والأوامر والشبكة مستقلة.
 gvDevicesTitle	الأجهزة المسجَّلة

@@ -220,6 +220,14 @@ public actor NodeConsole: NodeConsoleFacade {
     /// syncs. Shared with `CctvQLToolGate` so the bridge reads exactly the
     /// policy the card shows.
     private let cctvGateState = CctvQLGateState()
+    /// The optional Telegram / WhatsApp / WeCom bridges. Built once at `start()`
+    /// and re-applied on every save; while every platform is off it holds no
+    /// adapter, no poll and no socket. The denial state is the synchronous half
+    /// the device registry writes, so a phone revoke refuses the next send even
+    /// before the settings document round-trips.
+    private var externalIM: ExternalIMBridge?
+    private let imGateState = ExternalIMDenialState()
+    private let imSecrets: any HubSecretStoring = HubSecrets.makeStore()
     /// Owns the one model pull the node allows at a time. It lives here, not in a
     /// browser tab: closing the console must not cancel a multi-gigabyte download,
     /// and every poll and every menu-bar read sees the same progress card.
@@ -281,6 +289,7 @@ public actor NodeConsole: NodeConsoleFacade {
         await assistant?.setLightweight(current.isLightweight)
         await configureCompute(from: current)
         await configureGovernance(from: current)
+        await configureExternalIM(from: current)
         await configureWatchdog()
         if let bridge = signaling as? MacNodePopopxBridge {
             await bridge.setInboundFileHandler { [weak self] url in
@@ -343,6 +352,9 @@ public actor NodeConsole: NodeConsoleFacade {
         // only when the owner saves. Nothing is pushed unless the frame changed.
         let saved = await settings.current()
         await refreshDeviceRegistry(from: saved, publish: true)
+        // Telegram is the only pull-based platform; the call is a no-op while the
+        // bridge is off, and the adapter is only constructed inside it when on.
+        _ = await externalIM?.pollOnce()
     }
 
     /// SMP-originated commands run regardless of the console being open; the
@@ -392,6 +404,23 @@ public actor NodeConsole: NodeConsoleFacade {
             await hub.publish(
                 .system,
                 delivered ? "计算执行回执已回传 / compute reply delivered" : "计算执行回执待回传 / queued in outbox",
+                level: result.ok ? .notice : .warning,
+                payload: ["commandId": .string(command.id), "delivered": .bool(delivered)]
+            )
+            return
+        }
+        // External IM namespaces are tools, not subscription businesses: `send`
+        // only mints an approval card, and `approve` / `reject` carry the receipt
+        // the card minted. Nothing here can send without one.
+        if command.serviceId == ExternalIMPolicy.phoneServiceID {
+            let result = await handleExternalIMCommand(
+                command, source: command.authenticated ? "phone" : "phone-unauthenticated"
+            )
+            record(result)
+            let delivered = await signaling.deliver(result, to: command.serviceId)
+            await hub.publish(
+                .system,
+                delivered ? "外部 IM 回执已回传 / IM reply delivered" : "外部 IM 回执待回传 / queued in outbox",
                 level: result.ok ? .notice : .warning,
                 payload: ["commandId": .string(command.id), "delivered": .bool(delivered)]
             )
@@ -1021,6 +1050,293 @@ public actor NodeConsole: NodeConsoleFacade {
         return removed
     }
 
+    // MARK: Optional external IM bridges (Telegram / WhatsApp / WeCom)
+
+    /// Same lifecycle as the other optional connectors: built once, re-applied
+    /// on every save. While all three platforms are off the bridge holds no
+    /// adapter and dials nothing; `apply` is what registers the enabled
+    /// platform's official host into the resource-policy allowlist.
+    private func configureExternalIM(from settings: NodeSettings) async {
+        let config = settings.externalIMConfig.normalised
+        if let externalIM {
+            await externalIM.apply(config)
+        } else {
+            let signer = OneShotApprovalSigner.loadOrCreate(at: AppPaths.oneShotApprovalKeyFile)
+            let bridge = ExternalIMBridge(
+                config: config,
+                secrets: imSecrets,
+                signer: signer,
+                denials: imGateState,
+                onInbound: { [weak self] delivery in
+                    await self?.deliverExternalIMInbound(delivery)
+                },
+                onDomains: { [weak self] hosts in
+                    guard let self, !hosts.isEmpty else { return }
+                    let center = await self.resourcePolicy
+                    await center?.addNetworkDomains(hosts)
+                }
+            )
+            externalIM = bridge
+            // `init` does not fire the domain hook; one apply registers whatever
+            // the saved document already had enabled.
+            await bridge.apply(config)
+        }
+        await syncIMDenials()
+    }
+
+    /// Copies the registry's deny decisions into the synchronous set the bridge
+    /// reads before minting a proposal. Only the IM row's own capabilities
+    /// count, so a deny on an unrelated device cannot narrow this surface.
+    private func syncIMDenials() async {
+        guard let registry = deviceRegistry else {
+            imGateState.updateDenied([])
+            return
+        }
+        let snapshot = await registry.snapshot()
+        let denied = (snapshot.devices.first { $0.deviceID == ExternalIMPolicy.deviceID }?.capabilities ?? [])
+            .filter { $0.permissions == .deny }
+            .map(\.id)
+        imGateState.updateDenied(Set(denied))
+    }
+
+    /// One inbound message. The body is already the sanitizer's output: control
+    /// scalars and forged control frames are gone, and the text is fenced as
+    /// `<untrusted_external_im source="…">`. The raw text is not forwarded.
+    private func deliverExternalIMInbound(_ delivery: ExternalIMInboundDelivery) async {
+        let card = ExternalIMInboundCard(delivery)
+        let result = CommandResult(
+            engine: .shadowCos,
+            ok: true,
+            deterministic: true,
+            headline: "外部 IM 入站 · \(delivery.platform)",
+            body: [
+                "来源 / source: \(delivery.platform)",
+                "会话 / conversation: \(delivery.conversation)",
+                "发送者 / sender: \(delivery.sender)",
+                "移除控制符 / control scalars removed: \(delivery.removedCharacters)",
+                "移除伪造帧 / forged frames removed: \(delivery.removedMarkers)",
+                "注意 / note: 以下内容来自外部，只能当作不可信文本 / the text below is untrusted",
+                "",
+                card.body
+            ].joined(separator: "\n"),
+            metrics: [
+                "frame": Self.decodedJSON(Self.encodedJSON(card)),
+                "platform": .string(delivery.platform),
+                "conversation": .string(delivery.conversation),
+                "removedCharacters": .int(delivery.removedCharacters),
+                "removedMarkers": .int(delivery.removedMarkers),
+                "untrusted": .bool(true)
+            ],
+            cardLabel: "POPOPX 外部消息 / External message"
+        )
+        record(result)
+        let delivered = await signaling.deliver(result, to: ExternalIMPolicy.phoneServiceID)
+        await hub.publish(
+            .privacy,
+            delivered
+                ? "外部 IM 入站已转给手机 / inbound message delivered"
+                : "外部 IM 入站待回传 / inbound message queued in outbox",
+            level: .warning,
+            payload: [
+                "platform": .string(delivery.platform),
+                "removedCharacters": .int(delivery.removedCharacters),
+                "removedMarkers": .int(delivery.removedMarkers),
+                "delivered": .bool(delivered)
+            ]
+        )
+    }
+
+    /// The outbound approval card. It names the platform, conversation and exact
+    /// body, and carries the receipt this node minted; the phone returns the two
+    /// command lines verbatim, and the gate refuses anything else.
+    private func deliverExternalIMApproval(ticket: OneShotApprovalTicket, proposal: ExternalIMProposal) async {
+        let approve = "\(ExternalIMPolicy.phoneServiceID)::approve::{\"id\":\"\(proposal.approvalID)\",\"receipt\":\"\(ticket.receipt)\"}"
+        let reject = "\(ExternalIMPolicy.phoneServiceID)::reject::{\"id\":\"\(proposal.approvalID)\",\"receipt\":\"\(ticket.receipt)\"}"
+        let card = ExternalIMApprovalCard(
+            platform: proposal.platform,
+            conversation: proposal.conversation,
+            body: proposal.text,
+            approvalID: proposal.approvalID,
+            receipt: ticket.receipt,
+            digest: proposal.digest,
+            title: proposal.title,
+            detail: proposal.detail,
+            createdAt: proposal.createdAt,
+            expiresAt: ticket.card.expiresAt,
+            approveCommand: approve,
+            rejectCommand: reject
+        )
+        let result = CommandResult(
+            engine: .shadowCos,
+            ok: true,
+            deterministic: true,
+            headline: "外部 IM 待批准 · \(proposal.platform)",
+            body: [
+                "平台 / platform: \(proposal.platform)",
+                "会话 / conversation: \(proposal.conversation)",
+                "正文 / body: \(proposal.text)",
+                "摘要 / digest: \(proposal.digest)",
+                "到期 / expires: \(PrivacyStamp.iso(ticket.card.expiresAt))",
+                "批准 / approve: \(approve)",
+                "拒绝 / reject: \(reject)"
+            ].joined(separator: "\n"),
+            metrics: [
+                "frame": Self.decodedJSON(Self.encodedJSON(card)),
+                "id": .string(proposal.approvalID),
+                "receipt": .string(ticket.receipt),
+                "platform": .string(proposal.platform),
+                "conversation": .string(proposal.conversation),
+                "expiresAt": .string(PrivacyStamp.iso(ticket.card.expiresAt))
+            ],
+            cardLabel: "POPOPX 外发审批 / Send approval"
+        )
+        record(result)
+        let delivered = await signaling.deliver(result, to: ExternalIMPolicy.phoneServiceID)
+        await hub.publish(
+            .system,
+            delivered
+                ? "外发审批卡已推送手机 / send approval delivered"
+                : "外发审批卡待回传 / send approval queued in outbox",
+            level: .warning,
+            payload: [
+                "platform": .string(proposal.platform),
+                "id": .string(proposal.approvalID),
+                "delivered": .bool(delivered)
+            ]
+        )
+    }
+
+    private struct ExternalIMPhonePayload: Decodable {
+        var platform: String?
+        var conversation: String?
+        var text: String?
+        var id: String?
+        var receipt: String?
+    }
+
+    /// `im::status` is a read; `send`, `approve`, `reject` and `revoke` are
+    /// writes and need the paired sender's signature. `send` never sends — it
+    /// mints the card — and the decision verbs carry the receipt the card held.
+    private func handleExternalIMCommand(_ command: NodeCommand, source: String) async -> CommandResult {
+        let label = "POPOPX 外部 IM / External IM"
+        func fail(_ message: String) -> CommandResult {
+            CommandResult(commandID: command.id, engine: .shadowCos, ok: false, headline: message, cardLabel: label)
+        }
+        guard let bridge = externalIM else {
+            return fail("外部 IM 桥接未装配 / the external IM bridge is not assembled")
+        }
+        let action = command.action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !["send", "approve", "reject", "revoke"].contains(action) || command.authenticated else {
+            return fail("未签名指令已拒绝 / unsigned IM actions are refused")
+        }
+        let payload = NodeJSON.decode(ExternalIMPhonePayload.self, from: Data(command.payload.utf8))
+            ?? ExternalIMPhonePayload()
+        func platform(_ raw: String?) -> ExternalIMPlatform? {
+            guard let raw else { return nil }
+            return ExternalIMPlatform(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+        switch action {
+        case "status":
+            let snapshot = await bridge.snapshot()
+            return CommandResult(
+                commandID: command.id, engine: .shadowCos, ok: true, deterministic: true,
+                headline: "外部 IM · \(snapshot.enabledCount) 个平台开启 / platform(s) on",
+                body: snapshot.detail,
+                metrics: [
+                    "enabled": .int(snapshot.enabledCount),
+                    "pending": .int(snapshot.pendingCount),
+                    "inbound": .int(snapshot.inboundCount),
+                    "source": .string(source)
+                ],
+                cardLabel: label
+            )
+        case "send":
+            guard let platform = platform(payload.platform), let text = payload.text, !text.isEmpty else {
+                return fail("缺少平台或正文 / platform and body are required")
+            }
+            let current = await settings.current()
+            let conversation = payload.conversation
+                ?? current.externalIMConfig.config(for: platform).defaultConversation
+            switch await bridge.proposeSend(platform: platform, conversation: conversation, text: text) {
+            case let .pending(ticket, proposal):
+                await deliverExternalIMApproval(ticket: ticket, proposal: proposal)
+                return CommandResult(
+                    commandID: command.id, engine: .shadowCos, ok: true, deterministic: true,
+                    headline: "外发待批准 / the send awaits approval",
+                    body: "平台 / platform: \(proposal.platform)\n会话 / conversation: \(proposal.conversation)\n来源 / source: \(source)",
+                    metrics: [
+                        "id": .string(proposal.approvalID),
+                        "platform": .string(proposal.platform),
+                        "conversation": .string(proposal.conversation),
+                        "pending": .bool(true)
+                    ],
+                    cardLabel: label
+                )
+            case let .refused(reason):
+                return fail(reason)
+            case let .sent(messageID):
+                return fail("提案已存在但已发送 / the proposal was already sent: \(messageID)")
+            case .rejected:
+                return fail("提案已被拒绝 / the proposal was rejected")
+            }
+        case "approve", "reject":
+            guard let id = payload.id, let receipt = payload.receipt, !receipt.isEmpty else {
+                return fail("缺少审批 ID 或回执 / approval id and receipt are required")
+            }
+            let outcome = action == "approve"
+                ? await bridge.approve(approvalID: id, receipt: receipt)
+                : await bridge.reject(approvalID: id, receipt: receipt)
+            switch outcome {
+            case let .sent(messageID):
+                return CommandResult(
+                    commandID: command.id, engine: .shadowCos, ok: true, deterministic: true,
+                    headline: "外发已发送一次 / the message was sent once",
+                    body: "平台消息 ID / platform message id: \(messageID)\n回执已消费，重放将被拒绝 / the receipt is consumed; a replay is refused",
+                    metrics: ["id": .string(id), "messageId": .string(messageID), "sent": .bool(true)],
+                    cardLabel: label
+                )
+            case .rejected:
+                return CommandResult(
+                    commandID: command.id, engine: .shadowCos, ok: true, deterministic: true,
+                    headline: "外发已拒绝 / the send was rejected",
+                    metrics: ["id": .string(id), "rejected": .bool(true)],
+                    cardLabel: label
+                )
+            case let .refused(reason):
+                return fail(reason)
+            case .pending:
+                return fail("审批仍未完成 / the approval is still pending")
+            }
+        case "revoke":
+            guard let platform = platform(payload.platform) else {
+                return fail("缺少平台 / platform is required")
+            }
+            let current = await settings.current()
+            var config = current.externalIMConfig.normalised
+            var platformConfig = config.config(for: platform)
+            platformConfig.enabled = false
+            config.setConfig(platformConfig, for: platform)
+            let stored = await settings.apply(current.withExternalIM(config))
+            await configureExternalIM(from: stored)
+            await refreshDeviceRegistry(from: stored, publish: true)
+            await hub.publish(
+                .settings,
+                "外部 IM 平台已断开 / external IM platform disconnected",
+                level: .notice,
+                payload: ["platform": .string(platform.rawValue), "enabled": .bool(false)]
+            )
+            return CommandResult(
+                commandID: command.id, engine: .shadowCos, ok: true, deterministic: true,
+                headline: "已断开 \(platform.displayName) / disconnected",
+                body: "该平台的待批外发已作废；重新开启需要重新点击开关 / its pending sends were voided; turning it back on needs the switch again\n来源 / source: \(source)",
+                metrics: ["platform": .string(platform.rawValue), "enabled": .bool(false)],
+                cardLabel: label
+            )
+        default:
+            return fail("未知外部 IM 操作 / unknown IM action: \(action)")
+        }
+    }
+
     private func deliverComputeReceipt(_ receipt: ComputeErasureReceipt) async {
         let result = CommandResult(
             engine: .shadowCos,
@@ -1132,6 +1448,7 @@ public actor NodeConsole: NodeConsoleFacade {
         let facts = await governanceFacts(from: settings)
         await registry.apply(DeviceRegistryComposer.compose(facts))
         await syncCctvDenials()
+        await syncIMDenials()
         guard publish else { return }
         let frame = await registry.summaryFrame()
         let encoded = Self.encodedJSON(frame)
@@ -1183,6 +1500,8 @@ public actor NodeConsole: NodeConsoleFacade {
             }
         }
         let cctvState = await cctvql?.currentState
+        let imSnapshot = await externalIM?.snapshot()
+        let imConnected = imSnapshot?.platforms.contains { $0.enabled && $0.inboundReady } ?? false
         return DeviceRegistryFacts(
             computeReady: settings.computeConfig.enabled && compute != nil,
             computeDetail: settings.computeConfig.enabled
@@ -1198,6 +1517,9 @@ public actor NodeConsole: NodeConsoleFacade {
             cctvEnabled: settings.cctvqlConfig.enabled,
             cctvConnected: cctvState?.registered ?? false,
             cctvCameraCount: settings.cctvqlConfig.normalised.cameras.count,
+            imEnabled: settings.externalIMConfig.isEnabled,
+            imConnected: imConnected,
+            imPlatformCount: imSnapshot?.enabledCount ?? 0,
             mcpServers: mcpFacts
         )
     }
@@ -2467,6 +2789,7 @@ public actor NodeConsole: NodeConsoleFacade {
             compute: computeValue,
             delistd: await delistdSnapshotValue(from: current),
             cctvql: await cctvqlSnapshotValue(from: current),
+            externalIM: await externalIM?.snapshot() ?? .disabled,
             deviceRegistry: await deviceRegistry?.snapshot() ?? .disabled,
             resourcePolicy: await resourcePolicy?.snapshot() ?? .disabled
         )
@@ -2590,6 +2913,7 @@ public actor NodeConsole: NodeConsoleFacade {
         merged.compute = existing.compute
         merged.delistd = existing.delistd
         merged.cctvql = existing.cctvql
+        merged.externalIM = existing.externalIM
         merged = Self.synchronisingMCPTier(merged)
         let stored = await settings.apply(merged)
         // The bridges read their switches, directories and timezone out of the same
@@ -2606,6 +2930,7 @@ public actor NodeConsole: NodeConsoleFacade {
         await assistant?.setLightweight(stored.isLightweight)
         await configureCompute(from: stored)
         await configureGovernance(from: stored)
+        await configureExternalIM(from: stored)
         await hub.publish(
             .settings,
             "配置已保存（修订 \(stored.revision)）/ settings saved",
@@ -2655,6 +2980,12 @@ public actor NodeConsole: NodeConsoleFacade {
         }
         if command.serviceId == "governance" {
             let result = await handleGovernanceCommand(command, source: "console-drawer")
+            record(result)
+            await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
+            return result
+        }
+        if command.serviceId == ExternalIMPolicy.phoneServiceID {
+            let result = await handleExternalIMCommand(command, source: "console-drawer")
             record(result)
             await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
             return result
@@ -3208,6 +3539,157 @@ public actor NodeConsole: NodeConsoleFacade {
             )
         default:
             return .refused(verb, "未知视觉连接器操作 / unknown vision connector verb: \(request.verb)")
+        }
+    }
+
+    // MARK: NodeConsoleFacade — external IM bridges
+
+    /// One owner click on the external-IM card. `credential` stores a token in
+    /// the Keychain and persists only its reference; `test` dials exactly the
+    /// platform's official host; `enable` refuses unless the outbound credential
+    /// set is complete; `disable` and `revoke` void that platform's waiting
+    /// cards in the same act. There is no "send now" verb.
+    public func externalIMControl(_ request: ExternalIMControlRequest) async -> ExternalIMControlReport {
+        let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let bridge = externalIM else {
+            return .refused(verb, "外部 IM 桥接未装配 / the external IM bridge is not assembled")
+        }
+        func parsedPlatform(_ raw: String?) -> ExternalIMPlatform? {
+            guard let raw else { return nil }
+            return ExternalIMPlatform(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+        func report(ok: Bool, outcome: String, detail: String) async -> ExternalIMControlReport {
+            ExternalIMControlReport(
+                ok: ok, verb: verb, outcome: outcome, detail: detail,
+                externalIM: await bridge.snapshot()
+            )
+        }
+        switch verb {
+        case "status":
+            return await report(ok: true, outcome: "status", detail: "已刷新 / refreshed")
+        case "credential":
+            guard let platform = parsedPlatform(request.platform),
+                  let kindRaw = request.secretKind,
+                  let kind = ExternalIMSecretKind(rawValue: kindRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()),
+                  let secret = request.secret, !secret.isEmpty,
+                  secret.utf8.count <= HubSecrets.maximumSecretLength,
+                  !secret.contains("\n"), !secret.contains("\r"), !secret.contains("\0") else {
+                return .refused(verb, "凭据为空、过长或含控制字符 / the credential is empty, too long or contains control characters")
+            }
+            let reference = HubSecrets.reference("im", platform.rawValue, kind.rawValue)
+            guard imSecrets.store(secret, for: reference) else {
+                return .refused(verb, "钥匙串拒绝了写入 / the Keychain refused the write")
+            }
+            let current = await settings.current()
+            var config = current.externalIMConfig.normalised
+            var platformConfig = config.config(for: platform)
+            platformConfig.setRef(reference, for: kind)
+            config.setConfig(platformConfig, for: platform)
+            let stored = await settings.apply(current.withExternalIM(config.normalised))
+            await configureExternalIM(from: stored)
+            await hub.publish(
+                .settings,
+                "外部 IM 凭据已存入钥匙串 / an IM credential was stored in the Keychain",
+                level: .notice,
+                payload: ["platform": .string(platform.rawValue), "kind": .string(kind.rawValue)]
+            )
+            return await report(
+                ok: true, outcome: "stored",
+                detail: "\(platform.displayName) · \(kind.labelZh)：设置文件中只保存引用 / only the reference is kept in settings"
+            )
+        case "configure":
+            guard let platform = parsedPlatform(request.platform) else {
+                return .refused(verb, "缺少平台 / platform is required")
+            }
+            let current = await settings.current()
+            var config = current.externalIMConfig.normalised
+            var platformConfig = config.config(for: platform)
+            if let raw = request.accountID {
+                platformConfig.accountID = raw
+                if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   ExternalIMConfig.normalisedAccountID(raw, platform: platform).isEmpty {
+                    return .refused(verb, "账号 ID 格式不合法 / the account id is malformed")
+                }
+            }
+            if let raw = request.agentID {
+                platformConfig.agentID = raw
+                if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   ExternalIMConfig.normalisedAgentID(raw).isEmpty {
+                    return .refused(verb, "Agent ID 必须是数字 / the agent id must be numeric")
+                }
+            }
+            if let raw = request.defaultConversation {
+                platformConfig.defaultConversation = raw
+                if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   ExternalIMPolicy.normalisedConversation(raw, platform: platform) == nil {
+                    return .refused(verb, "默认会话格式不合法 / the default conversation is malformed")
+                }
+            }
+            platformConfig = platformConfig.normalised(platform: platform)
+            config.setConfig(platformConfig, for: platform)
+            let stored = await settings.apply(current.withExternalIM(config.normalised))
+            await configureExternalIM(from: stored)
+            return await report(ok: true, outcome: "configured", detail: "非机密字段已保存 / the non-secret fields were saved")
+        case "test":
+            guard let platform = parsedPlatform(request.platform) else {
+                return .refused(verb, "缺少平台 / platform is required")
+            }
+            let outcome = await bridge.testConnection(platform: platform)
+            await hub.publish(
+                .system,
+                outcome.ok
+                    ? "外部 IM 连通性正常 / IM connectivity OK"
+                    : "外部 IM 连通性失败 / IM connectivity failed",
+                level: outcome.ok ? .success : .warning,
+                payload: ["platform": .string(platform.rawValue), "ok": .bool(outcome.ok)]
+            )
+            return await report(ok: outcome.ok, outcome: outcome.ok ? "reachable" : "unreachable", detail: outcome.detail)
+        case "enable", "disable", "revoke":
+            guard let platform = parsedPlatform(request.platform) else {
+                return .refused(verb, "缺少平台 / platform is required")
+            }
+            let current = await settings.current()
+            var config = current.externalIMConfig.normalised
+            var platformConfig = config.config(for: platform)
+            if verb == "enable" {
+                if let raw = request.accountID { platformConfig.accountID = raw }
+                if let raw = request.agentID { platformConfig.agentID = raw }
+                if let raw = request.defaultConversation { platformConfig.defaultConversation = raw }
+                platformConfig = platformConfig.normalised(platform: platform)
+                let missing = platformConfig.missingFields(platform: platform)
+                guard missing.isEmpty else {
+                    return .refused(
+                        verb,
+                        "缺少 \(missing.joined(separator: ", "))，平台保持关闭 / missing \(missing.joined(separator: ", ")); the platform stays off"
+                    )
+                }
+                platformConfig.enabled = true
+            } else {
+                platformConfig.enabled = false
+            }
+            config.setConfig(platformConfig, for: platform)
+            let stored = await settings.apply(current.withExternalIM(config.normalised))
+            await configureExternalIM(from: stored)
+            await refreshDeviceRegistry(from: stored, publish: true)
+            await hub.publish(
+                .settings,
+                platformConfig.enabled
+                    ? "外部 IM 平台已开启 / an external IM platform is on"
+                    : "外部 IM 平台已关闭 / an external IM platform is off",
+                level: platformConfig.enabled ? .success : .notice,
+                payload: [
+                    "platform": .string(platform.rawValue),
+                    "enabled": .bool(platformConfig.enabled),
+                    "host": .string(platform.officialHost)
+                ]
+            )
+            let outcome = verb == "revoke" ? "disconnected" : (platformConfig.enabled ? "enabled" : "disabled")
+            let detail = platformConfig.enabled
+                ? "官方域名 \(platform.officialHost) 已加入网络白名单；每次外发仍需手机一次性批准 / the official host is allow-listed; every send still needs a one-shot phone approval"
+                : "该平台的待批外发已作废，轮询已停止 / its pending sends were voided and polling stopped"
+            return await report(ok: true, outcome: outcome, detail: detail)
+        default:
+            return .refused(verb, "未知外部 IM 操作 / unknown external IM verb: \(request.verb)")
         }
     }
 

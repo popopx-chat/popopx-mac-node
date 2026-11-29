@@ -2148,6 +2148,9 @@ public struct NodeSettings: Codable, Sendable, Equatable {
     /// Optional Frigate/cctvQL vision connector. Absent reads as off; the
     /// approval switch and biometrics policy are pinned by `CctvQLConfig`.
     public var cctvql: CctvQLConfig?
+    /// Optional Telegram / WhatsApp / WeCom official bridges. Absent reads as
+    /// off; `approvalRequired` is pinned true by `ExternalIMConfig`.
+    public var externalIM: ExternalIMConfig?
     public var revision: Int
     public var updatedAt: Date
 
@@ -2178,6 +2181,7 @@ public struct NodeSettings: Codable, Sendable, Equatable {
         compute: ComputeConfig? = nil,
         delistd: DelistdConfig? = nil,
         cctvql: CctvQLConfig? = nil,
+        externalIM: ExternalIMConfig? = nil,
         revision: Int = 0,
         updatedAt: Date = Date()
     ) {
@@ -2207,6 +2211,7 @@ public struct NodeSettings: Codable, Sendable, Equatable {
         self.compute = compute
         self.delistd = delistd
         self.cctvql = cctvql
+        self.externalIM = externalIM
         self.revision = revision
         self.updatedAt = updatedAt
     }
@@ -2315,6 +2320,15 @@ public struct NodeSettings: Codable, Sendable, Equatable {
     public func withCctvql(_ config: CctvQLConfig) -> NodeSettings {
         var copy = self
         copy.cctvql = config
+        return copy
+    }
+
+    /// The external-IM bridges, read like every other feature: absent means off.
+    public var externalIMConfig: ExternalIMConfig { externalIM ?? .disabled }
+
+    public func withExternalIM(_ config: ExternalIMConfig) -> NodeSettings {
+        var copy = self
+        copy.externalIM = config
         return copy
     }
 
@@ -2997,6 +3011,7 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
     public var compute: ComputeSnapshot
     public var delistd: DelistdSnapshot
     public var cctvql: CctvQLSnapshot
+    public var externalIM: ExternalIMSnapshot
     public var deviceRegistry: DeviceRegistrySnapshot
     public var resourcePolicy: ResourcePolicySnapshot
 
@@ -3029,6 +3044,7 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
         compute: ComputeSnapshot = .disabled,
         delistd: DelistdSnapshot = .disabled,
         cctvql: CctvQLSnapshot = .disabled,
+        externalIM: ExternalIMSnapshot = .disabled,
         deviceRegistry: DeviceRegistrySnapshot = .disabled,
         resourcePolicy: ResourcePolicySnapshot = .disabled
     ) {
@@ -3062,6 +3078,7 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
         self.compute = compute
         self.delistd = delistd
         self.cctvql = cctvql
+        self.externalIM = externalIM
         self.deviceRegistry = deviceRegistry
         self.resourcePolicy = resourcePolicy
     }
@@ -4096,6 +4113,10 @@ public protocol NodeConsoleFacade: Sendable {
     /// deliberately no "capture now" verb: snapshots, clips and PTZ can only
     /// become proposals.
     func cctvqlControl(_ request: CctvQLControlRequest) async -> CctvQLControlReport
+    /// One owner click on the external-IM card: `status`, `credential`, `test`,
+    /// `configure`, `enable`, `disable` or `revoke`. There is deliberately no
+    /// "send now" verb: every outbound body can only become an approval card.
+    func externalIMControl(_ request: ExternalIMControlRequest) async -> ExternalIMControlReport
     /// One click on the device/capability card: `refresh`, `permission`,
     /// `revoke`, `approve` or `reject`. The approval receipt is minted inside the
     /// node from this call, so the page never holds one.
@@ -4261,6 +4282,10 @@ public extension NodeConsoleFacade {
         )
     }
 
+    func externalIMControl(_ request: ExternalIMControlRequest) async -> ExternalIMControlReport {
+        ExternalIMControlReport.refused(request.verb, "本节点没有外部 IM 桥接 / this facade has no external IM bridge")
+    }
+
     func deviceRegistryControl(_ request: DeviceRegistryControlRequest) async -> DeviceRegistryControlReport {
         DeviceRegistryControlReport(
             ok: false,
@@ -4386,6 +4411,11 @@ public enum ConsoleRoute {
     /// configure / enable / disable / camera revocation. Captures never come
     /// through here — they are privacy-ledger proposals approved on the phone.
     public static let cctvqlControl = "/api/cctvql/control"
+    /// Console-only: the optional Telegram / WhatsApp / WeCom bridges' credential
+    /// entry, connectivity test, configure, enable, disable and revoke. Sending
+    /// never happens here — every outbound body is an HMAC one-shot card on the
+    /// phone.
+    public static let externalIMControl = "/api/im/control"
     /// Console-only: the unified device/capability directory. Per-capability
     /// permission changes, revocation and the one-shot approval clicks all live
     /// here; the phone's `governance` namespace is the second entry point.
@@ -4422,7 +4452,7 @@ public enum ConsoleRoute {
         assistantControl, assistantDecision, assistantMailCredential,
         assistantDoctor, assistantHistory, watchdogControl,
         modelControl, computeControl, delistdControl,
-        cctvqlControl, deviceRegistryControl, resourcePolicyControl
+        cctvqlControl, externalIMControl, deviceRegistryControl, resourcePolicyControl
     ]
 
     /// The tool endpoints, kept out of `all` because `all` is the SPA surface the

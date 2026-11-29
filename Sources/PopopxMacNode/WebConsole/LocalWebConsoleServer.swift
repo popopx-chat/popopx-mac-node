@@ -1580,6 +1580,26 @@ footer.app__foot{margin-top:var(--s5);padding-top:var(--s3);border-top:1px solid
 
   <div class="panel" style="margin-top:12px">
     <div class="panel__head">
+      <h3 data-i18n="imTitle"></h3>
+      <span class="tag" id="im-badge">—</span>
+    </div>
+    <p class="panel__sub" data-i18n="imDesc"></p>
+    <div class="grid grid--stats" id="im-stats"></div>
+    <p class="field__note mono" id="im-state"></p>
+    <hr class="hair">
+    <div class="stack" id="im-rows"></div>
+    <p class="field__note" data-i18n="imSwitchNote"></p>
+    <div class="btn-row" style="margin-top:8px">
+      <button class="btn btn--tiny" onclick="PPX.imRefresh()" data-i18n="imRefresh"></button>
+    </div>
+    <hr class="hair">
+    <p class="field__note" id="im-boundary"></p>
+    <p class="field__note" id="im-approval-policy"></p>
+    <p class="field__note" data-i18n="imLangNote"></p>
+  </div>
+
+  <div class="panel" style="margin-top:12px">
+    <div class="panel__head">
       <h3 data-i18n="opTitle"></h3>
       <span class="tag" id="op-doctor-tag">—</span>
     </div>
@@ -1777,6 +1797,10 @@ var ROUTE = {
   // status / detect / configure / enable / disable / revoke_cameras. Captures
   // and PTZ never come through here — they are proposals on the privacy ledger.
   cctvqlControl: "/api/cctvql/control",
+  // The optional Telegram / WhatsApp / WeCom bridges' one console-only path:
+  // status / credential / configure / test / enable / disable / revoke. Sending
+  // never comes through here — every outbound body is a phone approval card.
+  externalIMControl: "/api/im/control",
   // The governance card's two console-only paths: per-capability permissions and
   // one-shot approval clicks, plus the three resource allowlists. Approval
   // receipts are minted inside the node from the click, never served to the page.
@@ -2742,6 +2766,36 @@ var I18N = {
   cvNotReady: { zh: "未检测到 cctvQL，请先按安装指引安装", en: "cctvQL was not found; install it using the guidance first" },
   cvRevoked: { zh: "摄像头授权已撤销，相关待批项已作废", en: "camera authorizations removed and their pending cards voided" },
   cvLangNote: { zh: "本卡片覆盖六种目录（en、zh、zh-Hant 由 zh 派生、pt-BR、ko、ar），其余 15 语种回退英文。", en: "This card covers six catalogs (en, zh, zh-Hant derived from zh, pt-BR, ko, ar); the other 15 languages fall back to English." },
+  imTitle: { zh: "外部 IM 官方桥接（Telegram / WhatsApp / 企业微信）", en: "Official external IM bridges (Telegram / WhatsApp / WeCom)" },
+  imDesc: { zh: "通过官方接口接入 Telegram Bot API、WhatsApp Cloud API 与企业微信。三者默认全部关闭；入站正文先剥离控制符并标记为不可信，再转给手机；每一次外发都先变成一张手机审批卡。", en: "Bridge the Telegram Bot API, the WhatsApp Cloud API and WeCom through their official endpoints. All three are off by default; inbound bodies are stripped and fenced as untrusted before they reach your phone, and every outbound body waits for one approval card." },
+  imBadgeOn: { zh: "已开启", en: "on" },
+  imBadgeOff: { zh: "已关闭", en: "off" },
+  imStatPlatforms: { zh: "已开启平台", en: "Platforms on" },
+  imStatPlatformsNote: { zh: "共三个", en: "of three" },
+  imStatPending: { zh: "待批外发", en: "Pending sends" },
+  imStatPendingNote: { zh: "每条一次手机批准", en: "one phone approval each" },
+  imStatApproval: { zh: "审批策略", en: "Approval" },
+  imStatApprovalNote: { zh: "强制锁定", en: "always locked on" },
+  imPolicyTitle: { zh: "桥接策略", en: "Bridge policy" },
+  imSecretLabel: { zh: "官方凭据", en: "Official credential" },
+  imSecretPlaceholder: { zh: "在此粘贴令牌或密钥", en: "paste the token or secret here" },
+  imSaveCredential: { zh: "存入钥匙串", en: "Store in Keychain" },
+  imAccountLabel: { zh: "账号 ID", en: "Account ID" },
+  imAccountNote: { zh: "WhatsApp 的 phone-number id 或企业微信的 CorpID；Telegram 不需要", en: "the WhatsApp phone-number id or the WeCom CorpID; Telegram needs none" },
+  imAgentLabel: { zh: "Agent ID（企业微信）", en: "Agent ID (WeCom)" },
+  imAgentNote: { zh: "仅数字", en: "digits only" },
+  imConversationLabel: { zh: "默认会话", en: "Default conversation" },
+  imConversationNote: { zh: "可选；发送卡会明确显示实际会话", en: "optional; the send card always names the actual conversation" },
+  imSaveFields: { zh: "保存字段", en: "Save fields" },
+  imEnable: { zh: "开启", en: "Enable" },
+  imDisable: { zh: "关闭", en: "Disable" },
+  imTest: { zh: "连接测试", en: "Test connection" },
+  imRefresh: { zh: "刷新", en: "Refresh" },
+  imSwitchNote: { zh: "默认关闭：未开启任何平台前零轮询、零 Webhook 解析、零外发。开启会把该平台的官方域名加入网络白名单；每次外发仍是一张一次性审批卡。", en: "Off by default: no polling, no webhook parsing and no egress until a platform is switched on. Enabling adds that platform's official host to the network allowlist; every send is still a one-shot approval card." },
+  imApprovalLocked: { zh: "每次外发都需要手机一次性批准（不可关闭）", en: "Every outbound message needs a one-shot phone approval (locked on)" },
+  imSaved: { zh: "已保存", en: "saved" },
+  imFailed: { zh: "外部 IM 操作失败", en: "the external IM action failed" },
+  imLangNote: { zh: "本卡片覆盖六种目录（en、zh、zh-Hant 由 zh 派生、pt-BR、ko、ar），其余 15 语种回退英文。", en: "This card covers six catalogs (en, zh, zh-Hant derived from zh, pt-BR, ko, ar); the other 15 languages fall back to English." },
   gvTitle: { zh: "设备与能力 · 资源级安全", en: "Devices & capabilities · resource policy" },
   gvDesc: { zh: "五类桥接统一登记为能力目录；相机、麦克风、位置与家居写入默认逐次审批，文件、命令与网络三张白名单彼此独立。", en: "Five bridges register as one capability directory; camera, microphone, location and home writes default to one-shot approval, and the file, command and network allowlists stay independent." },
   gvDevicesTitle: { zh: "已登记设备", en: "Registered devices" },
@@ -5959,6 +6013,176 @@ function cvControl(verb) {
     toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || verb));
   });
 }
+/* ---- Optional external IM bridges (Telegram / WhatsApp / WeCom) ---- */
+var IM_BUSY = false;
+function imSnap() { return (S.snap && S.snap.externalIM) || {}; }
+function imRow(platform) {
+  var rows = imSnap().platforms || [];
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].platform || "") === platform) { return rows[i]; }
+  }
+  return {};
+}
+function imKinds(platform) {
+  if (platform === "telegram") { return ["token"]; }
+  if (platform === "whatsapp") { return ["token", "appSecret", "verifyToken"]; }
+  return ["token", "callbackToken", "encodingAESKey"];
+}
+function imDisplay(row) {
+  return [row.tokenDisplay, row.appSecretDisplay, row.verifyTokenDisplay,
+    row.callbackTokenDisplay, row.encodingAESKeyDisplay]
+    .map(function (value) { return String(value || ""); })
+    .filter(function (value) { return value.length > 0 && value !== "—"; })
+    .join(" · ");
+}
+function renderExternalIM() {
+  var snap = imSnap(), badge = el("im-badge");
+  if (badge) {
+    var on = Number(snap.enabledCount || 0) > 0;
+    badge.textContent = on ? t("imBadgeOn") : t("imBadgeOff");
+    badge.className = "tag " + (on ? "tag--ok" : "tag--off");
+  }
+  var stats = el("im-stats");
+  if (stats) {
+    clear(stats);
+    stats.appendChild(statCard("imStatPlatforms", String(snap.enabledCount || 0), t("imStatPlatformsNote"), false));
+    stats.appendChild(statCard("imStatPending", String(snap.pendingCount || 0), t("imStatPendingNote"), false));
+    stats.appendChild(statCard("imStatApproval", snap.approvalRequired ? t("imBadgeOn") : t("imBadgeOff"), t("imStatApprovalNote"), false));
+  }
+  setText("im-state", String(snap.detail || ""));
+  setText("im-boundary", String(snap.boundary || ""));
+  setText("im-approval-policy", String(snap.outboundPolicy || ""));
+}
+function buildExternalIMControls() {
+  var host = el("im-rows");
+  if (!host) { return; }
+  clear(host);
+  (imSnap().platforms || []).forEach(function (row) {
+    var platform = String(row.platform || "");
+    var state = row.enabled ? t("imBadgeOn") : t("imBadgeOff");
+    var inbound = row.inboundReady ? "inbound ready" : "inbound missing: " + (row.missingInbound || []).join(", ");
+    var head = h("div", { cls: "panel__head" }, [
+      h("h3", { text: String(row.displayName || platform) }),
+      pvTag(state, row.enabled ? "ok" : "off")
+    ]);
+    var detail = h("p", { cls: "field__note mono", text: String(row.officialHost || "") + " · " + String(row.inboundTransport || "") + " · " + inbound });
+    var stored = h("p", { cls: "field__note mono", text: imDisplay(row) || "—" });
+
+    var secretSelect = h("select", {});
+    imKinds(platform).forEach(function (kind) {
+      secretSelect.appendChild(h("option", { value: kind, text: kind }));
+    });
+    var secretInput = h("input", { type: "password", dir: "ltr", spellcheck: "false", autocomplete: "off", placeholder: t("imSecretPlaceholder"), id: "im-secret-" + platform });
+    var secretButton = h("button", { cls: "btn btn--mini", text: t("imSaveCredential") });
+    secretButton.addEventListener("click", function () {
+      imSaveCredential(platform, secretSelect.value, secretInput);
+    });
+    var secretFields = h("div", { cls: "fields" }, [
+      h("label", { cls: "field" }, [
+        h("span", { cls: "field__label", text: t("imSecretLabel") }),
+        secretSelect,
+        secretInput
+      ])
+    ]);
+
+    var accountInput = h("input", { type: "text", dir: "ltr", spellcheck: "false", value: String(row.accountID || ""), id: "im-account-" + platform });
+    var agentInput = h("input", { type: "text", dir: "ltr", spellcheck: "false", value: String(row.agentID || ""), id: "im-agent-" + platform });
+    var convInput = h("input", { type: "text", dir: "ltr", spellcheck: "false", value: String(row.defaultConversation || ""), id: "im-conv-" + platform });
+    var fields = h("div", { cls: "fields" }, [
+      fieldWrap("imAccountLabel", accountInput, note(t("imAccountNote"))),
+      fieldWrap("imAgentLabel", agentInput, note(t("imAgentNote"))),
+      fieldWrap("imConversationLabel", convInput, note(t("imConversationNote")))
+    ]);
+    var saveFields = h("button", { cls: "btn btn--mini", text: t("imSaveFields") });
+    saveFields.addEventListener("click", function () {
+      imSaveFields(platform, accountInput, agentInput, convInput);
+    });
+
+    var toggle = h("button", {
+      cls: "btn btn--mini",
+      text: row.enabled ? t("imDisable") : t("imEnable")
+    });
+    toggle.addEventListener("click", function () {
+      imToggle(platform, !row.enabled, accountInput, agentInput, convInput);
+    });
+    var test = h("button", { cls: "btn btn--tiny", text: t("imTest") });
+    test.addEventListener("click", function () { imTest(platform); });
+
+    host.appendChild(h("div", { cls: "stack" }, [
+      head,
+      detail,
+      stored,
+      secretFields,
+      h("div", { cls: "btn-row" }, [secretButton]),
+      fields,
+      h("div", { cls: "btn-row" }, [saveFields, toggle, test])
+    ]));
+    host.appendChild(h("hr", { cls: "hair" }));
+  });
+}
+function imPost(json, done) {
+  api(ROUTE.externalIMControl, { method: "POST", json: json }).then(function (report) {
+    IM_BUSY = false;
+    if (report && report.externalIM) { S.snap.externalIM = report.externalIM; }
+    renderExternalIM();
+    buildExternalIMControls();
+    if (done) { done(report); }
+  }).catch(function (error) { IM_BUSY = false; fail("imFailed", error); });
+}
+function imSaveCredential(platform, kind, input) {
+  if (IM_BUSY) { return; }
+  var secret = String(input && input.value || "");
+  if (!secret) { toast("warn", t("imFailed")); return; }
+  IM_BUSY = true;
+  imPost({ verb: "credential", platform: platform, secretKind: String(kind || "token"), secret: secret }, function (report) {
+    if (report && report.ok && input) { input.value = ""; }
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || t("imSaved")));
+    return refreshSnapshot(true);
+  });
+}
+function imSaveFields(platform, accountInput, agentInput, convInput) {
+  if (IM_BUSY) { return; }
+  IM_BUSY = true;
+  imPost({
+    verb: "configure",
+    platform: platform,
+    accountID: String(accountInput && accountInput.value || ""),
+    agentID: String(agentInput && agentInput.value || ""),
+    defaultConversation: String(convInput && convInput.value || "")
+  }, function (report) {
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || t("imSaved")));
+    return refreshSnapshot(true);
+  });
+}
+function imToggle(platform, on, accountInput, agentInput, convInput) {
+  if (IM_BUSY) { return; }
+  IM_BUSY = true;
+  var body = { verb: on ? "enable" : "disable", platform: platform };
+  if (on) {
+    body.accountID = String(accountInput && accountInput.value || "");
+    body.agentID = String(agentInput && agentInput.value || "");
+    body.defaultConversation = String(convInput && convInput.value || "");
+  }
+  imPost(body, function (report) {
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || t("imSaved")));
+    return refreshSnapshot(true);
+  });
+}
+function imTest(platform) {
+  if (IM_BUSY) { return; }
+  IM_BUSY = true;
+  imPost({ verb: "test", platform: platform }, function (report) {
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || t("imFailed")));
+    return refreshSnapshot(true);
+  });
+}
+function imRefresh() {
+  if (IM_BUSY) { return; }
+  IM_BUSY = true;
+  imPost({ verb: "status" }, function (report) {
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || t("imSaved")));
+  });
+}
 /* ---- Governance: device capabilities and resource allowlists ---- */
 var GV_BUSY = false;
 function gvRegistry() { return (S.snap && S.snap.deviceRegistry) || {}; }
@@ -6336,6 +6560,8 @@ function renderStep5() {
   buildDelistdControls();
   renderCctvQL();
   buildCctvQLControls();
+  renderExternalIM();
+  buildExternalIMControls();
   renderGovernance();
   buildGovernanceControls();
   renderOperations();
@@ -7678,6 +7904,11 @@ var PPX = {
   cvSave: cvSave,
   cvRevokeAll: cvRevokeAll,
   cvControl: cvControl,
+  imSaveCredential: imSaveCredential,
+  imSaveFields: imSaveFields,
+  imToggle: imToggle,
+  imTest: imTest,
+  imRefresh: imRefresh,
   gvRefresh: gvRefresh,
   gvSavePolicy: gvSavePolicy,
   opDoctor: opDoctor,
@@ -8542,6 +8773,52 @@ public actor LocalWebConsoleServer {
                 camera: camera.isEmpty ? nil : camera
             )))
 
+        case ConsoleRoute.externalIMControl:
+            // Console-only. The verb list is fixed here so the page cannot invent
+            // an action, and a credential is length-capped before the Keychain
+            // sees it. There is no send verb: outbound bodies only become phone
+            // approval cards, and the page never holds a receipt.
+            let body: WEBExternalIMControlRequest = try decode(WEBExternalIMControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["status", "credential", "configure", "test", "enable", "disable", "revoke"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知外部 IM 指令 / unknown external IM verb: \(verb)")
+            }
+            let platformRaw = (body.platform ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard platformRaw.isEmpty || ExternalIMPlatform(rawValue: platformRaw) != nil else {
+                throw WEBConsoleError.badEngine("未知平台 / unknown platform: \(platformRaw)")
+            }
+            if verb != "status" {
+                guard !platformRaw.isEmpty else {
+                    throw WEBConsoleError.badEngine("缺少平台 / platform is required")
+                }
+            }
+            let kindRaw = (body.secretKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard kindRaw.isEmpty || ExternalIMSecretKind(rawValue: kindRaw) != nil else {
+                throw WEBConsoleError.badEngine("未知凭据类型 / unknown secret kind: \(kindRaw)")
+            }
+            let secret = body.secret ?? ""
+            if verb == "credential" {
+                guard !secret.isEmpty, secret.utf8.count <= HubSecrets.maximumSecretLength,
+                      !secret.contains("\n"), !secret.contains("\r"), !secret.contains("\0") else {
+                    throw WEBConsoleError.badEngine("凭据为空、过长或含控制字符 / the credential is empty, too long or contains control characters")
+                }
+            }
+            let accountID = (body.accountID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let agentID = (body.agentID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let conversation = (body.defaultConversation ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard accountID.count <= 64, agentID.count <= 20, conversation.count <= 128 else {
+                throw WEBConsoleError.badEngine("账号、Agent 或会话标识过长 / an account, agent or conversation id is too long")
+            }
+            return try json(await facade.externalIMControl(ExternalIMControlRequest(
+                verb: verb,
+                platform: platformRaw.isEmpty ? nil : platformRaw,
+                secretKind: kindRaw.isEmpty ? nil : kindRaw,
+                secret: secret.isEmpty ? nil : secret,
+                accountID: accountID.isEmpty ? nil : accountID,
+                agentID: agentID.isEmpty ? nil : agentID,
+                defaultConversation: conversation.isEmpty ? nil : conversation
+            )))
+
         case ConsoleRoute.deviceRegistryControl:
             // Console-only. A permission change names one capability of one device;
             // a decision names one approval id and lets the node mint its own receipt.
@@ -8979,6 +9256,18 @@ public actor LocalWebConsoleServer {
         let cameras: [String]?
         let allowPTZ: Bool?
         let camera: String?
+    }
+    /// The external-IM card's control body. A credential names one platform and
+    /// one secret kind; `configure`/`enable` may carry the non-secret fields.
+    /// No field ever carries a receipt: sending is a phone-card flow.
+    struct WEBExternalIMControlRequest: Codable {
+        let verb: String
+        let platform: String?
+        let secretKind: String?
+        let secret: String?
+        let accountID: String?
+        let agentID: String?
+        let defaultConversation: String?
     }
     /// The governance card's two bodies. Registry clicks name one device and one
     /// capability; policy saves replace the three lists as sent (nil leaves a list

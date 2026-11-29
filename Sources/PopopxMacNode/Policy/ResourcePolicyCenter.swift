@@ -405,6 +405,25 @@ public actor ResourcePolicyCenter {
         return await snapshot()
     }
 
+    /// Widens the network allowlist by appending hosts. Unlike `update`, it
+    /// does not cancel pending approvals: an optional bridge registering its
+    /// official API hosts is an addition the owner already turned on, and it
+    /// must not void an unrelated access card that happens to be waiting.
+    @discardableResult
+    public func addNetworkDomains(_ domains: [String]) async -> ResourcePolicySnapshot {
+        var merged = networkPolicy.allowedDomains
+        for domain in domains {
+            let normalised = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !normalised.isEmpty, !merged.contains(normalised) {
+                merged.append(normalised)
+            }
+        }
+        guard merged.count != networkPolicy.allowedDomains.count else { return await snapshot() }
+        networkPolicy = NetworkDomainPolicy(allowedDomains: merged)
+        persist()
+        return await snapshot()
+    }
+
     public static func accessDigest(kind: ResourcePolicyKind, target: String) -> String {
         Digest.sha256Hex("resource.v1|\(kind.rawValue)|\(target)")
     }

@@ -46,6 +46,11 @@ public struct DeviceRegistryFacts: Sendable, Equatable {
     public var cctvEnabled: Bool
     public var cctvConnected: Bool
     public var cctvCameraCount: Int
+    /// Present only while at least one external-IM platform is on. `connected`
+    /// means at least one platform has the credentials its inbound channel needs.
+    public var imEnabled: Bool
+    public var imConnected: Bool
+    public var imPlatformCount: Int
     public var mcpServers: [DeviceMCPServerFact]
 
     public init(
@@ -61,6 +66,9 @@ public struct DeviceRegistryFacts: Sendable, Equatable {
         cctvEnabled: Bool = false,
         cctvConnected: Bool = false,
         cctvCameraCount: Int = 0,
+        imEnabled: Bool = false,
+        imConnected: Bool = false,
+        imPlatformCount: Int = 0,
         mcpServers: [DeviceMCPServerFact] = []
     ) {
         self.computeReady = computeReady
@@ -75,6 +83,9 @@ public struct DeviceRegistryFacts: Sendable, Equatable {
         self.cctvEnabled = cctvEnabled
         self.cctvConnected = cctvConnected
         self.cctvCameraCount = cctvCameraCount
+        self.imEnabled = imEnabled
+        self.imConnected = imConnected
+        self.imPlatformCount = imPlatformCount
         self.mcpServers = mcpServers
     }
 }
@@ -92,7 +103,37 @@ public enum DeviceRegistryComposer {
     public static func compose(_ facts: DeviceRegistryFacts) -> [DeviceCapabilityDescriptor] {
         [local(facts), home(facts), mqtt(facts), calendar(facts)]
             + (facts.cctvEnabled ? [cctv(facts)] : [])
+            + (facts.imEnabled ? [externalIM(facts)] : [])
             + facts.mcpServers.map(mcp)
+    }
+
+    /// The optional external-IM bridge row. Receiving is a read that is always
+    /// fenced as untrusted text; sending is a write that always defaults to
+    /// `ask`. One row serves all three platforms because a phone revoking
+    /// `im.send` must refuse the next Telegram, WhatsApp and WeCom card alike.
+    private static func externalIM(_ facts: DeviceRegistryFacts) -> DeviceCapabilityDescriptor {
+        let status = facts.imConnected ? DeviceConnection.connected : DeviceConnection.unavailable
+        let detail = facts.imConnected
+            ? "\(facts.imPlatformCount) 个平台已开启；入站文本标记为不可信，外发逐次手机批准 / \(facts.imPlatformCount) platform(s) on; inbound text is fenced as untrusted and every send needs phone approval"
+            : "已开启但尚无平台具备完整入站凭据 / on, but no platform has a complete inbound credential set yet"
+        return DeviceCapabilityDescriptor(
+            deviceID: ExternalIMPolicy.deviceID,
+            deviceType: DeviceType.imBridge.rawValue,
+            label: "外部 IM 官方桥接 / external IM bridges",
+            connection: DeviceConnection(status: status, detail: detail),
+            capabilities: [
+                DeviceCapabilityEntry(
+                    id: DeviceCapabilities.imReceive,
+                    title: "入站消息 / inbound messages",
+                    detail: "只读：所有正文经 ToolOutputSanitizer 剥离控制符并标记 <untrusted_external_im> / read: every body is stripped and fenced as <untrusted_external_im>"
+                ),
+                DeviceCapabilityEntry(
+                    id: DeviceCapabilities.imSend,
+                    title: "外发消息 / outbound messages",
+                    detail: "写类：每次发送都是一张 HMAC 一次性审批卡，平台×会话×正文绑定 / write: every send is one HMAC one-shot card bound to platform × conversation × body"
+                )
+            ]
+        )
     }
 
     private static func local(_ facts: DeviceRegistryFacts) -> DeviceCapabilityDescriptor {

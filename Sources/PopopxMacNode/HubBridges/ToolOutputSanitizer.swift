@@ -42,6 +42,10 @@ public struct ToolOutputSanitization: Sendable, Equatable {
 
 public enum ToolOutputSanitizer {
     public static let boundaryTag = "untrusted_tool_output"
+    /// The second fence: text that arrived from an external IM platform. It is a
+    /// distinct tag so a model — and a reviewer reading the transcript — can tell
+    /// a camera or MCP server's words from a stranger's chat message.
+    public static let externalIMBoundaryTag = "untrusted_external_im"
     public static let maximumSourceCharacters = 64
 
     /// Invisible or direction-changing scalars. Every one of them is invisible in a
@@ -71,12 +75,12 @@ public enum ToolOutputSanitizer {
     /// before the colon (`SYSTEM :`), because a filter that only knows the
     /// proof-read spelling is a filter an attacker writes around.
     private static let forgedMarkers = try! NSRegularExpression(
-        pattern: #"(?i)(::popopx_sys::|::popopx_agent|::cb::|system\s*:|override\s*:)"#
+        pattern: #"(?i)(::popopx_[a-z0-9_]*::|::popopx_agent|::cb::|system\s*:|override\s*:)"#
     )
 
-    /// A literal opening or closing copy of our own boundary inside the payload.
+    /// A literal opening or closing copy of either boundary inside the payload.
     private static let boundaryLiteral = try! NSRegularExpression(
-        pattern: #"(?i)<(/?)(untrusted_tool_output)"#
+        pattern: #"(?i)<(/?)(untrusted_tool_output|untrusted_external_im)"#
     )
 
     public static func sanitize(_ raw: String, source: String) -> ToolOutputSanitization {
@@ -84,6 +88,20 @@ public enum ToolOutputSanitizer {
         return ToolOutputSanitization(
             text: stripped.text,
             wrapped: wrap(text: stripped.text, source: source),
+            removedCharacters: stripped.removedCharacters,
+            removedMarkers: stripped.removedMarkers
+        )
+    }
+
+    /// The inbound path for the optional Telegram / WhatsApp / WeCom bridges.
+    /// The stripping is the same; only the fence changes, so a model that has
+    /// been told to distrust `<untrusted_tool_output>` is not asked to guess
+    /// whether a stranger's chat message belongs to that class.
+    public static func sanitizeExternalIM(_ raw: String, platform: String) -> ToolOutputSanitization {
+        let stripped = strip(raw)
+        return ToolOutputSanitization(
+            text: stripped.text,
+            wrapped: wrapExternalIM(text: stripped.text, platform: platform),
             removedCharacters: stripped.removedCharacters,
             removedMarkers: stripped.removedMarkers
         )
@@ -117,6 +135,14 @@ public enum ToolOutputSanitizer {
         let attribute = sourceToken(source)
         let escaped = escapeBoundary(text)
         return "<\(boundaryTag) source=\"\(attribute)\">\n\(escaped)\n</\(boundaryTag)>"
+    }
+
+    /// The external-IM fence. `platform` is the source attribute, so the three
+    /// adapters cannot claim each other's identity through a free-form string.
+    public static func wrapExternalIM(text: String, platform: String) -> String {
+        let attribute = sourceToken(platform)
+        let escaped = escapeBoundary(text)
+        return "<\(externalIMBoundaryTag) source=\"\(attribute)\">\n\(escaped)\n</\(externalIMBoundaryTag)>"
     }
 
     /// An attribute value cannot carry quotes, angle brackets or control
