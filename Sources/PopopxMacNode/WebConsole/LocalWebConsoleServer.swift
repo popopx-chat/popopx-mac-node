@@ -1543,6 +1543,43 @@ footer.app__foot{margin-top:var(--s5);padding-top:var(--s3);border-top:1px solid
 
   <div class="panel" style="margin-top:12px">
     <div class="panel__head">
+      <h3 data-i18n="cvTitle"></h3>
+      <span class="tag" id="cv-badge">—</span>
+    </div>
+    <p class="panel__sub" data-i18n="cvDesc"></p>
+    <div class="grid grid--stats" id="cv-stats"></div>
+    <p class="field__note mono" id="cv-state"></p>
+    <p class="field__note mono" id="cv-install"></p>
+    <hr class="hair">
+    <div class="grid grid--split">
+      <div class="stack">
+        <span class="field__label" data-i18n="cvPolicyTitle"></span>
+        <div id="cv-switch"></div>
+        <div id="cv-approval"></div>
+        <div class="fields" id="cv-fields"></div>
+        <p class="field__note" data-i18n="cvSwitchNote"></p>
+        <div class="btn-row" style="margin-top:8px">
+          <button class="btn btn--mini" onclick="PPX.cvDetect()" data-i18n="cvDetect"></button>
+          <button class="btn btn--mini" onclick="PPX.cvSave()" data-i18n="cvSave"></button>
+          <button class="btn btn--tiny" onclick="PPX.cvControl('status')" data-i18n="cmpRefresh"></button>
+          <button class="btn btn--tiny" onclick="PPX.cvRevokeAll()" data-i18n="cvRevokeAll"></button>
+        </div>
+      </div>
+      <div class="stack">
+        <span class="field__label" data-i18n="cvToolsTitle"></span>
+        <div class="list" id="cv-tools"></div>
+        <p class="field__note" data-i18n="cvTierNote"></p>
+      </div>
+    </div>
+    <hr class="hair">
+    <p class="field__note" id="cv-boundary"></p>
+    <p class="field__note" id="cv-bio"></p>
+    <p class="field__note" id="cv-approval-policy"></p>
+    <p class="field__note" data-i18n="cvLangNote"></p>
+  </div>
+
+  <div class="panel" style="margin-top:12px">
+    <div class="panel__head">
       <h3 data-i18n="opTitle"></h3>
       <span class="tag" id="op-doctor-tag">—</span>
     </div>
@@ -1736,6 +1773,10 @@ var ROUTE = {
   // disable / status. Outbound erasure calls never come through here — they are
   // proposals on the privacy ledger and run only after a phone approval.
   delistdControl: "/api/delistd/control",
+  // The optional Frigate / cctvQL vision connector's one console-only path:
+  // status / detect / configure / enable / disable / revoke_cameras. Captures
+  // and PTZ never come through here — they are proposals on the privacy ledger.
+  cctvqlControl: "/api/cctvql/control",
   // The governance card's two console-only paths: per-capability permissions and
   // one-shot approval clicks, plus the three resource allowlists. Approval
   // receipts are minted inside the node from the click, never served to the page.
@@ -2664,6 +2705,43 @@ var I18N = {
   dlFailed: { zh: "Delistd 操作失败", en: "the Delistd action failed" },
   dlNotInstalled: { zh: "未检测到 delistd，请先安装", en: "delistd was not found; install it first" },
   dlLangNote: { zh: "本卡片覆盖六种目录（en、zh、zh-Hant 由 zh 派生、pt-BR、ko、ar），其余 15 语种回退英文。", en: "This card covers six catalogs (en, zh, zh-Hant derived from zh, pt-BR, ko, ar); the other 15 languages fall back to English." },
+  cvTitle: { zh: "私人视觉与安防（Frigate / cctvQL 可选扩展）", en: "Private vision & security (optional Frigate / cctvQL extension)" },
+  cvDesc: { zh: "通过你自行安装的 MIT 开源 cctvQL 服务，把授权摄像头的健康与事件文本接入本节点；画面、片段与云台操作逐次手机批准，生物识别在 v1 永久禁用，原始视频不出局域网。", en: "Connect authorized cameras' health and event text through the MIT-licensed cctvQL service you install yourself; pixels, clips and PTZ moves need one phone approval each, biometrics are permanently disabled in v1, and raw video never leaves the LAN." },
+  cvBadgeOn: { zh: "已开启", en: "on" },
+  cvBadgeOff: { zh: "已关闭", en: "off" },
+  cvBadgeMissing: { zh: "未检测到 cctvQL", en: "cctvQL not found" },
+  cvStatCameras: { zh: "授权摄像头", en: "Authorized cameras" },
+  cvStatCamerasNote: { zh: "白名单内的名称", en: "names in the allowlist" },
+  cvStatPending: { zh: "待审批操作", en: "Pending actions" },
+  cvStatPendingNote: { zh: "逐次手机批准", en: "one phone approval each" },
+  cvStatApproval: { zh: "审批策略", en: "Approval" },
+  cvStatApprovalNote: { zh: "强制锁定", en: "always locked on" },
+  cvStatBio: { zh: "生物识别", en: "Biometrics" },
+  cvStatBioNote: { zh: "v1 永久禁用", en: "permanently disabled in v1" },
+  cvPolicyTitle: { zh: "连接器策略", en: "Connector policy" },
+  cvSwitch: { zh: "启用 Frigate / cctvQL 连接器", en: "Enable the Frigate / cctvQL connector" },
+  cvSwitchNote: { zh: "默认关闭；探测只做 stat，不启动进程、不访问网络；开启后仅写入一条 MCP 注册。", en: "Off by default; probing is a stat only, never a process or a network call; enabling writes exactly one MCP registration." },
+  cvApprovalLocked: { zh: "截图、片段与云台逐次手机批准（不可关闭）", en: "snapshots, clips and PTZ always need phone approval (locked on)" },
+  cvEndpointLabel: { zh: "回环 MCP 端点", en: "Loopback MCP endpoint" },
+  cvEndpointNote: { zh: "仅接受 127.0.0.1 回环地址；留空则使用本机 stdio 二进制", en: "only 127.0.0.1 loopback is accepted; leave empty to use the local stdio binary" },
+  cvFrigateLabel: { zh: "Frigate 本机地址", en: "Frigate LAN address" },
+  cvFrigateNote: { zh: "仅限私有网段（例如 192.168.x.x）；本节点不会拨号，只作为参数传给 cctvql。", en: "private ranges only (for example 192.168.x.x); this node never dials it, it is only passed to cctvql." },
+  cvCamerasLabel: { zh: "授权摄像头白名单", en: "Authorized camera allowlist" },
+  cvCamerasNote: { zh: "每行一个名称（字母、数字、点、下划线、连字符），最多 32 路；留空则不允许任何按摄像头的调用。", en: "one name per line (letters, digits, dot, underscore, hyphen), at most 32; empty refuses every camera-scoped call." },
+  cvPtzLabel: { zh: "允许云台控制（allow_ptz）", en: "Allow PTZ control (allow_ptz)" },
+  cvPtzNote: { zh: "默认关闭；开启后 point_camera 仍逐次审批。", en: "off by default; point_camera still needs one approval each." },
+  cvDetect: { zh: "重新检测", en: "Detect again" },
+  cvSave: { zh: "保存策略", en: "Save policy" },
+  cvRevokeAll: { zh: "撤销全部摄像头授权", en: "Revoke every camera" },
+  cvToolsTitle: { zh: "工具分级", en: "Tool tiers" },
+  cvTierRead: { zh: "只读", en: "read" },
+  cvTierAsk: { zh: "逐次批准", en: "approval" },
+  cvTierNote: { zh: "五个只读工具在摄像头白名单内直接执行并由 ToolOutputSanitizer 包装；latest_snapshot、read_clip、point_camera 一律拦截为待审批提案；未声明工具按写类拒绝。", en: "the five read tools run within the camera allowlist and are wrapped by ToolOutputSanitizer; latest_snapshot, read_clip and point_camera always become pending approvals; undeclared tools are refused as writes." },
+  cvSaved: { zh: "已保存", en: "saved" },
+  cvFailed: { zh: "视觉连接器操作失败", en: "the vision connector action failed" },
+  cvNotReady: { zh: "未检测到 cctvQL，请先按安装指引安装", en: "cctvQL was not found; install it using the guidance first" },
+  cvRevoked: { zh: "摄像头授权已撤销，相关待批项已作废", en: "camera authorizations removed and their pending cards voided" },
+  cvLangNote: { zh: "本卡片覆盖六种目录（en、zh、zh-Hant 由 zh 派生、pt-BR、ko、ar），其余 15 语种回退英文。", en: "This card covers six catalogs (en, zh, zh-Hant derived from zh, pt-BR, ko, ar); the other 15 languages fall back to English." },
   gvTitle: { zh: "设备与能力 · 资源级安全", en: "Devices & capabilities · resource policy" },
   gvDesc: { zh: "五类桥接统一登记为能力目录；相机、麦克风、位置与家居写入默认逐次审批，文件、命令与网络三张白名单彼此独立。", en: "Five bridges register as one capability directory; camera, microphone, location and home writes default to one-shot approval, and the file, command and network allowlists stay independent." },
   gvDevicesTitle: { zh: "已登记设备", en: "Registered devices" },
@@ -5725,6 +5803,162 @@ function dlControl(verb) {
     toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || verb));
   });
 }
+/* ---- Optional Frigate / cctvQL vision connector ---- */
+var CV_BUSY = false;
+function cvSnap() { return (S.snap && S.snap.cctvql) || {}; }
+function renderCctvQL() {
+  var snap = cvSnap(), badge = el("cv-badge");
+  if (badge) {
+    badge.textContent = !snap.installed ? t("cvBadgeMissing") : (snap.enabled ? t("cvBadgeOn") : t("cvBadgeOff"));
+    badge.className = "tag" + (!snap.installed ? " tag--warn" : snap.enabled ? " tag--ok" : " tag--off");
+  }
+  var stats = el("cv-stats");
+  if (stats) {
+    clear(stats);
+    stats.appendChild(statCard("cvStatCameras", String((snap.cameras || []).length), t("cvStatCamerasNote"), false));
+    stats.appendChild(statCard("cvStatPending", String(snap.pendingProposals || 0), t("cvStatPendingNote"), false));
+    stats.appendChild(statCard("cvStatApproval", snap.approvalRequired ? t("cvBadgeOn") : t("cvBadgeOff"), t("cvStatApprovalNote"), false));
+    stats.appendChild(statCard("cvStatBio", t("no"), t("cvStatBioNote"), false));
+  }
+  setText("cv-state", String(snap.detail || "")
+    + (snap.transport ? " · " + String(snap.transport) : "")
+    + (snap.binaryPath ? " · " + String(snap.binaryPath) : ""));
+  var install = el("cv-install");
+  if (install) {
+    install.hidden = Boolean(snap.installed);
+    install.textContent = snap.installed ? "" : String(snap.installRecipe || "");
+  }
+  var tools = snap.tools || [], host = el("cv-tools");
+  if (host) {
+    clear(host);
+    tools.forEach(function (row) {
+      var sensitive = String(row.safety || "") === "mutating";
+      var permitted = Boolean(row.permitted);
+      host.appendChild(h("div", { cls: "list__row" }, [
+        h("span", { cls: "dot dot--" + (!permitted ? "off" : sensitive ? "warn" : "ok") }),
+        h("span", { cls: "pv-line mono", text: String(row.name || "") }),
+        pvTag(sensitive ? t("cvTierAsk") : t("cvTierRead"), permitted ? (sensitive ? "warn" : "ok") : "off"),
+        h("span", { cls: "pv-meta", text: String(row.meaning || "") })
+      ]));
+    });
+  }
+  setText("cv-boundary", String(snap.boundary || ""));
+  setText("cv-bio", String(snap.biometricsPolicy || ""));
+  setText("cv-approval-policy", String(snap.approvalPolicy || ""));
+}
+function buildCctvQLControls() {
+  var snap = cvSnap(), host = el("cv-switch"), approval = el("cv-approval"), fields = el("cv-fields");
+  if (host) {
+    clear(host);
+    var toggle = h("input", { type: "checkbox" });
+    toggle.checked = Boolean(snap.enabled);
+    toggle.disabled = !snap.installed && !snap.enabled;
+    toggle.addEventListener("change", function () { cvToggle(toggle.checked); });
+    host.appendChild(h("label", { cls: "check" }, [toggle, h("span", { text: t("cvSwitch") })]));
+  }
+  if (approval) {
+    clear(approval);
+    var locked = h("input", { type: "checkbox" });
+    locked.checked = true;
+    locked.disabled = true;
+    approval.appendChild(h("label", { cls: "check" }, [locked, h("span", { text: t("cvApprovalLocked") })]));
+  }
+  if (!fields) { return; }
+  clear(fields);
+  var endpointInput = h("input", { type: "text", dir: "ltr", spellcheck: "false", value: String(snap.endpoint || ""), placeholder: "http://127.0.0.1:8765/mcp" });
+  fields.appendChild(fieldWrap("cvEndpointLabel", endpointInput, note(t("cvEndpointNote"))));
+  var frigateInput = h("input", { type: "text", dir: "ltr", spellcheck: "false", value: String(snap.frigateURL || ""), placeholder: "http://192.168.1.10:5000" });
+  fields.appendChild(fieldWrap("cvFrigateLabel", frigateInput, note(t("cvFrigateNote"))));
+  var camerasInput = h("textarea", { dir: "ltr", spellcheck: "false", rows: "3" });
+  camerasInput.value = (snap.cameras || []).join("\n");
+  fields.appendChild(fieldWrap("cvCamerasLabel", camerasInput, note(t("cvCamerasNote"))));
+  var ptz = h("input", { type: "checkbox" });
+  ptz.checked = Boolean(snap.allowPTZ);
+  fields.appendChild(h("label", { cls: "check" }, [ptz, h("span", { text: t("cvPtzLabel") })]));
+  fields.appendChild(note(t("cvPtzNote")));
+}
+function cvFields() {
+  var fields = el("cv-fields");
+  if (!fields) { return {}; }
+  var inputs = fields.querySelectorAll("input[type=text]");
+  var camerasArea = fields.querySelector("textarea");
+  var checkboxes = fields.querySelectorAll("input[type=checkbox]");
+  var cameraList = String(camerasArea ? camerasArea.value : "").split("\n")
+    .map(function (line) { return String(line).trim(); })
+    .filter(function (line) { return line.length > 0; });
+  return {
+    endpoint: inputs.length > 0 ? String(inputs[0].value || "").trim() : "",
+    frigateURL: inputs.length > 1 ? String(inputs[1].value || "").trim() : "",
+    cameras: cameraList,
+    allowPTZ: checkboxes.length > 0 ? Boolean(checkboxes[0].checked) : false
+  };
+}
+function cvPost(json, done) {
+  api(ROUTE.cctvqlControl, { method: "POST", json: json }).then(function (report) {
+    CV_BUSY = false;
+    if (report && report.cctvql) { S.snap.cctvql = report.cctvql; }
+    renderCctvQL();
+    buildCctvQLControls();
+    if (done) { done(report); }
+  }).catch(function (error) { CV_BUSY = false; fail("cvFailed", error); });
+}
+function cvToggle(on) {
+  if (CV_BUSY) { return; }
+  CV_BUSY = true;
+  var fields = cvFields();
+  var body = { verb: on ? "enable" : "disable" };
+  if (on) {
+    body.endpoint = fields.endpoint;
+    body.frigateURL = fields.frigateURL;
+    body.cameras = fields.cameras;
+    body.allowPTZ = fields.allowPTZ;
+  }
+  cvPost(body, function (report) {
+    var ok = Boolean(report && report.ok);
+    var outcome = String((report && report.outcome) || "");
+    toast(ok ? "ok" : "warn", String((report && report.detail)
+      || t(outcome === "not-installed" ? "cvNotReady" : ok ? "cvSaved" : "cvFailed")));
+    return refreshSnapshot(true);
+  });
+}
+function cvDetect() {
+  if (CV_BUSY) { return; }
+  CV_BUSY = true;
+  cvPost({ verb: "detect" }, function (report) {
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || t("cvSaved")));
+    return refreshSnapshot(true);
+  });
+}
+function cvSave() {
+  if (CV_BUSY) { return; }
+  CV_BUSY = true;
+  var fields = cvFields();
+  cvPost({
+    verb: "configure",
+    endpoint: fields.endpoint,
+    frigateURL: fields.frigateURL,
+    cameras: fields.cameras,
+    allowPTZ: fields.allowPTZ
+  }, function (report) {
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || t("cvSaved")));
+    return refreshSnapshot(true);
+  });
+}
+function cvRevokeAll() {
+  if (CV_BUSY) { return; }
+  CV_BUSY = true;
+  cvPost({ verb: "revoke_cameras" }, function (report) {
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || t("cvRevoked")));
+    return refreshSnapshot(true);
+  });
+}
+function cvControl(verb) {
+  if (CV_BUSY) { return; }
+  CV_BUSY = true;
+  cvPost({ verb: verb }, function (report) {
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || verb));
+  });
+}
 /* ---- Governance: device capabilities and resource allowlists ---- */
 var GV_BUSY = false;
 function gvRegistry() { return (S.snap && S.snap.deviceRegistry) || {}; }
@@ -6100,6 +6334,8 @@ function renderStep5() {
   buildComputeControls();
   renderDelistd();
   buildDelistdControls();
+  renderCctvQL();
+  buildCctvQLControls();
   renderGovernance();
   buildGovernanceControls();
   renderOperations();
@@ -7438,6 +7674,10 @@ var PPX = {
   dlDetect: dlDetect,
   dlToggle: dlToggle,
   dlControl: dlControl,
+  cvDetect: cvDetect,
+  cvSave: cvSave,
+  cvRevokeAll: cvRevokeAll,
+  cvControl: cvControl,
   gvRefresh: gvRefresh,
   gvSavePolicy: gvSavePolicy,
   opDoctor: opDoctor,
@@ -8263,6 +8503,45 @@ public actor LocalWebConsoleServer {
             }
             return try json(await facade.delistdControl(DelistdControlRequest(verb: verb, binaryPath: binaryPath)))
 
+        case ConsoleRoute.cctvqlControl:
+            // Console-only. The verb list is fixed here so the page cannot invent
+            // an action, and every free-form value is length-capped before the
+            // connector sees it. Captures, clips and PTZ never come through this
+            // route: they are ledger proposals, approved only from the phone card.
+            let body: WEBCctvqlControlRequest = try decode(WEBCctvqlControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["status", "detect", "configure", "enable", "disable", "revoke_cameras"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知视觉连接器指令 / unknown vision connector verb: \(verb)")
+            }
+            let binaryPath = (body.binaryPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let endpoint = (body.endpoint ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let frigateURL = (body.frigateURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard binaryPath.count <= 512, endpoint.count <= 512, frigateURL.count <= 512 else {
+                throw WEBConsoleError.badEngine("路径或地址过长 / a path or URL is too long")
+            }
+            guard binaryPath.isEmpty || binaryPath.hasPrefix("/") else {
+                throw WEBConsoleError.badEngine("路径必须是绝对路径 / the path must be absolute")
+            }
+            if let cameras = body.cameras {
+                guard cameras.count <= CctvQLConfig.maximumCameras,
+                      cameras.allSatisfy({ CctvQLPolicy.normalisedCameraName($0) != nil }) else {
+                    throw WEBConsoleError.badEngine("摄像头名称不合法或过多 / a camera name is malformed or there are too many")
+                }
+            }
+            let camera = (body.camera ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard camera.isEmpty || CctvQLPolicy.normalisedCameraName(camera) != nil else {
+                throw WEBConsoleError.badEngine("摄像头名称不合法 / the camera name is malformed")
+            }
+            return try json(await facade.cctvqlControl(CctvQLControlRequest(
+                verb: verb,
+                binaryPath: binaryPath.isEmpty ? nil : binaryPath,
+                endpoint: endpoint.isEmpty ? nil : endpoint,
+                frigateURL: frigateURL.isEmpty ? nil : frigateURL,
+                cameras: body.cameras,
+                allowPTZ: body.allowPTZ,
+                camera: camera.isEmpty ? nil : camera
+            )))
+
         case ConsoleRoute.deviceRegistryControl:
             // Console-only. A permission change names one capability of one device;
             // a decision names one approval id and lets the node mint its own receipt.
@@ -8688,6 +8967,18 @@ public actor LocalWebConsoleServer {
     struct WEBDelistdControlRequest: Codable {
         let verb: String
         let binaryPath: String?
+    }
+    /// The vision card's control body. `configure`/`enable` may carry any subset
+    /// of the policy fields; `revoke_cameras` names one camera or leaves it nil
+    /// to remove the whole allowlist.
+    struct WEBCctvqlControlRequest: Codable {
+        let verb: String
+        let binaryPath: String?
+        let endpoint: String?
+        let frigateURL: String?
+        let cameras: [String]?
+        let allowPTZ: Bool?
+        let camera: String?
     }
     /// The governance card's two bodies. Registry clicks name one device and one
     /// capability; policy saves replace the three lists as sent (nil leaves a list

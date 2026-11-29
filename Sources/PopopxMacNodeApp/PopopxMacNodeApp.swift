@@ -208,6 +208,15 @@ public actor NodeConsole: NodeConsoleFacade {
     /// configuration and kept across saves so the detection cache survives. It owns
     /// one registry entry and no process of its own.
     private var delistd: DelistdConnector?
+    /// The optional Frigate/cctvQL vision connector. Built with the privacy stack
+    /// on first configuration and kept across saves so the detection cache
+    /// survives. It owns one registry entry and no process of its own.
+    private var cctvql: CctvQLConnector?
+    /// The runtime half of the camera wall: the allowlist and PTZ switch the
+    /// connector writes, and the denied capability set the device registry
+    /// syncs. Shared with `CctvQLToolGate` so the bridge reads exactly the
+    /// policy the card shows.
+    private let cctvGateState = CctvQLGateState()
     /// Owns the one model pull the node allows at a time. It lives here, not in a
     /// browser tab: closing the console must not cancel a multi-gigabyte download,
     /// and every poll and every menu-bar read sees the same progress card.
@@ -261,6 +270,7 @@ public actor NodeConsole: NodeConsoleFacade {
             nodeReference: Digest.short(Data(identity.nodeId.utf8), length: 8)
         )
         await configureDelistd(from: current)
+        await configureCctvQL(from: current)
         await configureUpdates(from: current)
         await configureDiscover(from: current)
         await configureGodsEye(from: current)
@@ -481,7 +491,7 @@ public actor NodeConsole: NodeConsoleFacade {
         // effective config carries the switch even if a hand edit dropped it. The
         // settings writer persists the same decision on save.
         var effectiveHubs = hubs
-        if settings.godsEyeConfig.enabled || settings.delistdConfig.enabled,
+        if settings.godsEyeConfig.enabled || settings.delistdConfig.enabled || settings.cctvqlConfig.enabled,
            !effectiveHubs.allowMcpBridge {
             effectiveHubs.allowMcpBridge = true
         }
@@ -538,9 +548,21 @@ public actor NodeConsole: NodeConsoleFacade {
         )
         await ledger.setNotificationsEnabled(bridges.notifyOnProposal)
         let secrets = HubSecrets.makeStore()
+        // An approved cctvQL capture is sealed before it can become tool text:
+        // the hook stages the bytes through the same publisher compute uses, and
+        // the plaintext workspace is erased inside it.
+        let cctvDelivery = CctvQLSnapshotDelivery(
+            publisher: DeliverablePublisher(sink: GovernanceDeliverableSink(console: self)),
+            workspaceRoot: AppPaths.cctvWorkspaces
+        )
         let mcp = MCPBridge(
             registry: hubRegistry, ledger: ledger, config: effectiveHubs,
-            toolGate: StrictestToolGate([GodsEyeViewToolGate(), DelistdToolGate()])
+            toolGate: StrictestToolGate([
+                GodsEyeViewToolGate(), DelistdToolGate(), CctvQLToolGate(state: cctvGateState)
+            ]),
+            approvedResultHook: { payload, result in
+                await cctvDelivery.transform(payload: payload, result: result)
+            }
         )
         let smartHome = SmartHomeBridge(config: effectiveHubs, secrets: secrets, ledger: ledger)
         let calDav = CalDavBridge(config: effectiveHubs, secrets: secrets)
@@ -633,11 +655,12 @@ public actor NodeConsole: NodeConsoleFacade {
 
     // MARK: God's Eye View
 
-    /// Switches the Gods Eye View card — or the optional Delistd connector — on ⇒ the
-    /// MCP tier is available to carry the association. The reverse is not implied:
-    /// switching either off leaves the owner's other MCP servers exactly as they were.
+    /// Switches the Gods Eye View card — or one of the optional connectors — on
+    /// ⇒ the MCP tier is available to carry the association. The reverse is not
+    /// implied: switching any of them off leaves the owner's other MCP servers
+    /// exactly as they were.
     private static func synchronisingMCPTier(_ settings: NodeSettings) -> NodeSettings {
-        guard (settings.godsEyeConfig.enabled || settings.delistdConfig.enabled),
+        guard (settings.godsEyeConfig.enabled || settings.delistdConfig.enabled || settings.cctvqlConfig.enabled),
               !settings.hubs.allowMcpBridge else { return settings }
         var hubs = settings.hubs
         hubs.allowMcpBridge = true
@@ -867,6 +890,97 @@ public actor NodeConsole: NodeConsoleFacade {
         return await delistd.snapshot(config: config, pendingProposals: pending)
     }
 
+    // MARK: Optional Frigate / cctvQL vision connector
+
+    /// Same lifecycle as the Delistd card: built once, re-applied on every save.
+    /// `apply` is stat-only detection plus at most one registry entry, so an off
+    /// connector probes nothing, spawns nothing and leaves no trace.
+    private func configureCctvQL(from settings: NodeSettings) async {
+        let config = settings.cctvqlConfig.normalised
+        let state: CctvQLConnector.State
+        if let cctvql {
+            state = await cctvql.apply(config: config)
+        } else {
+            let connector = CctvQLConnector(registry: hubRegistry, gateState: cctvGateState)
+            cctvql = connector
+            state = await connector.apply(config: config)
+        }
+        // Nothing registered ⇒ no channel. Without this a switched-off connector
+        // could keep a spawned cctvql session answering from the bridge's cache.
+        if !state.registered {
+            await currentMCPBridge()?.disconnect(serverID: CctvQLPolicy.connectorID)
+        }
+        await syncCctvDenials()
+    }
+
+    private func cctvqlSnapshotValue(from settings: NodeSettings) async -> CctvQLSnapshot {
+        let config = settings.cctvqlConfig.normalised
+        var pending = 0
+        if let ledger = privacy?.ledger {
+            pending = await ledger.pending()
+                .filter { $0.hubCall?.serverID == CctvQLPolicy.connectorID }
+                .count
+        }
+        guard let cctvql else {
+            return CctvQLSnapshot.off(
+                config,
+                detection: CctvQLConnector.Detection(candidates: CctvQLPolicy.defaultSearchPaths()),
+                pending: pending
+            )
+        }
+        return await cctvql.snapshot(config: config, pendingProposals: pending)
+    }
+
+    /// Copies the registry's deny decisions into the gate state the tool gate
+    /// reads synchronously. Only the vision device's own capabilities count — a
+    /// deny on an unrelated device must never narrow the camera surface.
+    private func syncCctvDenials() async {
+        guard let registry = deviceRegistry else {
+            cctvGateState.updateDenied([])
+            return
+        }
+        let snapshot = await registry.snapshot()
+        let denied = (snapshot.devices.first { $0.deviceID == CctvQLPolicy.deviceID }?.capabilities ?? [])
+            .filter { $0.permissions == .deny }
+            .map(\.id)
+        cctvGateState.updateDenied(Set(denied))
+    }
+
+    /// Removes one camera — or, with an empty request, every camera — from the
+    /// allowlist and voids this connector's pending cards in the same act: an
+    /// approval card for a camera that is no longer authorized must not survive
+    /// the revocation. Returns how many names were actually removed.
+    private func revokeCctvCameras(_ requested: [String]) async -> Int {
+        let current = await settings.current()
+        var config = current.cctvqlConfig.normalised
+        let before = config.cameras.count
+        if requested.isEmpty {
+            config.cameras = []
+        } else {
+            let folded = Set(requested.compactMap(CctvQLPolicy.normalisedCameraName).map { $0.lowercased() })
+            config.cameras.removeAll { folded.contains($0.lowercased()) }
+        }
+        let removed = before - config.cameras.count
+        if removed > 0 {
+            let stored = await settings.apply(Self.synchronisingMCPTier(current.withCctvql(config)))
+            await configureCctvQL(from: stored)
+        }
+        let voided = await privacy?.ledger.cancelPendingProposals(
+            domain: .mcp, serverID: CctvQLPolicy.connectorID,
+            reason: "手机端撤销摄像头授权 / camera authorization revoked from the phone"
+        ) ?? 0
+        if removed > 0 || voided > 0 {
+            await hub.publish(
+                .settings,
+                "视觉连接器 · 移除 \(removed) 路授权，作废 \(voided) 个待批提案 / vision connector: \(removed) camera(s) removed, \(voided) card(s) voided",
+                level: .notice,
+                payload: ["removed": .int(removed), "voided": .int(voided)]
+            )
+        }
+        await refreshDeviceRegistry(from: await settings.current(), publish: true)
+        return removed
+    }
+
     private func deliverComputeReceipt(_ receipt: ComputeErasureReceipt) async {
         let result = CommandResult(
             engine: .shadowCos,
@@ -931,6 +1045,8 @@ public actor NodeConsole: NodeConsoleFacade {
         var fileRoots: [String]?
         var commandPrefixes: [String]?
         var networkDomains: [String]?
+        /// `revoke_cameras`: the camera names to remove; absent/empty means all.
+        var cameras: [String]?
     }
 
     /// Built once at `start()`. Both gates share one HMAC key file (the receipt is
@@ -967,6 +1083,7 @@ public actor NodeConsole: NodeConsoleFacade {
         guard let registry = deviceRegistry else { return }
         let facts = await governanceFacts(from: settings)
         await registry.apply(DeviceRegistryComposer.compose(facts))
+        await syncCctvDenials()
         guard publish else { return }
         let frame = await registry.summaryFrame()
         let encoded = Self.encodedJSON(frame)
@@ -1017,6 +1134,7 @@ public actor NodeConsole: NodeConsoleFacade {
                 )
             }
         }
+        let cctvState = await cctvql?.currentState
         return DeviceRegistryFacts(
             computeReady: settings.computeConfig.enabled && compute != nil,
             computeDetail: settings.computeConfig.enabled
@@ -1029,6 +1147,9 @@ public actor NodeConsole: NodeConsoleFacade {
             calendarConfigured: bridges.allowCalendarAccess || !hubs.calDav.usableServers.isEmpty,
             calendarState: "",
             calendarServerCount: hubs.calDav.usableServers.count,
+            cctvEnabled: settings.cctvqlConfig.enabled,
+            cctvConnected: cctvState?.registered ?? false,
+            cctvCameraCount: settings.cctvqlConfig.normalised.cameras.count,
             mcpServers: mcpFacts
         )
     }
@@ -1199,6 +1320,7 @@ public actor NodeConsole: NodeConsoleFacade {
                 return report(ok: false, outcome: "unknown", detail: "未知设备或能力 / unknown device or capability", snapshot: await registry.snapshot())
             }
             let snapshot = await registry.setPermission(deviceID: deviceID, capability: capability, permission: permission)
+            await syncCctvDenials()
             return report(ok: true, outcome: permission.rawValue, detail: "\(deviceID) · \(capability) → \(permission.rawValue)", snapshot: snapshot)
         case "revoke":
             guard let deviceID = request.deviceID, let capability = request.capability else {
@@ -1208,6 +1330,7 @@ public actor NodeConsole: NodeConsoleFacade {
                 return report(ok: false, outcome: "unknown", detail: "未知设备或能力 / unknown device or capability", snapshot: await registry.snapshot())
             }
             let snapshot = await registry.revoke(deviceID: deviceID, capability: capability)
+            await syncCctvDenials()
             return report(ok: true, outcome: "denied", detail: "已撤销并取消该能力待批项 / revoked; pending cards for this pair were cancelled", snapshot: snapshot)
         case "approve", "reject":
             guard let approvalID = request.approvalID else {
@@ -1218,6 +1341,7 @@ public actor NodeConsole: NodeConsoleFacade {
             }
             do {
                 let snapshot = try await registry.decideApproval(id: approvalID, verb: verb, receipt: receipt)
+                await syncCctvDenials()
                 return report(ok: true, outcome: verb, detail: "审批已处理 / the approval was decided", snapshot: snapshot)
             } catch {
                 let detail = (error as? OneShotApprovalError)?.description ?? String(describing: error)
@@ -1284,7 +1408,7 @@ public actor NodeConsole: NodeConsoleFacade {
             return fail("能力治理未装配 / governance is not assembled")
         }
         let action = command.action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let mutating = ["approve", "reject", "permission", "revoke", "policy"].contains(action)
+        let mutating = ["approve", "reject", "permission", "revoke", "revoke_cameras", "policy"].contains(action)
         guard !mutating || command.authenticated else {
             return fail("未签名指令已拒绝 / unsigned governance actions are refused")
         }
@@ -1332,6 +1456,7 @@ public actor NodeConsole: NodeConsoleFacade {
                 return fail("未知设备或能力 / unknown device or capability")
             }
             let snapshot = await registry.setPermission(deviceID: device, capability: capability, permission: permission)
+            await syncCctvDenials()
             let policy = await center.snapshot()
             return status(
                 ok: true,
@@ -1347,11 +1472,29 @@ public actor NodeConsole: NodeConsoleFacade {
                 return fail("未知设备或能力 / unknown device or capability")
             }
             let snapshot = await registry.revoke(deviceID: device, capability: capability)
+            await syncCctvDenials()
             let policy = await center.snapshot()
             return status(
                 ok: true,
                 headline: "能力已撤销 / capability revoked",
                 detail: "\(device) · \(capability) 已设为禁止，待批项已取消 / set to deny; pending cards cancelled",
+                snapshot: snapshot, policy: policy
+            )
+        case "revoke_cameras":
+            let requested = payload.cameras ?? []
+            guard requested.count <= CctvQLConfig.maximumCameras,
+                  requested.allSatisfy({ CctvQLPolicy.normalisedCameraName($0) != nil }) else {
+                return fail("摄像头名称不合法或过多 / a camera name is malformed or there are too many")
+            }
+            let removed = await revokeCctvCameras(requested)
+            let snapshot = await registry.snapshot()
+            let policy = await center.snapshot()
+            return status(
+                ok: true,
+                headline: requested.isEmpty
+                    ? "已撤销全部摄像头授权 / every camera authorization was removed"
+                    : "已撤销 \(removed) 路摄像头授权 / \(removed) camera authorization(s) removed",
+                detail: "视觉连接器的待批提案已作废 / the vision connector's pending cards were voided\n来源 / source: \(source)",
                 snapshot: snapshot, policy: policy
             )
         case "approve", "reject":
@@ -1368,6 +1511,7 @@ public actor NodeConsole: NodeConsoleFacade {
             } catch {
                 return fail((error as? OneShotApprovalError)?.description ?? String(describing: error))
             }
+            await syncCctvDenials()
             let snapshot = await registry.snapshot()
             let policy = await center.snapshot()
             return status(
@@ -2123,6 +2267,7 @@ public actor NodeConsole: NodeConsoleFacade {
             model: await modelCardValue(saved: current),
             compute: computeValue,
             delistd: await delistdSnapshotValue(from: current),
+            cctvql: await cctvqlSnapshotValue(from: current),
             deviceRegistry: await deviceRegistry?.snapshot() ?? .disabled,
             resourcePolicy: await resourcePolicy?.snapshot() ?? .disabled
         )
@@ -2241,15 +2386,18 @@ public actor NodeConsole: NodeConsoleFacade {
         merged.ark.releasedAt = existing.ark.releasedAt
         // The compute policy is owned by its own card route. A tab that was open
         // before the owner changed it must not silently roll the policy back. Same
-        // for the Delistd connector: enable/disable belongs to its card.
+        // for the Delistd and cctvQL connectors: enable/disable belongs to their
+        // cards.
         merged.compute = existing.compute
         merged.delistd = existing.delistd
+        merged.cctvql = existing.cctvql
         merged = Self.synchronisingMCPTier(merged)
         let stored = await settings.apply(merged)
         // The bridges read their switches, directories and timezone out of the same
         // document, so saving it is the only way they change.
         await configurePrivacy(from: stored)
         await configureDelistd(from: stored)
+        await configureCctvQL(from: stored)
         await configureUpdates(from: stored)
         await configureDiscover(from: stored)
         // After the privacy stack: a save may have rebuilt it, and the Gods Eye
@@ -2730,6 +2878,137 @@ public actor NodeConsole: NodeConsoleFacade {
             )
         default:
             return .refused(verb, "未知 Delistd 操作 / unknown Delistd verb: \(request.verb)")
+        }
+    }
+
+    // MARK: NodeConsoleFacade — optional Frigate / cctvQL vision connector
+
+    /// One owner click on the vision card. `enable` requires a usable transport
+    /// (an installed cctvql or a loopback endpoint); `disable` unregisters the
+    /// entry and voids this connector's pending cards; `revoke_cameras` removes
+    /// one camera or the whole allowlist from the console as well as the phone.
+    public func cctvqlControl(_ request: CctvQLControlRequest) async -> CctvQLControlReport {
+        let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let current = await settings.current()
+        guard let cctvql else {
+            return .refused(verb, "视觉连接器未装配 / the vision connector is not assembled")
+        }
+        func report(ok: Bool, outcome: String, detail: String) async -> CctvQLControlReport {
+            CctvQLControlReport(
+                ok: ok, verb: verb, outcome: outcome, detail: detail,
+                cctvql: await cctvqlSnapshotValue(from: await settings.current())
+            )
+        }
+        switch verb {
+        case "status":
+            return await report(ok: true, outcome: "status", detail: "已刷新 / refreshed")
+        case "detect":
+            // Probe only: detection never persists and never flips a switch.
+            let detection = await cctvql.detect()
+            return await report(
+                ok: true,
+                outcome: detection.installed ? "detected" : "not-installed",
+                detail: detection.detail
+            )
+        case "configure":
+            var config = current.cctvqlConfig.normalised
+            if let binaryPath = request.binaryPath { config.binaryPath = binaryPath }
+            if let endpoint = request.endpoint { config.endpoint = endpoint }
+            if let frigateURL = request.frigateURL { config.frigateURL = frigateURL }
+            if let cameras = request.cameras { config.cameras = cameras }
+            if let allowPTZ = request.allowPTZ { config.allowPTZ = allowPTZ }
+            let normalised = config.normalised
+            let stored = await settings.apply(current.withCctvql(normalised))
+            await configureCctvQL(from: stored)
+            await refreshDeviceRegistry(from: stored, publish: true)
+            return await report(
+                ok: true, outcome: "configured",
+                detail: "策略已写入配置：\(normalised.cameras.count) 路授权摄像头 / policy saved with \(normalised.cameras.count) authorized camera(s)"
+            )
+        case "enable":
+            var config = current.cctvqlConfig.normalised
+            if let binaryPath = request.binaryPath,
+               !binaryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                config.binaryPath = binaryPath
+            }
+            if let endpoint = request.endpoint { config.endpoint = endpoint }
+            if let frigateURL = request.frigateURL { config.frigateURL = frigateURL }
+            if let cameras = request.cameras { config.cameras = cameras }
+            if let allowPTZ = request.allowPTZ { config.allowPTZ = allowPTZ }
+            config.enabled = true
+            let state = await cctvql.apply(config: config)
+            guard state.detection.installed else {
+                // Same rule as the Delistd card: keep the stored document exactly as
+                // it was. Flipping it on anyway would leave a switch that reads
+                // "on" while nothing is registered.
+                await cctvql.apply(config: current.cctvqlConfig)
+                return CctvQLControlReport(
+                    ok: false, verb: verb, outcome: "not-installed",
+                    detail: state.detail.isEmpty
+                        ? "未检测到 cctvQL，连接器保持关闭 / cctvQL was not found; the connector stays off"
+                        : state.detail,
+                    cctvql: await cctvqlSnapshotValue(from: current)
+                )
+            }
+            let stored = await settings.apply(Self.synchronisingMCPTier(current.withCctvql(state.config)))
+            // The MCP tier may only now become constructible (the connector being
+            // the sole feature that needs it), so the privacy stack is rebuilt
+            // before the connector re-applies against the freshly loaded registry.
+            await configurePrivacy(from: stored)
+            await configureCctvQL(from: stored)
+            await refreshDeviceRegistry(from: stored, publish: true)
+            await hub.publish(
+                .settings,
+                "视觉连接器已开启 / the vision connector is on",
+                level: .success,
+                payload: ["enabled": .bool(true), "transport": .string(state.detection.transport)]
+            )
+            return await report(
+                ok: true, outcome: "enabled",
+                detail: "已注册；截图、片段与云台仍需逐次手机批准 / registered; captures, clips and PTZ still need per-call phone approval"
+            )
+        case "disable":
+            var config = current.cctvqlConfig
+            config.enabled = false
+            let stored = await settings.apply(current.withCctvql(config.normalised))
+            await configureCctvQL(from: stored)
+            let voided = await privacy?.ledger.cancelPendingProposals(
+                domain: .mcp, serverID: CctvQLPolicy.connectorID,
+                reason: "视觉连接器已关闭 / the vision connector was switched off"
+            ) ?? 0
+            await refreshDeviceRegistry(from: stored, publish: true)
+            await hub.publish(
+                .settings,
+                "视觉连接器已关闭 / the vision connector is off",
+                level: .notice,
+                payload: ["enabled": .bool(false), "voided": .int(voided)]
+            )
+            return await report(
+                ok: true, outcome: "disabled",
+                detail: voided > 0
+                    ? "已取消 \(voided) 个待审批提案 / \(voided) pending proposal(s) voided"
+                    : "已从 mcp_servers.json 移除条目 / the registry entry was removed"
+            )
+        case "revoke_cameras":
+            let requested: [String]
+            if let camera = request.camera {
+                requested = [camera]
+            } else {
+                requested = request.cameras ?? []
+            }
+            guard requested.count <= CctvQLConfig.maximumCameras,
+                  requested.allSatisfy({ CctvQLPolicy.normalisedCameraName($0) != nil }) else {
+                return .refused(verb, "摄像头名称不合法或过多 / a camera name is malformed or there are too many")
+            }
+            let removed = await revokeCctvCameras(requested)
+            return await report(
+                ok: true, outcome: "revoked",
+                detail: requested.isEmpty
+                    ? "已撤销全部摄像头授权 / every camera authorization was removed"
+                    : "已撤销 \(removed) 路摄像头授权 / \(removed) camera authorization(s) removed"
+            )
+        default:
+            return .refused(verb, "未知视觉连接器操作 / unknown vision connector verb: \(request.verb)")
         }
     }
 

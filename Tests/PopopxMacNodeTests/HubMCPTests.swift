@@ -134,7 +134,8 @@ final class HubMCPTests: XCTestCase {
             signer: PrivacyApprovalSigner(key: Data("hub-mcp-test-signing-key-0123".utf8)),
             executor: hub, notifier: SilentProposalNotifier(), fileURL: nil, loadFromDisk: false
         )
-        let bridge = MCPBridge(registry: registry, ledger: ledger, config: .disabled) { _, _ in link }
+        let bridge = MCPBridge(registry: registry, ledger: ledger, config: .disabled,
+                               linkFactory: { _, _ in link })
         let engine = PrivacyToolEngine(
             config: PrivacyBridgeConfig(notifyOnProposal: false), gateway: gateway, ledger: ledger,
             hub: hub, sandbox: WorkspaceSandbox(), nodeReference: "node-1", mcp: bridge
@@ -1110,7 +1111,8 @@ final class HubMCPTests: XCTestCase {
         // pre-built link and checking `didStart` afterwards proves the gate closed before
         // anything that could launch a process was ever consulted.
         let link = FakeMCPLink(serverID: "unlisted", tools: [], callText: "")
-        let bridge = MCPBridge(registry: registry, ledger: ledger, config: HubConfig(allowMcpBridge: true)) { _, _ in link }
+        let bridge = MCPBridge(registry: registry, ledger: ledger, config: HubConfig(allowMcpBridge: true),
+                               linkFactory: { _, _ in link })
         let outcome = await bridge.invoke(serverID: "unlisted", toolName: "read_notes")
         switch outcome {
         case .executed, .proposed:

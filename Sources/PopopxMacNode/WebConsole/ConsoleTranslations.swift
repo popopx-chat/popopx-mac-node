@@ -923,6 +923,43 @@ dlSaved	salvo
 dlFailed	a ação do Delistd falhou
 dlNotInstalled	delistd não encontrado; instale primeiro
 dlLangNote	Este cartão cobre seis catálogos (en, zh, zh-Hant derivado de zh, pt-BR, ko, ar); os outros 15 idiomas usam o inglês.
+cvTitle	Visão e segurança privadas (extensão opcional Frigate / cctvQL)
+cvDesc	Conecta a saúde e o texto de eventos das câmeras autorizadas por meio do serviço cctvQL de código aberto MIT que você mesmo instala; imagens, clipes e movimentos de PTZ exigem uma aprovação no telefone por vez, a biometria fica permanentemente desativada na v1 e o vídeo bruto nunca sai da rede local.
+cvBadgeOn	ligado
+cvBadgeOff	desligado
+cvBadgeMissing	cctvQL não encontrado
+cvStatCameras	Câmeras autorizadas
+cvStatCamerasNote	nomes na lista de permissões
+cvStatPending	Ações pendentes
+cvStatPendingNote	uma aprovação no telefone por vez
+cvStatApproval	Aprovação
+cvStatApprovalNote	sempre travada como ativa
+cvStatBio	Biometria
+cvStatBioNote	permanentemente desativada na v1
+cvPolicyTitle	Política do conector
+cvSwitch	Ativar o conector Frigate / cctvQL
+cvSwitchNote	Desligado por padrão; a sondagem é apenas um stat, nunca um processo nem uma chamada de rede; ativar grava exatamente um registro MCP.
+cvApprovalLocked	capturas, clipes e PTZ sempre exigem aprovação no telefone (travado como ativo)
+cvEndpointLabel	Ponto de extremidade MCP em loopback
+cvEndpointNote	somente o loopback 127.0.0.1 é aceito; deixe vazio para usar o binário stdio local
+cvFrigateLabel	Endereço Frigate na LAN
+cvFrigateNote	somente faixas privadas (por exemplo 192.168.x.x); este nó nunca disca para ele, apenas o repassa ao cctvql.
+cvCamerasLabel	Lista de câmeras autorizadas
+cvCamerasNote	um nome por linha (letras, dígitos, ponto, sublinhado, hífen), no máximo 32; vazio recusa toda chamada por câmera.
+cvPtzLabel	Permitir controle PTZ (allow_ptz)
+cvPtzNote	desligado por padrão; point_camera ainda exige uma aprovação por vez.
+cvDetect	Detectar novamente
+cvSave	Salvar política
+cvRevokeAll	Revogar todas as câmeras
+cvToolsTitle	Níveis das ferramentas
+cvTierRead	leitura
+cvTierAsk	aprovação
+cvTierNote	as cinco ferramentas de leitura rodam dentro da lista de câmeras e são embrulhadas pelo ToolOutputSanitizer; latest_snapshot, read_clip e point_camera sempre viram aprovações pendentes; ferramentas não declaradas são recusadas como escrita.
+cvSaved	salvo
+cvFailed	a ação do conector de visão falhou
+cvNotReady	cctvQL não encontrado; instale-o seguindo as instruções primeiro
+cvRevoked	autorizações de câmera removidas e seus cartões pendentes anulados
+cvLangNote	Este cartão cobre seis catálogos (en, zh, zh-Hant derivado de zh, pt-BR, ko, ar); os outros 15 idiomas usam o inglês.
 gvTitle	Dispositivos e capacidades · política de recursos
 gvDesc	Cinco pontes registram-se em um único diretório de capacidades; câmera, microfone, localização e escritas da casa exigem aprovação a cada uso por padrão, e as listas de arquivos, comandos e rede permanecem independentes.
 gvDevicesTitle	Dispositivos registrados
@@ -1835,6 +1872,43 @@ dlSaved	저장됨
 dlFailed	Delistd 작업 실패
 dlNotInstalled	delistd를 찾지 못했습니다. 먼저 설치하세요
 dlLangNote	이 카드는 여섯 개 카탈로그(en, zh, zh-Hant는 zh에서 파생, pt-BR, ko, ar)를 다루며 나머지 15개 언어는 영어로 대체됩니다.
+cvTitle	프라이빗 비전 및 보안 (Frigate / cctvQL 선택 확장)
+cvDesc	직접 설치한 MIT 오픈 소스 cctvQL 서비스를 통해 승인된 카메라의 상태와 이벤트 텍스트를 연결합니다. 화면, 클립, PTZ 조작은 매번 휴대폰 승인이 필요하고, 생체 인식은 v1에서 영구 비활성화되며, 원본 영상은 근거리 네트워크를 떠나지 않습니다.
+cvBadgeOn	켜짐
+cvBadgeOff	꺼짐
+cvBadgeMissing	cctvQL을 찾지 못함
+cvStatCameras	승인된 카메라
+cvStatCamerasNote	허용 목록의 이름
+cvStatPending	대기 중 작업
+cvStatPendingNote	매번 휴대폰 승인
+cvStatApproval	승인
+cvStatApprovalNote	항상 잠금
+cvStatBio	생체 인식
+cvStatBioNote	v1에서 영구 비활성화
+cvPolicyTitle	커넥터 정책
+cvSwitch	Frigate / cctvQL 커넥터 켜기
+cvSwitchNote	기본은 꺼짐입니다. 탐지는 stat만 사용하며 프로세스나 네트워크 호출이 없고, 켜면 MCP 등록이 정확히 하나 기록됩니다.
+cvApprovalLocked	화면, 클립, PTZ는 항상 휴대폰 승인이 필요합니다 (잠금)
+cvEndpointLabel	루프백 MCP 엔드포인트
+cvEndpointNote	127.0.0.1 루프백만 허용됩니다. 비워 두면 로컬 stdio 바이너리를 사용합니다.
+cvFrigateLabel	Frigate LAN 주소
+cvFrigateNote	사설 대역만 허용됩니다 (예: 192.168.x.x). 이 노드는 직접 연결하지 않고 cctvql에 인수로만 전달합니다.
+cvCamerasLabel	승인된 카메라 허용 목록
+cvCamerasNote	한 줄에 이름 하나(영문, 숫자, 점, 밑줄, 하이픈), 최대 32개; 비우면 카메라 단위 호출이 모두 거부됩니다.
+cvPtzLabel	PTZ 제어 허용 (allow_ptz)
+cvPtzNote	기본은 꺼짐이며 point_camera는 여전히 매번 승인됩니다.
+cvDetect	다시 감지
+cvSave	정책 저장
+cvRevokeAll	모든 카메라 권한 취소
+cvToolsTitle	도구 등급
+cvTierRead	읽기
+cvTierAsk	승인
+cvTierNote	다섯 개의 읽기 도구는 카메라 허용 목록 안에서 실행되고 ToolOutputSanitizer로 감싸집니다. latest_snapshot, read_clip, point_camera는 항상 대기 승인이 되며, 선언되지 않은 도구는 쓰기로 거부됩니다.
+cvSaved	저장됨
+cvFailed	비전 커넥터 작업이 실패했습니다
+cvNotReady	cctvQL을 찾지 못했습니다. 먼저 설치 안내를 따라 설치하세요.
+cvRevoked	카메라 권한이 제거되고 대기 중 카드가 무효화되었습니다
+cvLangNote	이 카드는 여섯 개 카탈로그(en, zh, zh-Hant는 zh에서 파생, pt-BR, ko, ar)를 다루며 나머지 15개 언어는 영어로 대체됩니다.
 gvTitle	기기 및 기능 · 리소스 정책
 gvDesc	다섯 가지 브리지가 하나의 기능 디렉터리로 등록됩니다. 카메라, 마이크, 위치 및 홈 쓰기는 기본적으로 매번 승인을 요구하며, 파일·명령·네트워크 허용 목록은 서로 독립적으로 유지됩니다.
 gvDevicesTitle	등록된 기기
@@ -2747,6 +2821,43 @@ dlSaved	تم الحفظ
 dlFailed	فشل إجراء ⁨Delistd⁩
 dlNotInstalled	لم يتم العثور على ⁨delistd⁩؛ ثبّته أولًا
 dlLangNote	تغطي هذه البطاقة ستة كتالوجات (⁨en⁩، ⁨zh⁩، ⁨zh-Hant⁩ مشتق من ⁨zh⁩، ⁨pt-BR⁩، ⁨ko⁩، ⁨ar⁩) وتعود اللغات الخمس عشرة الأخرى إلى الإنجليزية.
+cvTitle	الرؤية والأمن الخاصان (امتداد Frigate / cctvQL الاختياري)
+cvDesc	اربط صحة الكاميرات المصرح بها ونص أحداثها عبر خدمة cctvQL مفتوحة المصدر التي تثبتها بنفسك؛ الصور والمقاطع وحركات PTZ تحتاج موافقة هاتف واحدة لكل مرة، والتعرف الحيوي معطل نهائيا في الإصدار الأول، والفيديو الخام لا يغادر الشبكة المحلية.
+cvBadgeOn	مفعّل
+cvBadgeOff	متوقف
+cvBadgeMissing	cctvQL غير موجود
+cvStatCameras	الكاميرات المصرح بها
+cvStatCamerasNote	الأسماء في قائمة السماح
+cvStatPending	إجراءات معلّقة
+cvStatPendingNote	موافقة هاتف واحدة لكل مرة
+cvStatApproval	الموافقة
+cvStatApprovalNote	مقفلة دائما على التشغيل
+cvStatBio	التعرف الحيوي
+cvStatBioNote	معطل نهائيا في الإصدار الأول
+cvPolicyTitle	سياسة الموصل
+cvSwitch	تفعيل موصل Frigate / cctvQL
+cvSwitchNote	متوقف افتراضيا؛ الفحص مجرد stat ولا يشغّل عملية ولا يتصل بالشبكة؛ التفعيل يكتب تسجيل MCP واحدا فقط.
+cvApprovalLocked	الصور والمقاطع وPTZ تتطلب دائما موافقة الهاتف (مقفلة على التشغيل)
+cvEndpointLabel	نقطة نهاية MCP عبر الاسترجاع المحلي
+cvEndpointNote	يُقبل فقط عنوان الاسترجاع 127.0.0.1؛ اتركه فارغا لاستخدام ملف stdio المحلي
+cvFrigateLabel	عنوان Frigate في الشبكة المحلية
+cvFrigateNote	النطاقات الخاصة فقط مثل 192.168.x.x؛ لا يتصل بها هذا العقد أبدا، بل يمررها إلى cctvql فقط.
+cvCamerasLabel	قائمة الكاميرات المصرح بها
+cvCamerasNote	اسم واحد في كل سطر (حروف وأرقام ونقطة وشرطة سفلية وشرطة)، بحد أقصى 32؛ الفراغ يرفض كل استدعاء مرتبط بكاميرا.
+cvPtzLabel	السماح بالتحكم PTZ (allow_ptz)
+cvPtzNote	متوقف افتراضيا؛ ويظل point_camera بحاجة إلى موافقة لكل مرة.
+cvDetect	إعادة الكشف
+cvSave	حفظ السياسة
+cvRevokeAll	سحب إذن كل الكاميرات
+cvToolsTitle	مستويات الأدوات
+cvTierRead	قراءة
+cvTierAsk	موافقة
+cvTierNote	أدوات القراءة الخمس تعمل ضمن قائمة الكاميرات وتُغلّف عبر ToolOutputSanitizer؛ أما latest_snapshot وread_clip وpoint_camera فتصبح دائما موافقات معلّقة؛ والأدوات غير المعلنة تُرفض ككتابة.
+cvSaved	تم الحفظ
+cvFailed	فشل إجراء موصل الرؤية
+cvNotReady	cctvQL غير موجود؛ ثبّته وفق الإرشادات أولا
+cvRevoked	أزيلت أذونات الكاميرا وأُبطلت بطاقاتها المعلّقة
+cvLangNote	تغطي هذه البطاقة ستة كتالوجات (⁨en⁩، ⁨zh⁩، ⁨zh-Hant⁩ مشتق من ⁨zh⁩، ⁨pt-BR⁩، ⁨ko⁩، ⁨ar⁩) وتعود اللغات الخمس عشرة الأخرى إلى الإنجليزية.
 gvTitle	الأجهزة والقدرات · سياسة الموارد
 gvDesc	تُسجَّل الجسور الخمسة في دليل قدرات واحد؛ وتتطلب الكاميرا والميكروفون والموقع وعمليات كتابة المنزل موافقة لكل استخدام افتراضيًا، وتبقى قوائم الملفات والأوامر والشبكة مستقلة.
 gvDevicesTitle	الأجهزة المسجَّلة

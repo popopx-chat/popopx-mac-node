@@ -2145,6 +2145,9 @@ public struct NodeSettings: Codable, Sendable, Equatable {
     /// Optional Delistd connector. Optional like every other feature document:
     /// absent reads as off, and the gate policy is pinned by `DelistdConfig`.
     public var delistd: DelistdConfig?
+    /// Optional Frigate/cctvQL vision connector. Absent reads as off; the
+    /// approval switch and biometrics policy are pinned by `CctvQLConfig`.
+    public var cctvql: CctvQLConfig?
     public var revision: Int
     public var updatedAt: Date
 
@@ -2174,6 +2177,7 @@ public struct NodeSettings: Codable, Sendable, Equatable {
         assistant: AssistantConfig? = nil,
         compute: ComputeConfig? = nil,
         delistd: DelistdConfig? = nil,
+        cctvql: CctvQLConfig? = nil,
         revision: Int = 0,
         updatedAt: Date = Date()
     ) {
@@ -2202,6 +2206,7 @@ public struct NodeSettings: Codable, Sendable, Equatable {
         self.assistant = assistant
         self.compute = compute
         self.delistd = delistd
+        self.cctvql = cctvql
         self.revision = revision
         self.updatedAt = updatedAt
     }
@@ -2300,6 +2305,16 @@ public struct NodeSettings: Codable, Sendable, Equatable {
     public func withDelistd(_ config: DelistdConfig) -> NodeSettings {
         var copy = self
         copy.delistd = config
+        return copy
+    }
+
+    /// The Frigate/cctvQL connector, read like every other feature: absent means
+    /// off.
+    public var cctvqlConfig: CctvQLConfig { cctvql ?? .disabled }
+
+    public func withCctvql(_ config: CctvQLConfig) -> NodeSettings {
+        var copy = self
+        copy.cctvql = config
         return copy
     }
 
@@ -2981,6 +2996,7 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
     public var model: LocalModelCard
     public var compute: ComputeSnapshot
     public var delistd: DelistdSnapshot
+    public var cctvql: CctvQLSnapshot
     public var deviceRegistry: DeviceRegistrySnapshot
     public var resourcePolicy: ResourcePolicySnapshot
 
@@ -3012,6 +3028,7 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
         model: LocalModelCard = .idle,
         compute: ComputeSnapshot = .disabled,
         delistd: DelistdSnapshot = .disabled,
+        cctvql: CctvQLSnapshot = .disabled,
         deviceRegistry: DeviceRegistrySnapshot = .disabled,
         resourcePolicy: ResourcePolicySnapshot = .disabled
     ) {
@@ -3044,6 +3061,7 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
         self.model = model
         self.compute = compute
         self.delistd = delistd
+        self.cctvql = cctvql
         self.deviceRegistry = deviceRegistry
         self.resourcePolicy = resourcePolicy
     }
@@ -3264,6 +3282,11 @@ public enum AppPaths {
     /// can never wander into the mesh engine's job directories.
     public static var compute: URL { root.appendingPathComponent("compute", isDirectory: true) }
     public static var computeWorkspaces: URL { compute.appendingPathComponent("workspaces", isDirectory: true) }
+    /// Ephemeral workspaces for approved cctvQL captures. Separate from the
+    /// compute tree so the CSPRNG erase of one snapshot can never walk into a
+    /// running compute job's directory.
+    public static var cctv: URL { root.appendingPathComponent("cctv", isDirectory: true) }
+    public static var cctvWorkspaces: URL { cctv.appendingPathComponent("workspaces", isDirectory: true) }
 
     public static var settingsFile: URL { config.appendingPathComponent("settings.json") }
     /// Optional `{ "refs": { "<catalog id>": "<ollama reference>" } }` document:
@@ -3349,7 +3372,8 @@ public enum AppPaths {
         let directories = [
             root, engines, ltxWorkspace, weights, logs, config, vault, sealed,
             pairing, popopx, outbox, sandboxes, ledger, output, quarantine,
-            updates, updateStaging, discover, compute, computeWorkspaces
+            updates, updateStaging, discover, compute, computeWorkspaces,
+            cctv, cctvWorkspaces
         ]
         for url in directories {
             try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
@@ -4067,6 +4091,11 @@ public protocol NodeConsoleFacade: Sendable {
     /// `disable`. There is deliberately no "send now" verb: outbound calls can only
     /// become proposals.
     func delistdControl(_ request: DelistdControlRequest) async -> DelistdControlReport
+    /// One owner click on the Frigate/cctvQL card: `status`, `detect`,
+    /// `configure`, `enable`, `disable` or `revoke_cameras`. There is
+    /// deliberately no "capture now" verb: snapshots, clips and PTZ can only
+    /// become proposals.
+    func cctvqlControl(_ request: CctvQLControlRequest) async -> CctvQLControlReport
     /// One click on the device/capability card: `refresh`, `permission`,
     /// `revoke`, `approve` or `reject`. The approval receipt is minted inside the
     /// node from this call, so the page never holds one.
@@ -4222,6 +4251,16 @@ public extension NodeConsoleFacade {
         )
     }
 
+    func cctvqlControl(_ request: CctvQLControlRequest) async -> CctvQLControlReport {
+        CctvQLControlReport(
+            ok: false,
+            verb: request.verb,
+            outcome: "refused",
+            detail: "本节点没有 cctvQL 视觉连接器 / this facade has no cctvQL vision connector",
+            cctvql: .disabled
+        )
+    }
+
     func deviceRegistryControl(_ request: DeviceRegistryControlRequest) async -> DeviceRegistryControlReport {
         DeviceRegistryControlReport(
             ok: false,
@@ -4343,6 +4382,10 @@ public enum ConsoleRoute {
     /// status. Registration goes through `config/mcp_servers.json`; outbound calls
     /// still go through the privacy ledger's approval routes, never through here.
     public static let delistdControl = "/api/delistd/control"
+    /// Console-only: the optional Frigate/cctvQL vision connector's detect /
+    /// configure / enable / disable / camera revocation. Captures never come
+    /// through here — they are privacy-ledger proposals approved on the phone.
+    public static let cctvqlControl = "/api/cctvql/control"
     /// Console-only: the unified device/capability directory. Per-capability
     /// permission changes, revocation and the one-shot approval clicks all live
     /// here; the phone's `governance` namespace is the second entry point.
@@ -4379,7 +4422,7 @@ public enum ConsoleRoute {
         assistantControl, assistantDecision, assistantMailCredential,
         assistantDoctor, assistantHistory, watchdogControl,
         modelControl, computeControl, delistdControl,
-        deviceRegistryControl, resourcePolicyControl
+        cctvqlControl, deviceRegistryControl, resourcePolicyControl
     ]
 
     /// The tool endpoints, kept out of `all` because `all` is the SPA surface the

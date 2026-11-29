@@ -139,6 +139,12 @@ public actor MCPBridge {
     /// How a server becomes a channel. Injectable so the whole gate — including the
     /// mutating-tool refusal — is testable without spawning a process or binding a socket.
     private let makeLink: @Sendable (MCPServerConfig, [String]) -> MCPLink?
+    /// The approved-result seam. Called only after `executeApproved` has verified a
+    /// receipt, and only with the payload it is about to run. It exists for one
+    /// connector: an approved cctvQL capture must be sealed by
+    /// `DeliverablePublisher` before any text reaches the console, and `nil` means
+    /// "leave the result as the server sent it". A read-only call never reaches it.
+    private let approvedResultHook: (@Sendable (HubCallPayload, MCPToolResult) async -> MCPToolResult?)?
 
     private var clients: [String: MCPClient] = [:]
     private var listedTools: [String: [MCPTool]] = [:]
@@ -149,6 +155,7 @@ public actor MCPBridge {
         ledger: PrivacyProposalLedger,
         config: HubConfig = .disabled,
         toolGate: MCPToolGate? = nil,
+        approvedResultHook: (@Sendable (HubCallPayload, MCPToolResult) async -> MCPToolResult?)? = nil,
         linkFactory: @escaping @Sendable (MCPServerConfig, [String]) -> MCPLink? = { spec, allowed in
             MCPBridge.defaultLink(spec: spec, allowedCommands: allowed)
         }
@@ -157,6 +164,7 @@ public actor MCPBridge {
         self.ledger = ledger
         self.config = config
         self.toolGate = toolGate
+        self.approvedResultHook = approvedResultHook
         self.makeLink = linkFactory
     }
 
@@ -500,8 +508,16 @@ public actor MCPBridge {
         }
         switch await client.call(name: payload.target, arguments: payload.arguments,
                                   allowMutating: allowMutating, declaredReadOnly: declaredReadOnly) {
-        case let .success(result):
+        case .success(var result):
             lastFailure = ""
+            // The approved-result seam sits after the call and before the fence:
+            // an approved capture is sealed into deliverables here, the raw bytes
+            // never become tool text, and the summary the hook returns is still
+            // sanitised like any other external answer.
+            if allowMutating, let approvedResultHook,
+               let transformed = await approvedResultHook(payload, result) {
+                result = transformed
+            }
             // Every tool result is external text: a server's answer can carry a
             // forged `SYSTEM:` line or a zero-width sentence just as a web page
             // can. Sanitise here, at the one seam every consumer (console,

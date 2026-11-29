@@ -47,6 +47,10 @@ public enum DeviceType: String, Codable, Sendable, CaseIterable, Equatable {
     case mqttBroker = "mqtt.broker"
     case calDav = "caldav.calendar"
     case mcpServer = "mcp.server"
+    /// The optional Frigate/cctvQL connector's camera surface. It is its own
+    /// type rather than `mcp.server` so the phone can revoke camera access
+    /// without revoking the MCP tools of every other server.
+    case visionCamera = "cctv.frigate"
 }
 
 /// The capability identifiers the registry reasons about. Bridges may add their
@@ -62,12 +66,19 @@ public enum DeviceCapabilities {
     public static let mqttRead = "mqtt.read"
     public static let calendarRead = "calendar.read"
     public static let mcpTool = "mcp.tool"
+    /// The three capabilities behind the optional Frigate/cctvQL connector:
+    /// health and event text are reads, a snapshot or clip is a capture.
+    public static let cameraHealth = "camera.health"
+    public static let cameraEvents = "camera.events"
+    public static let cameraSnapshot = "camera.snapshot"
 
     /// The ids that may never default to `allow`. `sensor.capture` is the umbrella
     /// the three concrete capture ids roll up to; all four concrete captures are
     /// listed so a bridge naming one directly is caught by the same rule.
+    /// `camera.snapshot` is the cctvQL connector's pixels-and-video capability,
+    /// so it starts at `ask` even though the connector itself starts off.
     public static let sensitive: Set<String> = [
-        sensorCapture, cameraCapture, audioCapture, locationRead, homeControl
+        sensorCapture, cameraCapture, audioCapture, locationRead, homeControl, cameraSnapshot
     ]
 
     public static func isSensitive(_ id: String) -> Bool {

@@ -193,10 +193,11 @@ final class DelistdConnectorTests: XCTestCase {
         ], callText: "ok")
         let factoryCalls = DelistdCounter()
         let bridge = MCPBridge(registry: registry, ledger: inertLedger(), config: .disabled,
-                               toolGate: StrictestToolGate([DelistdToolGate()])) { _, _ in
+                               toolGate: StrictestToolGate([DelistdToolGate()]),
+                               linkFactory: { _, _ in
             factoryCalls.bump()
             return link
-        }
+        })
         await bridge.update(config: HubConfig(allowMcpBridge: true, mcpServers: document))
 
         let outcome = await bridge.invoke(serverID: DelistdPolicy.connectorID,
@@ -391,7 +392,8 @@ final class DelistdConnectorTests: XCTestCase {
             executor: hub, notifier: SilentProposalNotifier(), fileURL: nil, loadFromDisk: false
         )
         let bridge = MCPBridge(registry: registry, ledger: ledger, config: .disabled,
-                               toolGate: StrictestToolGate([DelistdToolGate()])) { _, _ in link }
+                               toolGate: StrictestToolGate([DelistdToolGate()]),
+                               linkFactory: { _, _ in link })
         let engine = PrivacyToolEngine(
             config: PrivacyBridgeConfig(notifyOnProposal: false), gateway: gateway, ledger: ledger,
             hub: hub, sandbox: WorkspaceSandbox(), nodeReference: "node-1", mcp: bridge

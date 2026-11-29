@@ -448,8 +448,9 @@ final class GodsEyeViewTests: XCTestCase {
         let mcp = MCPBridge(
             registry: registry, ledger: ledger,
             config: HubConfig(allowMcpBridge: true),
-            toolGate: GodsEyeViewToolGate()
-        ) { _, _ in link }
+            toolGate: GodsEyeViewToolGate(),
+            linkFactory: { _, _ in link }
+        )
 
         let read = await mcp.invoke(
             serverID: serverID, toolName: "list_flights",
@@ -505,8 +506,9 @@ final class GodsEyeViewTests: XCTestCase {
         let mcp = MCPBridge(
             registry: registry, ledger: ledger,
             config: HubConfig(allowMcpBridge: true),
-            toolGate: GodsEyeViewToolGate()
-        ) { _, _ in link }
+            toolGate: GodsEyeViewToolGate(),
+            linkFactory: { _, _ in link }
+        )
         let runtime = GodsEyeTestRuntime(nodeExecutable: "/bin/sh", probes: [nil, 200])
         let secrets = VolatileSecretStore()
         let bridge = GodsEyeViewBridge(
@@ -671,7 +673,7 @@ final class GodsEyeViewTests: XCTestCase {
         XCTAssertTrue(page.contains("godsEyeCredential: \"/api/godseye/credential\""))
         XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.godsEyeControl))
         XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.godsEyeCredential))
-        XCTAssertEqual(ConsoleRoute.all.count, 34)
+        XCTAssertEqual(ConsoleRoute.all.count, 35)
         XCTAssertFalse(GodsEyeViewSnapshot.disabled.enabled)
         XCTAssertFalse(GodsEyeViewSnapshot.disabled.running)
         XCTAssertEqual(GodsEyeViewSnapshot.disabled.bindHost, "127.0.0.1")

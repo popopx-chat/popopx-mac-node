@@ -41,6 +41,11 @@ public struct DeviceRegistryFacts: Sendable, Equatable {
     public var calendarConfigured: Bool
     public var calendarState: String
     public var calendarServerCount: Int
+    /// Present only while the optional Frigate/cctvQL connector is on; a
+    /// switched-off connector adds no row, exactly like a switched-off bridge.
+    public var cctvEnabled: Bool
+    public var cctvConnected: Bool
+    public var cctvCameraCount: Int
     public var mcpServers: [DeviceMCPServerFact]
 
     public init(
@@ -53,6 +58,9 @@ public struct DeviceRegistryFacts: Sendable, Equatable {
         calendarConfigured: Bool = false,
         calendarState: String = "",
         calendarServerCount: Int = 0,
+        cctvEnabled: Bool = false,
+        cctvConnected: Bool = false,
+        cctvCameraCount: Int = 0,
         mcpServers: [DeviceMCPServerFact] = []
     ) {
         self.computeReady = computeReady
@@ -64,6 +72,9 @@ public struct DeviceRegistryFacts: Sendable, Equatable {
         self.calendarConfigured = calendarConfigured
         self.calendarState = calendarState
         self.calendarServerCount = calendarServerCount
+        self.cctvEnabled = cctvEnabled
+        self.cctvConnected = cctvConnected
+        self.cctvCameraCount = cctvCameraCount
         self.mcpServers = mcpServers
     }
 }
@@ -79,7 +90,9 @@ public enum DeviceRegistryComposer {
     }
 
     public static func compose(_ facts: DeviceRegistryFacts) -> [DeviceCapabilityDescriptor] {
-        [local(facts), home(facts), mqtt(facts), calendar(facts)] + facts.mcpServers.map(mcp)
+        [local(facts), home(facts), mqtt(facts), calendar(facts)]
+            + (facts.cctvEnabled ? [cctv(facts)] : [])
+            + facts.mcpServers.map(mcp)
     }
 
     private static func local(_ facts: DeviceRegistryFacts) -> DeviceCapabilityDescriptor {
@@ -194,8 +207,42 @@ public enum DeviceRegistryComposer {
         )
     }
 
-    private static func mcp(_ server: DeviceMCPServerFact) -> DeviceCapabilityDescriptor {
-        let status: String
+    /// The optional camera surface. Its three capabilities are the phone's
+    /// revocation granularity: health and event text are reads, snapshots and
+    /// clips are one capture capability so one tap can refuse them all. The row
+    /// exists only while the connector is on, so a disabled card leaves no trace
+    /// in the directory.
+    private static func cctv(_ facts: DeviceRegistryFacts) -> DeviceCapabilityDescriptor {
+        let status = facts.cctvConnected ? DeviceConnection.connected : DeviceConnection.unavailable
+        let detail = facts.cctvConnected
+            ? "\(facts.cctvCameraCount) 路授权摄像头；原始视频不出局域网 / \(facts.cctvCameraCount) authorized camera(s); raw video stays on the LAN"
+            : "连接器已开启但 cctvQL 服务当前不可用 / the connector is on but cctvQL is currently unavailable"
+        return DeviceCapabilityDescriptor(
+            deviceID: CctvQLPolicy.deviceID,
+            deviceType: DeviceType.visionCamera.rawValue,
+            label: "Frigate / cctvQL 摄像头 / cameras",
+            connection: DeviceConnection(status: status, detail: detail),
+            capabilities: [
+                DeviceCapabilityEntry(
+                    id: DeviceCapabilities.cameraHealth,
+                    title: "摄像头健康 / camera health",
+                    detail: "只读：list_cameras 与 camera_health / read: list_cameras and camera_health"
+                ),
+                DeviceCapabilityEntry(
+                    id: DeviceCapabilities.cameraEvents,
+                    title: "事件文本 / event text",
+                    detail: "只读：事件记录按摄像头白名单，结果包装为不可信文本 / reads: event text within the allowlist, wrapped as untrusted text"
+                ),
+                DeviceCapabilityEntry(
+                    id: DeviceCapabilities.cameraSnapshot,
+                    title: "截图与录像 / snapshots & clips",
+                    detail: "敏感：latest_snapshot、read_clip 与 point_camera 逐次手机批准 / sensitive: one phone approval per capture or PTZ move"
+                )
+            ]
+        )
+    }
+
+    private static func mcp(_ server: DeviceMCPServerFact) -> DeviceCapabilityDescriptor {        let status: String
         if !server.enabled {
             status = DeviceConnection.disabled
         } else if server.connected {

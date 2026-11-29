@@ -213,7 +213,12 @@ public protocol ComputeDeliverablePublishing: Sendable {
 
 public actor DeliverablePublisher: ComputeDeliverablePublishing {
     public static let stagingDirectoryName = ".ppx-delivery"
-    public static let allowedExtensions: Set<String> = ["md", "csv", "json", "pdf", "txt"]
+    /// The capture formats are here for the approved cctvQL path, which stages
+    /// one snapshot or clip through this same publisher so the key handling and
+    /// the zero-retention erase stay in one place.
+    public static let allowedExtensions: Set<String> = [
+        "md", "csv", "json", "pdf", "txt", "jpg", "jpeg", "png", "mp4", "mov"
+    ]
     public static let maximumArtifacts = 8
     public static let maximumArtifactBytes = 8 * 1_024 * 1_024
     public static let maximumTotalBytes = 16 * 1_024 * 1_024
@@ -385,6 +390,10 @@ public actor DeliverablePublisher: ComputeDeliverablePublishing {
         case "json": return "application/json"
         case "pdf": return "application/pdf"
         case "txt": return "text/plain"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "png": return "image/png"
+        case "mp4": return "video/mp4"
+        case "mov": return "video/quicktime"
         default: return "application/octet-stream"
         }
     }
