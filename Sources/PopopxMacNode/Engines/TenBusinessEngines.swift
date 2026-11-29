@@ -334,9 +334,10 @@ public enum ENGFiles {
         return NodeJSON.decode(type, from: data)
     }
 
-    /// Atomic write with intermediate directories created. `.completeFileProtection`
-    /// matches `SettingsStore.persist` so the ledgers are not readable at rest
-    /// once the device is locked.
+    /// Atomic write with intermediate directories created.
+    /// `completeFileProtectionUntilFirstUserAuthentication`, matching
+    /// `SettingsStore.persist`: these ledgers are read at startup, and the
+    /// Complete class denies the next launch while the session is locked.
     @discardableResult
     public static func writeJSON<T: Encodable>(_ value: T, to url: URL) -> Bool {
         guard let data = NodeJSON.encodePretty(value) else { return false }
@@ -347,7 +348,7 @@ public enum ENGFiles {
     public static func write(_ data: Data, to url: URL) -> Bool {
         do {
             try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             return true
         } catch {
             return false
@@ -5081,7 +5082,9 @@ public actor TenBusinessEngines: NodeEngines {
         }
         let generated = ENGFiles.randomBytes(32)
         try? AppPaths.fileManager.createDirectory(at: AppPaths.nodeKeyFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? generated.write(to: AppPaths.nodeKeyFile, options: [.atomic, .completeFileProtection])
+        // Same class as the pairing key writer: this file is read on the next
+        // launch, so Complete would strand it while the session is locked.
+        try? generated.write(to: AppPaths.nodeKeyFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         return generated
     }
 

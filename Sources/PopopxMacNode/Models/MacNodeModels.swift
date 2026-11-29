@@ -3480,7 +3480,11 @@ public actor SettingsStore {
                 at: fileURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+            // UntilFirstUserAuthentication, not Complete: settings are read at
+            // startup, and Complete denies the next launch while the session is
+            // locked or re-attesting (macOS 27 turned that into a reset to
+            // defaults after an unclean exit).
+            try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             return true
         } catch {
             return false

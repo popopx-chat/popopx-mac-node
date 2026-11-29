@@ -860,9 +860,16 @@ enum SBStore {
         return NodeJSON.decode(T.self, from: data)
     }
 
-    /// Atomic write, `0600`, optional full file protection: the device list and
+    /// Atomic write, `0600`, optional file protection: the device list and
     /// the node key must not be world-readable, and a crash must not leave a
     /// half-written whitelist.
+    ///
+    /// The protected branch uses the UntilFirstUserAuthentication class, not
+    /// Complete: this is startup state (identity, whitelist, settings), and
+    /// Complete makes the file unreadable to the next launch while the login
+    /// session is locked or re-attesting — observed on macOS 27 as a restarted
+    /// node minting a new identity ("could not persist the node key") because
+    /// it could not read what its previous run wrote.
     @discardableResult
     static func write<T: Encodable>(_ value: T, to url: URL, fileProtection: Bool) -> Bool {
         guard let data = NodeJSON.encodePretty(value) else { return false }
@@ -874,7 +881,7 @@ enum SBStore {
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             if fileProtection {
-                try data.write(to: url, options: [.atomic, .completeFileProtection])
+                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             } else {
                 try data.write(to: url, options: [.atomic])
             }
@@ -1894,17 +1901,46 @@ public actor MacNodePopopxBridge: NodeSignaling {
             box.deliver(.timedOut)
         }
         pending[corrId] = SBRegistration(box: box, watchdog: watchdog)
-        do {
-            try await current.send(.string(SBChatWire.requestFrame(corrId: corrId, cmd: line)))
-        } catch {
+        if let sendFailure = await sendFrame(
+            .string(SBChatWire.requestFrame(corrId: corrId, cmd: line)),
+            via: current,
+            timeout: timeout
+        ) {
             watchdog.cancel()
             pending.removeValue(forKey: corrId)
-            return .transport(SBChatWire.sanitized(error.localizedDescription))
+            return .transport(sendFailure)
         }
         let reply = await box.settle()
         watchdog.cancel()
         pending.removeValue(forKey: corrId)
         return reply
+    }
+
+    /// `URLSessionWebSocketTask.send` has no deadline of its own: a socket whose peer
+    /// has gone away but whose file descriptor still looks open can accept the frame
+    /// and never complete the call, parking this actor — and every result queued
+    /// behind it — until the process exits. Wait at most `timeout`, then cancel the
+    /// socket so the receive loop fails, the supervisor reconnects, and the result
+    /// that was being sent is retried from the outbox.
+    private func sendFrame(
+        _ frame: URLSessionWebSocketTask.Message,
+        via socket: URLSessionWebSocketTask,
+        timeout: TimeInterval
+    ) async -> String? {
+        let sender = Task { try await socket.send(frame) }
+        let killer = Task {
+            try? await Task.sleep(nanoseconds: UInt64(max(1, timeout) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            sender.cancel()
+            socket.cancel(with: .goingAway, reason: nil)
+        }
+        defer { killer.cancel() }
+        do {
+            try await sender.value
+            return nil
+        } catch {
+            return SBChatWire.sanitized(error.localizedDescription)
+        }
     }
 
     private func failAllPending(_ reason: String) {
