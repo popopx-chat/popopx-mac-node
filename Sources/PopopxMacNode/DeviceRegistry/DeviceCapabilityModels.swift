@@ -65,6 +65,9 @@ public enum DeviceCapabilities {
     public static let mqttPublish = "mqtt.publish"
     public static let mqttRead = "mqtt.read"
     public static let calendarRead = "calendar.read"
+    /// The A2A negotiation's write capability: agreeing a slot is a read, but
+    /// putting the meeting on the calendar is a write and defaults to `ask`.
+    public static let calendarNegotiate = "calendar.negotiate"
     public static let mcpTool = "mcp.tool"
     /// The three capabilities behind the optional Frigate/cctvQL connector:
     /// health and event text are reads, a snapshot or clip is a capture.
@@ -92,7 +95,7 @@ public enum DeviceCapabilities {
     public static func defaultPermission(for id: String) -> DeviceCapabilityPermission {
         if isSensitive(id) { return .ask }
         switch id {
-        case mqttPublish, mcpTool:
+        case mqttPublish, mcpTool, calendarNegotiate:
             return .ask
         default:
             return .allow

@@ -150,6 +150,9 @@ public actor NodeConsole: NodeConsoleFacade {
         let mcp: MCPBridge
         let smartHome: SmartHomeBridge
         let calDav: CalDavBridge
+        /// The two-party negotiation. It shares the gateway and the CalDAV
+        /// bridge for availability, and its write path is its own gate.
+        let schedule: ScheduleNegotiationEngine
     }
 
     /// Reads `config/mcp_servers.json`. Built unconditionally, unlike the stack: the console's
@@ -410,6 +413,23 @@ public actor NodeConsole: NodeConsoleFacade {
             )
             return
         }
+        // Two-party schedule negotiation. Frames may arrive from the owner's
+        // phone or be forwarded from the peer's e2e session; decisions must be
+        // signed, because a decision carries the approval receipt.
+        if command.serviceId == ScheduleNegotiationCommand.serviceID {
+            let result = await handleScheduleCommand(
+                command, source: command.authenticated ? "phone" : "phone-unauthenticated"
+            )
+            record(result)
+            let delivered = await signaling.deliver(result, to: command.serviceId)
+            await hub.publish(
+                .system,
+                delivered ? "日程协商回执已回传 / schedule reply delivered" : "日程协商回执待回传 / queued in outbox",
+                level: result.ok ? .notice : .warning,
+                payload: ["commandId": .string(command.id), "delivered": .bool(delivered)]
+            )
+            return
+        }
         // The privacy namespaces are tools, not subscription businesses, so they are
         // intercepted before the engine dispatch. They then share one handler with
         // the loopback entry point — a capability cannot be reachable from one side
@@ -512,6 +532,10 @@ public actor NodeConsole: NodeConsoleFacade {
             await stack.engine.applyConfig(bridges, sandbox: sandbox)
             await stack.engine.applyHubConfig(effectiveHubs)
             await stack.executor.update(gateway: stack.gateway, sandbox: sandbox)
+            await stack.schedule.update(
+                config: ScheduleNegotiationConfig(enabled: bridges.allowCalendarAccess),
+                preferences: ScheduleNegotiationPreferences(bridges: bridges)
+            )
             await discovery.update(config: effectiveHubs, gateway: stack.gateway, sandbox: sandbox)
             return
         }
@@ -566,6 +590,21 @@ public actor NodeConsole: NodeConsoleFacade {
         )
         let smartHome = SmartHomeBridge(config: effectiveHubs, secrets: secrets, ledger: ledger)
         let calDav = CalDavBridge(config: effectiveHubs, secrets: secrets)
+        // Negotiation starts only where calendar access does. Its availability is
+        // the same gateway/CalDAV composition the calendar tool uses, and its one
+        // write reaches CalDAV only after `OneShotApprovalGate` consumes the
+        // owner's receipt.
+        let schedule = ScheduleNegotiationEngine(
+            config: ScheduleNegotiationConfig(enabled: bridges.allowCalendarAccess),
+            preferences: ScheduleNegotiationPreferences(bridges: bridges),
+            availability: CalendarNegotiationAvailability(
+                gateway: gateway,
+                remote: calDav,
+                calendarEnabled: bridges.allowCalendarAccess
+            ),
+            writer: CalDavMeetingWriter(bridge: calDav),
+            signer: OneShotApprovalSigner.loadOrCreate(at: AppPaths.oneShotApprovalKeyFile)
+        )
         let engine = PrivacyToolEngine(
             config: bridges,
             gateway: gateway,
@@ -588,7 +627,8 @@ public actor NodeConsole: NodeConsoleFacade {
             engine: engine,
             mcp: mcp,
             smartHome: smartHome,
-            calDav: calDav
+            calDav: calDav,
+            schedule: schedule
         )
     }
 
@@ -1047,6 +1087,14 @@ public actor NodeConsole: NodeConsoleFacade {
         var networkDomains: [String]?
         /// `revoke_cameras`: the camera names to remove; absent/empty means all.
         var cameras: [String]?
+    }
+
+    /// `schedule::approve` / `schedule::reject`: the id names the session and
+    /// the receipt names the approval. Both are required.
+    private struct SchedulePhonePayload: Decodable {
+        var id: String?
+        var negotiationId: String?
+        var receipt: String?
     }
 
     /// Built once at `start()`. Both gates share one HMAC key file (the receipt is
@@ -1557,6 +1605,157 @@ public actor NodeConsole: NodeConsoleFacade {
         default:
             return fail("未知能力治理操作 / unknown governance action: \(action)")
         }
+    }
+
+    /// The two-party negotiation's phone surface: frames in, cards out. Decisions
+    /// need the paired sender's signature *and* the receipt the card carried;
+    /// this handler never mints one on the caller's behalf, and a frame alone
+    /// can never reach the calendar writer.
+    private func handleScheduleCommand(_ command: NodeCommand, source: String) async -> CommandResult {
+        let label = "POPOPX 日程协商 / Schedule negotiation"
+        func fail(_ message: String) -> CommandResult {
+            CommandResult(commandID: command.id, engine: .shadowCos, ok: false, headline: message, cardLabel: label)
+        }
+        guard let schedule = privacy?.schedule else {
+            return fail("日程协商未装配 / the schedule negotiator is not assembled")
+        }
+        let action = command.action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch action {
+        case ScheduleNegotiationCommand.frameAction:
+            let outcome = await schedule.receive(json: command.payload, source: source)
+            if let approval = outcome.approval {
+                await deliverScheduleApproval(approval)
+            }
+            if let confirmation = outcome.confirmation {
+                await deliverScheduleConfirmation(confirmation)
+            }
+            return Self.scheduleResult(command, outcome: outcome, label: label)
+        case ScheduleNegotiationCommand.approveAction, ScheduleNegotiationCommand.rejectAction:
+            guard command.authenticated else {
+                return fail("未签名指令已拒绝 / unsigned schedule decisions are refused")
+            }
+            let payload = NodeJSON.decode(SchedulePhonePayload.self, from: Data(command.payload.utf8))
+            guard let id = payload?.negotiationId ?? payload?.id,
+                  let receipt = payload?.receipt, !receipt.isEmpty else {
+                return fail("缺少协商 ID 或回执 / negotiation id and receipt are required")
+            }
+            do {
+                let outcome = try await schedule.decide(negotiationID: id, verb: action, receipt: receipt)
+                if let confirmation = outcome.confirmation {
+                    await deliverScheduleConfirmation(confirmation)
+                }
+                return Self.scheduleResult(command, outcome: outcome, label: label)
+            } catch {
+                return fail(String(describing: error))
+            }
+        default:
+            return fail("未知日程动作 / unknown schedule action")
+        }
+    }
+
+    private static func scheduleResult(
+        _ command: NodeCommand,
+        outcome: ScheduleNegotiationOutcome,
+        label: String
+    ) -> CommandResult {
+        var metrics: [String: JSONValue] = [
+            "negotiationId": .string(outcome.negotiationID),
+            "state": .string(outcome.state?.rawValue ?? "unknown"),
+            "approval": .bool(outcome.approval != nil),
+            "confirmation": .bool(outcome.confirmation != nil)
+        ]
+        if let reply = outcome.reply, let json = reply.encodedJSON() {
+            metrics["frame"] = decodedJSON(json)
+        }
+        if let confirmation = outcome.confirmation {
+            metrics["confirmationFrame"] = decodedJSON(encodedJSON(confirmation))
+        }
+        return CommandResult(
+            commandID: command.id,
+            engine: .shadowCos,
+            ok: outcome.ok,
+            deterministic: true,
+            headline: outcome.ok
+                ? "日程协商已处理 / schedule frame processed"
+                : "日程协商被拒 / schedule frame refused",
+            body: [outcome.detail, "状态 / state: \(outcome.state?.rawValue ?? "unknown")"].joined(separator: "\n"),
+            metrics: metrics,
+            cardLabel: label
+        )
+    }
+
+    /// The owner's approval card, on the `popopx.agent.task.v1` envelope the
+    /// assistant results already use. It carries the receipt this node minted,
+    /// and the gate refuses any decision that comes back without it.
+    private func deliverScheduleApproval(_ card: ScheduleApprovalCard) async {
+        let zone = TimeZone(identifier: card.timezone) ?? TimeZone.current
+        let result = CommandResult(
+            engine: .shadowCos,
+            ok: true,
+            deterministic: true,
+            headline: "协商日程待批准 / the negotiated meeting awaits approval",
+            body: [
+                "协商 / negotiation: \(card.negotiationID)",
+                "时段 / slot: \(PrivacyStamp.display(card.slot.start, timeZone: zone))–\(PrivacyStamp.display(card.slot.end, timeZone: zone)) \(card.timezone)",
+                "到期 / expires: \(PrivacyStamp.iso(card.expiresAt))",
+                "批准 / approve: \(card.approveCommand)",
+                "拒绝 / reject: \(card.rejectCommand)"
+            ].joined(separator: "\n"),
+            metrics: [
+                "frame": Self.decodedJSON(Self.encodedJSON(card)),
+                "negotiationId": .string(card.negotiationID),
+                "approvalId": .string(card.approvalID),
+                "receipt": .string(card.receipt),
+                "expiresAt": .string(PrivacyStamp.iso(card.expiresAt))
+            ],
+            cardLabel: "POPOPX 日程审批 / Schedule approval"
+        )
+        record(result)
+        let delivered = await signaling.deliver(result, to: ScheduleNegotiationCommand.serviceID)
+        await hub.publish(
+            .system,
+            delivered
+                ? "日程审批卡已推送手机 / schedule approval delivered"
+                : "日程审批卡待回传 / approval card queued in outbox",
+            level: .warning,
+            payload: ["negotiationId": .string(card.negotiationID), "delivered": .bool(delivered)]
+        )
+    }
+
+    private func deliverScheduleConfirmation(_ card: ScheduleConfirmationCard) async {
+        let zone = TimeZone(identifier: card.timezone) ?? TimeZone.current
+        let written = card.status == "written"
+        let result = CommandResult(
+            engine: .shadowCos,
+            ok: written,
+            deterministic: true,
+            headline: written
+                ? "协商日程已写入 / the negotiated meeting is written"
+                : "日历写入被拒 / the calendar refused the write",
+            body: [
+                "协商 / negotiation: \(card.negotiationID)",
+                "时段 / slot: \(PrivacyStamp.display(card.slot.start, timeZone: zone))–\(PrivacyStamp.display(card.slot.end, timeZone: zone)) \(card.timezone)",
+                "UID: \(card.uid)",
+                "详情 / detail: \(card.detail)"
+            ].joined(separator: "\n"),
+            metrics: [
+                "frame": Self.decodedJSON(Self.encodedJSON(card)),
+                "negotiationId": .string(card.negotiationID),
+                "uid": .string(card.uid),
+                "status": .string(card.status)
+            ],
+            cardLabel: "POPOPX 会议确认 / Meeting confirmation"
+        )
+        record(result)
+        let delivered = await signaling.deliver(result, to: ScheduleNegotiationCommand.serviceID)
+        await hub.publish(
+            .system,
+            delivered
+                ? "会议确认卡已推送手机 / confirmation delivered"
+                : "会议确认卡待回传 / confirmation queued in outbox",
+            level: written ? .success : .warning,
+            payload: ["negotiationId": .string(card.negotiationID), "delivered": .bool(delivered)]
+        )
     }
 
     /// Built once, after the assistant so the local-model probe reads the adapter that

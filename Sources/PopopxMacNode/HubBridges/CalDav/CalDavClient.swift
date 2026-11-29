@@ -43,6 +43,9 @@ import Foundation
 public enum CalDav {
     public static let methodPropfind = "PROPFIND"
     public static let methodReport = "REPORT"
+    /// The one mutating verb this client speaks. Used exclusively by the
+    /// schedule-negotiator's writer, behind the owner's one-shot approval.
+    public static let methodPut = "PUT"
 
     public static let namespaceDAV = "DAV:"
     public static let namespaceCalendar = "urn:ietf:params:xml:ns:caldav"
@@ -58,6 +61,9 @@ public enum CalDav {
     public static let maximumCalendars = 32
     public static let maximumCalendarDataBlocks = 64
     public static let maximumCalendarDataBytes = 256 * 1024
+    /// One meeting is a few kilobytes. The ceiling exists so a bug cannot turn
+    /// an approved write into a megabyte upload to somebody's Raspberry Pi.
+    public static let maximumWriteBytes = 256 * 1024
     /// A collection's name is display text. Truncating it costs nothing and keeps an
     /// `href`-shaped or megabyte-long `displayname` out of a console cell.
     public static let maximumDisplayNameCharacters = 64
@@ -988,6 +994,56 @@ public struct CalDavClient: Sendable {
         merged.discardedCount += reading.droppedBlocks
         if reading.droppedBlocks > 0 { merged.approximated = true }
         return merged
+    }
+
+    // MARK: Write
+
+    /// Writes one new calendar object with `PUT` and `If-None-Match: *`.
+    ///
+    /// The precondition is what makes "create" mean create: a server that would
+    /// otherwise overwrite an object of the same name answers `412` instead.
+    /// `uid` becomes the object name and is restricted to the characters the
+    /// node itself mints, so a caller cannot steer the request to another path.
+    /// Nothing here retries — a failed write is reported, never repeated, because
+    /// the caller's approval was already consumed by the time this runs.
+    @discardableResult
+    public func putCalendarObject(calendarPath: String, uid: String, ics: String) async throws -> CalDavResponse {
+        guard let collection = CalDavPath.sanitize(calendarPath), collection != "/" else {
+            throw HubLinkError.invalidTarget("calendar path")
+        }
+        guard Self.validObjectUID(uid) else {
+            throw HubLinkError.invalidTarget("calendar object uid")
+        }
+        let payload = Data(ics.utf8)
+        guard !payload.isEmpty, payload.count <= CalDav.maximumWriteBytes else {
+            throw HubLinkError.invalidTarget("calendar object size")
+        }
+        let objectPath = collection.hasSuffix("/") ? collection + uid + ".ics" : collection + "/" + uid + ".ics"
+        guard let sanitized = CalDavPath.sanitize(objectPath), sanitized != "/" else {
+            throw HubLinkError.invalidTarget("calendar object path")
+        }
+        let request = CalDavRequest(
+            method: CalDav.methodPut,
+            url: try url(for: sanitized),
+            headers: [
+                "If-None-Match": "*",
+                "Content-Type": "text/calendar; charset=utf-8",
+                "Accept": "text/calendar, application/xml;q=0.9",
+                "User-Agent": "popopx-mac-node/\(NodeVersion.current.semanticString)",
+                "Authorization": basicAuthorization
+            ],
+            body: payload
+        )
+        let response = try await transport.perform(request)
+        guard (200..<300).contains(response.statusCode) else {
+            throw CalDavError.httpStatus(response.statusCode)
+        }
+        return response
+    }
+
+    private static func validObjectUID(_ uid: String) -> Bool {
+        guard (8...120).contains(uid.count) else { return false }
+        return uid.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == "." }
     }
 
     // MARK: Exchange

@@ -84,6 +84,59 @@ public struct CalDavReading: Sendable, Equatable {
     }
 }
 
+/// What one write should create. Everything a peer could have authored is
+/// absent by construction: the uid, the summary and the note are all minted or
+/// fixed by the node, and the only peer-derived values are the two instants.
+public struct CalDavWriteRequest: Sendable, Equatable {
+    /// `nil` means "the first usable server in the settings document".
+    public var serverID: String?
+    /// `nil` means the server's configured collection, or the first discovered one.
+    public var calendarPath: String?
+    public var uid: String
+    public var start: Date
+    public var end: Date
+    public var timeZoneIdentifier: String
+    public var summary: String
+    public var note: String
+
+    public init(
+        serverID: String? = nil,
+        calendarPath: String? = nil,
+        uid: String,
+        start: Date,
+        end: Date,
+        timeZoneIdentifier: String,
+        summary: String,
+        note: String = ""
+    ) {
+        self.serverID = serverID
+        self.calendarPath = calendarPath
+        self.uid = uid
+        self.start = start
+        self.end = end
+        self.timeZoneIdentifier = timeZoneIdentifier
+        self.summary = summary
+        self.note = note
+    }
+}
+
+public enum CalDavWriteOutcome: Sendable, Equatable {
+    case written(identifier: String)
+    case refused(reason: String)
+
+    public var identifier: String? {
+        if case .written(let value) = self { return value }
+        return nil
+    }
+
+    public var refusal: String? {
+        if case .refused(let value) = self { return value }
+        return nil
+    }
+
+    public var ok: Bool { identifier != nil }
+}
+
 public actor CalDavBridge {
     /// Collections asked per server. A owner with forty calendars gets the first few merged and
     /// a card that says so — silently merging all forty would take a minute per availability
@@ -93,11 +146,19 @@ public actor CalDavBridge {
 
     private var config: HubConfig
     private let secrets: HubSecretStoring
+    /// Injected by the tests so a write can be proven without a socket. `nil`
+    /// builds the real transport per call, which the client then owns.
+    private let transport: (any CalDavTransport)?
     private var cards: [CalDavServerCard] = []
 
-    public init(config: HubConfig = .disabled, secrets: HubSecretStoring = VolatileSecretStore()) {
+    public init(
+        config: HubConfig = .disabled,
+        secrets: HubSecretStoring = VolatileSecretStore(),
+        transport: (any CalDavTransport)? = nil
+    ) {
         self.config = config.normalised
         self.secrets = secrets
+        self.transport = transport
     }
 
     public func update(config: HubConfig) {
@@ -174,7 +235,7 @@ public actor CalDavBridge {
             }
             asked += 1
             do {
-                let client = try CalDavClient(config: server, password: password)
+                let client = try CalDavClient(config: server, password: password, transport: transport)
                 defer { client.close() }
                 let paths: [String]
                 let calendarCount: Int
@@ -238,6 +299,83 @@ public actor CalDavBridge {
     /// The intervals alone, for the availability merge.
     public func busyIntervals(window: DateInterval, zone: TimeZone) async -> [RedactedBusyInterval] {
         await read(window: window, zone: zone).freeBusy.busy
+    }
+
+    // MARK: - Writing
+
+    /// Creates one calendar object after the owner approved it.
+    ///
+    /// This is the only mutating path on this bridge and it is never reachable
+    /// from a read: the caller is the schedule negotiator, and it only calls
+    /// after `OneShotApprovalGate.authorize` consumed the owner's receipt. The
+    /// request is built from node-authored text plus two instants; nothing the
+    /// peer sent is echoed into the calendar.
+    public func createEvent(_ request: CalDavWriteRequest) async -> CalDavWriteOutcome {
+        guard config.allowCalDavBridge else {
+            return .refused(reason: "日历桥接未开启 / the calendar bridge is off")
+        }
+        let servers = config.calDav.normalised.usableServers
+        let server: CalDavServerConfig
+        if let wanted = request.serverID?.trimmingCharacters(in: .whitespacesAndNewlines), !wanted.isEmpty {
+            guard let match = servers.first(where: { $0.id == wanted }) else {
+                return .refused(reason: "该服务器不在可用列表中 / that server is not usable")
+            }
+            server = match
+        } else {
+            guard let first = servers.first else {
+                return .refused(reason: "没有可用的日历服务器 / no usable calendar server")
+            }
+            server = first
+        }
+        guard request.end > request.start,
+              request.end.timeIntervalSince(request.start) <= 24 * 3_600 else {
+            return .refused(reason: "会议时长不合法 / the meeting length is invalid")
+        }
+        let summary = request.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !summary.isEmpty, summary.count <= 200 else {
+            return .refused(reason: "会议标题为空或过长 / the meeting summary is empty or too long")
+        }
+        let reference = credentialReference(for: server.id)
+        let password = secrets.secret(for: reference) ?? ""
+        guard !password.isEmpty else {
+            return .refused(reason: "钥匙串中没有该服务器的口令 / no credential stored for that server")
+        }
+        do {
+            let client = try CalDavClient(config: server, password: password, transport: transport)
+            defer { client.close() }
+            let path: String
+            if let wanted = request.calendarPath?.trimmingCharacters(in: .whitespacesAndNewlines), !wanted.isEmpty {
+                path = wanted
+            } else if !server.calendarPath.isEmpty {
+                path = server.calendarPath
+            } else {
+                let window = DateInterval(
+                    start: request.start.addingTimeInterval(-86_400),
+                    end: request.end.addingTimeInterval(86_400)
+                )
+                let found = try await client.discoverCalendars(window: window)
+                guard let writable = found.first(where: { $0.supportsReport }) ?? found.first else {
+                    return .refused(reason: "没有可写入的日历集合 / no calendar collection was discovered")
+                }
+                path = writable.path
+            }
+            let event = ICSEvent(
+                uid: request.uid,
+                start: request.start,
+                end: request.end,
+                timeZoneIdentifier: request.timeZoneIdentifier,
+                summary: summary,
+                note: request.note.isEmpty ? nil : request.note,
+                created: Date(),
+                lastModified: Date()
+            )
+            let ics = ICalendar.document(events: [event], method: .publish, style: .timeZoneId)
+            _ = try await client.putCalendarObject(calendarPath: path, uid: request.uid, ics: ics)
+            return .written(identifier: request.uid)
+        } catch {
+            let reason = String(describing: error)
+            return .refused(reason: reason)
+        }
     }
 
     /// Cuts remote busy windows out of locally-free ones.

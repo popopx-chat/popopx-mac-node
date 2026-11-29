@@ -202,6 +202,11 @@ public enum DeviceRegistryComposer {
                     id: DeviceCapabilities.calendarRead,
                     title: "日程读取 / calendar read",
                     detail: "事件写入仍走隐私提案 / event writes still use the privacy proposal ledger"
+                ),
+                DeviceCapabilityEntry(
+                    id: DeviceCapabilities.calendarNegotiate,
+                    title: "双人协商写入 / negotiated meeting write",
+                    detail: "对端只看到空闲时段；达成共识后需主人一次性批准才写入 / peers see free slots only; a meeting is written once the owner approves"
                 )
             ]
         )
