@@ -1462,6 +1462,52 @@ footer.app__foot{margin-top:var(--s5);padding-top:var(--s3);border-top:1px solid
 
   <div class="panel" style="margin-top:12px">
     <div class="panel__head">
+      <h3 data-i18n="gvTitle"></h3>
+      <span class="tag" id="gv-badge">—</span>
+    </div>
+    <p class="panel__sub" data-i18n="gvDesc"></p>
+    <div class="grid grid--split">
+      <div class="stack">
+        <span class="field__label" data-i18n="gvDevicesTitle"></span>
+        <div class="list" id="gv-devices"></div>
+        <p class="field__note" data-i18n="gvRegistryNote"></p>
+      </div>
+      <div class="stack">
+        <span class="field__label" data-i18n="gvPendingTitle"></span>
+        <span class="tag" id="gv-pending-tag">0</span>
+        <div id="gv-pending"></div>
+        <p class="field__note" data-i18n="gvSummaryNote"></p>
+      </div>
+    </div>
+    <hr class="hair">
+    <span class="field__label" data-i18n="gvPolicyTitle"></span>
+    <div class="grid grid--split">
+      <div class="stack">
+        <span class="field__label" data-i18n="gvFileTitle"></span>
+        <textarea id="gv-file" dir="ltr" spellcheck="false" rows="4"></textarea>
+        <p class="field__note" data-i18n="gvRowsHint"></p>
+      </div>
+      <div class="stack">
+        <span class="field__label" data-i18n="gvCommandTitle"></span>
+        <textarea id="gv-command" dir="ltr" spellcheck="false" rows="4"></textarea>
+        <p class="field__note" data-i18n="gvRowsHint"></p>
+      </div>
+      <div class="stack">
+        <span class="field__label" data-i18n="gvNetworkTitle"></span>
+        <textarea id="gv-network" dir="ltr" spellcheck="false" rows="4"></textarea>
+        <p class="field__note" data-i18n="gvRowsHint"></p>
+      </div>
+    </div>
+    <div class="btn-row" style="margin-top:8px">
+      <button class="btn btn--mini" onclick="PPX.gvSavePolicy()" data-i18n="gvSave"></button>
+      <button class="btn btn--tiny" onclick="PPX.gvRefresh()" data-i18n="cmpRefresh"></button>
+    </div>
+    <p class="field__note" data-i18n="gvPolicyNote"></p>
+    <p class="field__note mono" id="gv-boundary"></p>
+  </div>
+
+  <div class="panel" style="margin-top:12px">
+    <div class="panel__head">
       <h3 data-i18n="dlTitle"></h3>
       <span class="tag" id="dl-badge">—</span>
     </div>
@@ -1689,7 +1735,12 @@ var ROUTE = {
   // The optional Delistd connector's one console-only path: detect / enable /
   // disable / status. Outbound erasure calls never come through here — they are
   // proposals on the privacy ledger and run only after a phone approval.
-  delistdControl: "/api/delistd/control"
+  delistdControl: "/api/delistd/control",
+  // The governance card's two console-only paths: per-capability permissions and
+  // one-shot approval clicks, plus the three resource allowlists. Approval
+  // receipts are minted inside the node from the click, never served to the page.
+  deviceRegistryControl: "/api/devices/control",
+  resourcePolicyControl: "/api/policy/control"
 };
 
 var LEVEL_GLYPH = { debug: "·", info: "›", notice: "•", success: "✓", warning: "!", error: "✕" };
@@ -2612,7 +2663,31 @@ var I18N = {
   dlSaved: { zh: "已保存", en: "saved" },
   dlFailed: { zh: "Delistd 操作失败", en: "the Delistd action failed" },
   dlNotInstalled: { zh: "未检测到 delistd，请先安装", en: "delistd was not found; install it first" },
-  dlLangNote: { zh: "本卡片覆盖六种目录（en、zh、zh-Hant 由 zh 派生、pt-BR、ko、ar），其余 15 语种回退英文。", en: "This card covers six catalogs (en, zh, zh-Hant derived from zh, pt-BR, ko, ar); the other 15 languages fall back to English." }
+  dlLangNote: { zh: "本卡片覆盖六种目录（en、zh、zh-Hant 由 zh 派生、pt-BR、ko、ar），其余 15 语种回退英文。", en: "This card covers six catalogs (en, zh, zh-Hant derived from zh, pt-BR, ko, ar); the other 15 languages fall back to English." },
+  gvTitle: { zh: "设备与能力 · 资源级安全", en: "Devices & capabilities · resource policy" },
+  gvDesc: { zh: "五类桥接统一登记为能力目录；相机、麦克风、位置与家居写入默认逐次审批，文件、命令与网络三张白名单彼此独立。", en: "Five bridges register as one capability directory; camera, microphone, location and home writes default to one-shot approval, and the file, command and network allowlists stay independent." },
+  gvDevicesTitle: { zh: "已登记设备", en: "Registered devices" },
+  gvPendingTitle: { zh: "等待审批", en: "Pending approvals" },
+  gvPolicyTitle: { zh: "资源级白名单", en: "Resource allowlists" },
+  gvFileTitle: { zh: "文件范围（每行一个绝对路径）", en: "File scope (one absolute path per line)" },
+  gvCommandTitle: { zh: "命令前缀（每行一个）", en: "Command prefixes (one per line)" },
+  gvNetworkTitle: { zh: "网络域名（每行一个，支持通配）", en: "Network domains (one per line, wildcards allowed)" },
+  gvSave: { zh: "保存白名单", en: "Save allowlists" },
+  gvApprove: { zh: "批准", en: "Approve" },
+  gvReject: { zh: "驳回", en: "Reject" },
+  gvRevoke: { zh: "撤销", en: "Revoke" },
+  gvNoDevices: { zh: "尚未登记任何桥接", en: "No bridge is registered yet" },
+  gvNoPending: { zh: "没有等待中的审批", en: "No approval is waiting" },
+  gvAllow: { zh: "允许", en: "Allow" },
+  gvAsk: { zh: "逐次询问", en: "Ask each time" },
+  gvDeny: { zh: "禁止", en: "Deny" },
+  gvSensitive: { zh: "敏感", en: "sensitive" },
+  gvSummaryNote: { zh: "能力摘要帧只含标识与权限，不含标签、主机名或文件路径。", en: "The capability summary frame carries ids and policy only — no labels, host names or file paths." },
+  gvRowsHint: { zh: "每行一条", en: "one per line" },
+  gvRegistryNote: { zh: "权限变更立即生效；撤销会取消该能力的所有待审批卡。", en: "Changes take effect immediately; revoking cancels every pending card for that capability." },
+  gvPolicyNote: { zh: "shell 拼接、提权与系统目录删除直接拒绝，不进入审批。", en: "Shell composition, escalation and system-directory deletion are refused outright, never carded." },
+  gvSaved: { zh: "已保存", en: "saved" },
+  gvFailed: { zh: "操作失败", en: "the action failed" }
 };
 
 /* ------------------------------------------------------- locale registry */
@@ -5650,6 +5725,175 @@ function dlControl(verb) {
     toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || verb));
   });
 }
+/* ---- Governance: device capabilities and resource allowlists ---- */
+var GV_BUSY = false;
+function gvRegistry() { return (S.snap && S.snap.deviceRegistry) || {}; }
+function gvPolicy() { return (S.snap && S.snap.resourcePolicy) || {}; }
+function gvPermLabel(value) {
+  if (value === "allow") { return t("gvAllow"); }
+  if (value === "deny") { return t("gvDeny"); }
+  return t("gvAsk");
+}
+function gvPermKind(value) {
+  if (value === "allow") { return "ok"; }
+  if (value === "deny") { return "bad"; }
+  return "warn";
+}
+function gvConnectionKind(status) {
+  if (status === "connected" || status === "ready") { return "ok"; }
+  if (status === "disabled") { return "off"; }
+  return "warn";
+}
+function renderGovernance() {
+  var reg = gvRegistry(), pol = gvPolicy();
+  var devices = reg.devices || [], pending = reg.pendingApprovals || [];
+  var badge = el("gv-badge");
+  if (badge) {
+    badge.textContent = String(devices.length) + " · " + String(pending.length);
+    badge.className = "tag" + (pending.length ? " tag--warn" : devices.length ? " tag--ok" : " tag--off");
+  }
+  var tag = el("gv-pending-tag");
+  if (tag) { tag.textContent = String(pending.length); tag.className = "tag" + (pending.length ? " tag--warn" : ""); }
+  var host = el("gv-devices");
+  if (host) {
+    clear(host);
+    if (!devices.length) { host.appendChild(h("div", { cls: "empty", text: t("gvNoDevices") })); }
+    devices.forEach(function (device) {
+      host.appendChild(h("div", { cls: "list__row" }, [
+        h("span", { cls: "dot dot--" + gvConnectionKind(device.connection && device.connection.status) }),
+        h("span", { cls: "pv-line", text: String(device.label || device.device_id || "") }),
+        pvTag(String(device.device_type || ""), "off")
+      ]));
+      if (device.connection && device.connection.detail) {
+        host.appendChild(h("div", { cls: "pv-meta", text: String(device.connection.detail).slice(0, 240) }));
+      }
+      (device.capabilities || []).forEach(function (cap) {
+        var select = document.createElement("select");
+        ["allow", "ask", "deny"].forEach(function (value) {
+          var option = document.createElement("option");
+          option.value = value;
+          option.textContent = gvPermLabel(value);
+          if (String(cap.permissions) === value) { option.selected = true; }
+          select.appendChild(option);
+        });
+        select.disabled = GV_BUSY;
+        select.addEventListener("change", function () {
+          gvPermission(String(device.device_id || ""), String(cap.id || ""), select.value);
+        });
+        var row = h("div", { cls: "list__row" }, [
+          h("span", { cls: "pv-line mono", text: String(cap.id || "") }),
+          pvTag(gvPermLabel(String(cap.permissions || "ask")), gvPermKind(String(cap.permissions || "ask")))
+        ]);
+        if (cap.sensitive) { row.appendChild(pvTag(t("gvSensitive"), "warn")); }
+        row.appendChild(select);
+        if (cap.sensitive) {
+          var revoke = h("button", { cls: "btn btn--tiny", type: "button", text: t("gvRevoke") });
+          revoke.disabled = GV_BUSY;
+          revoke.addEventListener("click", function () {
+            gvPermission(String(device.device_id || ""), String(cap.id || ""), "deny");
+          });
+          row.appendChild(revoke);
+        }
+        host.appendChild(row);
+      });
+    });
+  }
+  var pendingHost = el("gv-pending");
+  if (pendingHost) {
+    clear(pendingHost);
+    if (!pending.length) { pendingHost.appendChild(h("div", { cls: "empty", text: t("gvNoPending") })); }
+    pending.forEach(function (card) {
+      var approve = h("button", { cls: "btn btn--tiny", type: "button", text: t("gvApprove") });
+      var reject = h("button", { cls: "btn btn--tiny", type: "button", text: t("gvReject") });
+      approve.disabled = GV_BUSY || !card.canApprove;
+      reject.disabled = GV_BUSY;
+      approve.addEventListener("click", function () { gvDecide(String(card.id || ""), "approve"); });
+      reject.addEventListener("click", function () { gvDecide(String(card.id || ""), "reject"); });
+      pendingHost.appendChild(h("div", { cls: "pv-card" }, [
+        h("div", { cls: "pv-line", text: String(card.title || "") }),
+        h("div", { cls: "pv-meta", text: String(card.detail || "") }),
+        h("div", { cls: "pv-meta mono", text: String(card.target || "") }),
+        h("div", { cls: "pv-meta mono", text: String(card.digest || "") + " · " + String(card.secondsLeft || 0) + "s" }),
+        h("div", { cls: "btn-row" }, [approve, reject])
+      ]));
+    });
+  }
+  setText("gv-boundary", String(pol.boundary || reg.boundary || ""));
+}
+function buildGovernanceControls() {
+  var pol = gvPolicy();
+  var rows = [
+    ["gv-file", (pol.fileRoots || []).join("\n")],
+    ["gv-command", (pol.commandPrefixes || []).join("\n")],
+    ["gv-network", (pol.networkDomains || []).join("\n")]
+  ];
+  rows.forEach(function (row) {
+    var area = el(row[0]);
+    if (!area || document.activeElement === area) { return; }
+    area.value = row[1];
+  });
+}
+function gvPost(json, done) {
+  api(ROUTE.deviceRegistryControl, { method: "POST", json: json }).then(function (report) {
+    GV_BUSY = false;
+    if (report && report.registry) { S.snap.deviceRegistry = report.registry; }
+    renderGovernance();
+    buildGovernanceControls();
+    if (done) { done(report); }
+  }).catch(function (error) { GV_BUSY = false; fail("gvFailed", error); });
+}
+function gvPolicyPost(json, done) {
+  api(ROUTE.resourcePolicyControl, { method: "POST", json: json }).then(function (report) {
+    GV_BUSY = false;
+    if (report && report.policy) { S.snap.resourcePolicy = report.policy; }
+    renderGovernance();
+    buildGovernanceControls();
+    if (done) { done(report); }
+  }).catch(function (error) { GV_BUSY = false; fail("gvFailed", error); });
+}
+function gvPermission(deviceID, capability, permission) {
+  if (GV_BUSY || !deviceID || !capability) { return; }
+  GV_BUSY = true;
+  gvPost({ verb: "permission", deviceID: deviceID, capability: capability, permission: permission }, function (report) {
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || t("gvSaved")));
+    return refreshSnapshot(true);
+  });
+}
+function gvDecide(id, verb) {
+  if (GV_BUSY || !id) { return; }
+  GV_BUSY = true;
+  gvPost({ verb: verb, approvalID: id }, function (report) {
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || verb));
+    return refreshSnapshot(true);
+  });
+}
+function gvRefresh() {
+  if (GV_BUSY) { return; }
+  GV_BUSY = true;
+  gvPost({ verb: "refresh" }, function (report) {
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || t("gvSaved")));
+  });
+}
+function gvSavePolicy() {
+  if (GV_BUSY) { return; }
+  GV_BUSY = true;
+  function lines(id) {
+    var area = el(id);
+    if (!area) { return []; }
+    return String(area.value || "").split("\n")
+      .map(function (line) { return String(line).trim(); })
+      .filter(function (line) { return line.length > 0; });
+  }
+  gvPolicyPost({
+    verb: "update",
+    fileRoots: lines("gv-file"),
+    commandPrefixes: lines("gv-command"),
+    networkDomains: lines("gv-network")
+  }, function (report) {
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || t("gvSaved")));
+    return refreshSnapshot(true);
+  });
+}
 /* ---- Operations: doctor, sealed recall, voice memos, watchdog ---- */
 function opDoctorStateLabel(state) {
   if (state === "ok") { return t("opDoctorOk"); }
@@ -5856,6 +6100,8 @@ function renderStep5() {
   buildComputeControls();
   renderDelistd();
   buildDelistdControls();
+  renderGovernance();
+  buildGovernanceControls();
   renderOperations();
   renderSaveBar();
 }
@@ -7192,6 +7438,8 @@ var PPX = {
   dlDetect: dlDetect,
   dlToggle: dlToggle,
   dlControl: dlControl,
+  gvRefresh: gvRefresh,
+  gvSavePolicy: gvSavePolicy,
   opDoctor: opDoctor,
   opHistory: opHistory,
   opIndex: opIndex,
@@ -8015,6 +8263,100 @@ public actor LocalWebConsoleServer {
             }
             return try json(await facade.delistdControl(DelistdControlRequest(verb: verb, binaryPath: binaryPath)))
 
+        case ConsoleRoute.deviceRegistryControl:
+            // Console-only. A permission change names one capability of one device;
+            // a decision names one approval id and lets the node mint its own receipt.
+            let body: WEBDeviceRegistryControlRequest = try decode(WEBDeviceRegistryControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["refresh", "permission", "revoke", "approve", "reject"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知设备目录指令 / unknown device registry verb: \(verb)")
+            }
+            let deviceID = (body.deviceID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let capability = (body.capability ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let permission = (body.permission ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let approvalID = (body.approvalID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard deviceID.count <= 80, capability.count <= 80 else {
+                throw WEBConsoleError.badEngine("设备或能力标识过长 / device and capability ids are capped at 80 characters")
+            }
+            guard permission.isEmpty || DeviceCapabilityPermission(rawValue: permission) != nil else {
+                throw WEBConsoleError.badEngine("未知权限值 / unknown permission: \(permission)")
+            }
+            if verb == "permission" {
+                guard !deviceID.isEmpty, !capability.isEmpty, !permission.isEmpty else {
+                    throw WEBConsoleError.badEngine("缺少设备、能力或权限 / device, capability and permission are required")
+                }
+            }
+            if verb == "revoke" {
+                guard !deviceID.isEmpty, !capability.isEmpty else {
+                    throw WEBConsoleError.badEngine("缺少设备或能力 / device and capability are required")
+                }
+            }
+            if verb == "approve" || verb == "reject" {
+                guard PrivacyToolRoute.isSafeId(approvalID) else {
+                    throw WEBConsoleError.badEngine("审批 ID 不合法 / the approval id is not valid")
+                }
+            }
+            let registryControl = DeviceRegistryControlRequest(
+                verb: verb,
+                deviceID: deviceID.isEmpty ? nil : deviceID,
+                capability: capability.isEmpty ? nil : capability,
+                permission: permission.isEmpty ? nil : permission,
+                approvalID: approvalID.isEmpty ? nil : approvalID
+            )
+            return try json(await facade.deviceRegistryControl(registryControl))
+
+        case ConsoleRoute.resourcePolicyControl:
+            // Console-only. The three lists are replaced as sent; every entry is
+            // length- and shape-checked here so an owner typo cannot reach the
+            // matcher as a truncated rule.
+            let body: WEBResourcePolicyControlRequest = try decode(WEBResourcePolicyControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["refresh", "update", "approve", "reject"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知资源策略指令 / unknown resource policy verb: \(verb)")
+            }
+            let approvalID = (body.approvalID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if verb == "approve" || verb == "reject" {
+                guard PrivacyToolRoute.isSafeId(approvalID) else {
+                    throw WEBConsoleError.badEngine("审批 ID 不合法 / the approval id is not valid")
+                }
+            }
+            let fileRoots = body.fileRoots.map { roots in
+                roots.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            }
+            let prefixes = body.commandPrefixes.map { rows in
+                rows.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            }
+            let domains = body.networkDomains.map { rows in
+                rows.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            }
+            guard (fileRoots?.count ?? 0) <= 16, (prefixes?.count ?? 0) <= 32, (domains?.count ?? 0) <= 64 else {
+                throw WEBConsoleError.badEngine("白名单条目过多 / too many allowlist entries")
+            }
+            for root in fileRoots ?? [] {
+                guard root.hasPrefix("/"), root.count <= 512, !root.contains("\0") else {
+                    throw WEBConsoleError.badEngine("文件根目录必须是绝对路径 / each file root must be an absolute path")
+                }
+            }
+            for prefix in prefixes ?? [] {
+                guard !prefix.isEmpty, prefix.count <= 160, !prefix.contains("\n") else {
+                    throw WEBConsoleError.badEngine("命令前缀为空或过长 / a command prefix is empty or too long")
+                }
+            }
+            for domain in domains ?? [] {
+                guard !domain.isEmpty, domain.count <= 253,
+                      !domain.contains(where: { $0.isWhitespace }) else {
+                    throw WEBConsoleError.badEngine("域名格式不合法 / a network domain is malformed")
+                }
+            }
+            let policyControl = ResourcePolicyControlRequest(
+                fileRoots: fileRoots,
+                commandPrefixes: prefixes,
+                networkDomains: domains,
+                approvalID: approvalID.isEmpty ? nil : approvalID,
+                verb: verb
+            )
+            return try json(await facade.resourcePolicyControl(policyControl))
+
         default:
             throw WEBConsoleError.notFound(path)
         }
@@ -8346,6 +8688,23 @@ public actor LocalWebConsoleServer {
     struct WEBDelistdControlRequest: Codable {
         let verb: String
         let binaryPath: String?
+    }
+    /// The governance card's two bodies. Registry clicks name one device and one
+    /// capability; policy saves replace the three lists as sent (nil leaves a list
+    /// untouched). Neither carries a receipt: the node mints its own.
+    struct WEBDeviceRegistryControlRequest: Codable {
+        let verb: String
+        let deviceID: String?
+        let capability: String?
+        let permission: String?
+        let approvalID: String?
+    }
+    struct WEBResourcePolicyControlRequest: Codable {
+        let verb: String
+        let fileRoots: [String]?
+        let commandPrefixes: [String]?
+        let networkDomains: [String]?
+        let approvalID: String?
     }
 
     struct WEBGodsEyeControlRequest: Codable { let verb: String }

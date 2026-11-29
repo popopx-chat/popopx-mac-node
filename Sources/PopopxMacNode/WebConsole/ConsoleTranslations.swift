@@ -923,6 +923,30 @@ dlSaved	salvo
 dlFailed	a ação do Delistd falhou
 dlNotInstalled	delistd não encontrado; instale primeiro
 dlLangNote	Este cartão cobre seis catálogos (en, zh, zh-Hant derivado de zh, pt-BR, ko, ar); os outros 15 idiomas usam o inglês.
+gvTitle	Dispositivos e capacidades · política de recursos
+gvDesc	Cinco pontes registram-se em um único diretório de capacidades; câmera, microfone, localização e escritas da casa exigem aprovação a cada uso por padrão, e as listas de arquivos, comandos e rede permanecem independentes.
+gvDevicesTitle	Dispositivos registrados
+gvPendingTitle	Aprovações pendentes
+gvPolicyTitle	Listas de permissão de recursos
+gvFileTitle	Escopo de arquivos (um caminho absoluto por linha)
+gvCommandTitle	Prefixos de comando (um por linha)
+gvNetworkTitle	Domínios de rede (um por linha, curingas permitidos)
+gvSave	Salvar listas
+gvApprove	Aprovar
+gvReject	Rejeitar
+gvRevoke	Revogar
+gvNoDevices	Nenhuma ponte registrada ainda
+gvNoPending	Nenhuma aprovação aguardando
+gvAllow	Permitir
+gvAsk	Perguntar sempre
+gvDeny	Proibir
+gvSensitive	sensível
+gvSummaryNote	O quadro de resumo de capacidades contém apenas identificadores e política — sem rótulos, nomes de host ou caminhos de arquivo.
+gvRowsHint	um por linha
+gvRegistryNote	As mudanças entram em vigor imediatamente; revogar cancela todos os cartões pendentes dessa capacidade.
+gvPolicyNote	Composição de shell, escalonamento de privilégios e exclusão de diretórios do sistema são recusados de imediato, sem cartão de aprovação.
+gvSaved	salvo
+gvFailed	a ação falhou
 """#
 
     /// 한국어 — translated in full 2026-11-27.
@@ -1811,6 +1835,30 @@ dlSaved	저장됨
 dlFailed	Delistd 작업 실패
 dlNotInstalled	delistd를 찾지 못했습니다. 먼저 설치하세요
 dlLangNote	이 카드는 여섯 개 카탈로그(en, zh, zh-Hant는 zh에서 파생, pt-BR, ko, ar)를 다루며 나머지 15개 언어는 영어로 대체됩니다.
+gvTitle	기기 및 기능 · 리소스 정책
+gvDesc	다섯 가지 브리지가 하나의 기능 디렉터리로 등록됩니다. 카메라, 마이크, 위치 및 홈 쓰기는 기본적으로 매번 승인을 요구하며, 파일·명령·네트워크 허용 목록은 서로 독립적으로 유지됩니다.
+gvDevicesTitle	등록된 기기
+gvPendingTitle	대기 중인 승인
+gvPolicyTitle	리소스 허용 목록
+gvFileTitle	파일 범위(줄마다 절대 경로 하나)
+gvCommandTitle	명령 접두사(줄마다 하나)
+gvNetworkTitle	네트워크 도메인(줄마다 하나, 와일드카드 허용)
+gvSave	허용 목록 저장
+gvApprove	승인
+gvReject	거부
+gvRevoke	철회
+gvNoDevices	아직 등록된 브리지가 없습니다
+gvNoPending	대기 중인 승인이 없습니다
+gvAllow	허용
+gvAsk	매번 묻기
+gvDeny	금지
+gvSensitive	민감
+gvSummaryNote	기능 요약 프레임은 식별자와 정책만 담으며 라벨, 호스트 이름 또는 파일 경로는 포함하지 않습니다.
+gvRowsHint	줄마다 하나
+gvRegistryNote	변경은 즉시 적용되며, 철회하면 해당 기능의 대기 중인 카드가 모두 취소됩니다.
+gvPolicyNote	셸 조합, 권한 상승 및 시스템 디렉터리 삭제는 승인 카드 없이 즉시 거부됩니다.
+gvSaved	저장됨
+gvFailed	작업 실패
 """#
 
     /// العربية — translated in full 2026-11-27; the page flips to `dir="rtl"` for this catalog.
@@ -2699,5 +2747,29 @@ dlSaved	تم الحفظ
 dlFailed	فشل إجراء ⁨Delistd⁩
 dlNotInstalled	لم يتم العثور على ⁨delistd⁩؛ ثبّته أولًا
 dlLangNote	تغطي هذه البطاقة ستة كتالوجات (⁨en⁩، ⁨zh⁩، ⁨zh-Hant⁩ مشتق من ⁨zh⁩، ⁨pt-BR⁩، ⁨ko⁩، ⁨ar⁩) وتعود اللغات الخمس عشرة الأخرى إلى الإنجليزية.
+gvTitle	الأجهزة والقدرات · سياسة الموارد
+gvDesc	تُسجَّل الجسور الخمسة في دليل قدرات واحد؛ وتتطلب الكاميرا والميكروفون والموقع وعمليات كتابة المنزل موافقة لكل استخدام افتراضيًا، وتبقى قوائم الملفات والأوامر والشبكة مستقلة.
+gvDevicesTitle	الأجهزة المسجَّلة
+gvPendingTitle	الموافقات المعلّقة
+gvPolicyTitle	قوائم السماح للموارد
+gvFileTitle	نطاق الملفات (مسار مطلق واحد في كل سطر)
+gvCommandTitle	بادئات الأوامر (واحد في كل سطر)
+gvNetworkTitle	نطاقات الشبكة (نطاق واحد في كل سطر، مع دعم أحرف البدل)
+gvSave	حفظ القوائم
+gvApprove	موافقة
+gvReject	رفض
+gvRevoke	إلغاء
+gvNoDevices	لا يوجد جسر مسجَّل بعد
+gvNoPending	لا توجد موافقة معلّقة
+gvAllow	سماح
+gvAsk	اسأل في كل مرة
+gvDeny	منع
+gvSensitive	حساس
+gvSummaryNote	يحمل إطار ملخص القدرات المعرّفات والسياسة فقط، دون تسميات أو أسماء مضيفين أو مسارات ملفات.
+gvRowsHint	واحد في كل سطر
+gvRegistryNote	تسري التغييرات فورًا؛ وإلغاء القدرة يلغي كل البطاقات المعلّقة الخاصة بها.
+gvPolicyNote	يُرفض تركيب الصدفة ورفع الصلاحيات وحذف أدلة النظام فورًا دون بطاقة موافقة.
+gvSaved	تم الحفظ
+gvFailed	فشل الإجراء
 """#
 }

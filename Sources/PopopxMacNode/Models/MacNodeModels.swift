@@ -2981,6 +2981,8 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
     public var model: LocalModelCard
     public var compute: ComputeSnapshot
     public var delistd: DelistdSnapshot
+    public var deviceRegistry: DeviceRegistrySnapshot
+    public var resourcePolicy: ResourcePolicySnapshot
 
     public init(
         node: NodeIdentity,
@@ -3009,7 +3011,9 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
         watchdog: SystemWatchdogCard = .disabled,
         model: LocalModelCard = .idle,
         compute: ComputeSnapshot = .disabled,
-        delistd: DelistdSnapshot = .disabled
+        delistd: DelistdSnapshot = .disabled,
+        deviceRegistry: DeviceRegistrySnapshot = .disabled,
+        resourcePolicy: ResourcePolicySnapshot = .disabled
     ) {
         self.node = node
         self.version = NodeVersion.current.semanticString
@@ -3040,6 +3044,8 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
         self.model = model
         self.compute = compute
         self.delistd = delistd
+        self.deviceRegistry = deviceRegistry
+        self.resourcePolicy = resourcePolicy
     }
 }
 
@@ -3314,6 +3320,15 @@ public enum AppPaths {
     /// HMAC key for cleanup receipts. Losing it only makes old receipts
     /// unverifiable; it authorizes nothing.
     public static var computeApprovalKeyFile: URL { vault.appendingPathComponent("compute-approval.key") }
+    /// HMAC key for one-shot approvals — a sensor capture or an out-of-scope
+    /// resource access. Separate from the compute and privacy keys so a leaked
+    /// receipt from one domain can never validate another.
+    public static var oneShotApprovalKeyFile: URL { vault.appendingPathComponent("oneshot-approval.key") }
+    /// The owner's per-capability permission overrides. It holds `device|capability`
+    /// → `allow|ask|deny` and nothing else: no labels, no destinations, no secrets.
+    public static var deviceRegistryFile: URL { config.appendingPathComponent("device_registry.json") }
+    /// The three resource allowlists. One document, three independent arrays.
+    public static var resourcePolicyFile: URL { config.appendingPathComponent("resource_policy.json") }
     /// Generated only when the owner flips 「开机自启」. Fixed name so removing the
     /// switch is the same path every time.
     public static var launchAgentFile: URL {
@@ -4052,6 +4067,12 @@ public protocol NodeConsoleFacade: Sendable {
     /// `disable`. There is deliberately no "send now" verb: outbound calls can only
     /// become proposals.
     func delistdControl(_ request: DelistdControlRequest) async -> DelistdControlReport
+    /// One click on the device/capability card: `refresh`, `permission`,
+    /// `revoke`, `approve` or `reject`. The approval receipt is minted inside the
+    /// node from this call, so the page never holds one.
+    func deviceRegistryControl(_ request: DeviceRegistryControlRequest) async -> DeviceRegistryControlReport
+    /// One click on the allowlist card: `refresh`, `update` or an approval verb.
+    func resourcePolicyControl(_ request: ResourcePolicyControlRequest) async -> ResourcePolicyControlReport
 }
 
 public extension NodeConsoleFacade {
@@ -4200,6 +4221,25 @@ public extension NodeConsoleFacade {
             delistd: .disabled
         )
     }
+
+    func deviceRegistryControl(_ request: DeviceRegistryControlRequest) async -> DeviceRegistryControlReport {
+        DeviceRegistryControlReport(
+            ok: false,
+            verb: request.verb,
+            outcome: "refused",
+            detail: "本节点没有设备能力目录 / this facade has no device registry",
+            registry: .disabled
+        )
+    }
+
+    func resourcePolicyControl(_ request: ResourcePolicyControlRequest) async -> ResourcePolicyControlReport {
+        ResourcePolicyControlReport(
+            ok: false,
+            outcome: "refused",
+            detail: "本节点没有资源策略中心 / this facade has no resource policy centre",
+            policy: .disabled
+        )
+    }
 }
 
 // MARK: - Console API paths
@@ -4303,6 +4343,12 @@ public enum ConsoleRoute {
     /// status. Registration goes through `config/mcp_servers.json`; outbound calls
     /// still go through the privacy ledger's approval routes, never through here.
     public static let delistdControl = "/api/delistd/control"
+    /// Console-only: the unified device/capability directory. Per-capability
+    /// permission changes, revocation and the one-shot approval clicks all live
+    /// here; the phone's `governance` namespace is the second entry point.
+    public static let deviceRegistryControl = "/api/devices/control"
+    /// Console-only: the file-scope, command-prefix and network-domain allowlists.
+    public static let resourcePolicyControl = "/api/policy/control"
 
     /// `/v1/tools/{domain}/proposals/{id}/{verb}` — the approval gate, addressed by
     /// proposal id.
@@ -4332,7 +4378,8 @@ public enum ConsoleRoute {
         godsEyeControl, godsEyeCredential,
         assistantControl, assistantDecision, assistantMailCredential,
         assistantDoctor, assistantHistory, watchdogControl,
-        modelControl, computeControl, delistdControl
+        modelControl, computeControl, delistdControl,
+        deviceRegistryControl, resourcePolicyControl
     ]
 
     /// The tool endpoints, kept out of `all` because `all` is the SPA surface the

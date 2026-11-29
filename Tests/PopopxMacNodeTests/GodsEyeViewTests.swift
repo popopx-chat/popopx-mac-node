@@ -456,7 +456,8 @@ final class GodsEyeViewTests: XCTestCase {
             arguments: ["bbox": .string("LSZH")]
         )
         guard case .executed(let text, _) = read else { return XCTFail("a read-only tool must run: \(read)") }
-        XCTAssertEqual(text, "the map says 42")
+        XCTAssertTrue(text.hasPrefix("<untrusted_tool_output source=\"mcp:\(serverID)/list_flights\">"), text)
+        XCTAssertTrue(text.contains("the map says 42"), "the tool's answer survives inside the fence")
         XCTAssertEqual(link.callDocuments.count, 1)
 
         let write = await mcp.invoke(
@@ -670,7 +671,7 @@ final class GodsEyeViewTests: XCTestCase {
         XCTAssertTrue(page.contains("godsEyeCredential: \"/api/godseye/credential\""))
         XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.godsEyeControl))
         XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.godsEyeCredential))
-        XCTAssertEqual(ConsoleRoute.all.count, 32)
+        XCTAssertEqual(ConsoleRoute.all.count, 34)
         XCTAssertFalse(GodsEyeViewSnapshot.disabled.enabled)
         XCTAssertFalse(GodsEyeViewSnapshot.disabled.running)
         XCTAssertEqual(GodsEyeViewSnapshot.disabled.bindHost, "127.0.0.1")

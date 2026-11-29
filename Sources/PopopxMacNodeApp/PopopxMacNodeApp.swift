@@ -193,6 +193,17 @@ public actor NodeConsole: NodeConsoleFacade {
     /// off: the card has to be able to say *why* it is off, and the boot purge
     /// belongs to the same owner.
     private var compute: ComputeManager?
+    /// The unified device/capability directory and the resource allowlists it
+    /// governs. Both are built once at `start()` and refreshed from the same
+    /// settings document on every save; the two gates are per domain so revoking
+    /// the camera cannot cancel a pending file-scope approval.
+    private var deviceRegistry: DeviceCapabilityRegistry?
+    private var resourcePolicy: ResourcePolicyCenter?
+    private var deviceGate: OneShotApprovalGate?
+    private var resourceGate: OneShotApprovalGate?
+    /// The last frame pushed to the phone's discover stream. Compared as encoded
+    /// JSON so a tick that changes nothing does not spam the paired session.
+    private var lastCapabilitySummary = ""
     /// The optional Delistd connector. Built with the privacy stack on first
     /// configuration and kept across saves so the detection cache survives. It owns
     /// one registry entry and no process of its own.
@@ -256,6 +267,7 @@ public actor NodeConsole: NodeConsoleFacade {
         await configureAssistant(from: current)
         await assistant?.setLightweight(current.isLightweight)
         await configureCompute(from: current)
+        await configureGovernance(from: current)
         await configureWatchdog()
         if let bridge = signaling as? MacNodePopopxBridge {
             await bridge.setInboundFileHandler { [weak self] url in
@@ -313,6 +325,11 @@ public actor NodeConsole: NodeConsoleFacade {
         // The watchdog enforces its own 60 s floor and its own alert cooldown;
         // `tick()` is the heartbeat that gives it a chance to observe the Mac.
         _ = await watchdog?.check()
+        // Bridge reachability changes with the network and with a server that
+        // finished its handshake, so the directory is recomposed here rather than
+        // only when the owner saves. Nothing is pushed unless the frame changed.
+        let saved = await settings.current()
+        await refreshDeviceRegistry(from: saved, publish: true)
     }
 
     /// SMP-originated commands run regardless of the console being open; the
@@ -362,6 +379,22 @@ public actor NodeConsole: NodeConsoleFacade {
             await hub.publish(
                 .system,
                 delivered ? "计算执行回执已回传 / compute reply delivered" : "计算执行回执待回传 / queued in outbox",
+                level: result.ok ? .notice : .warning,
+                payload: ["commandId": .string(command.id), "delivered": .bool(delivered)]
+            )
+            return
+        }
+        // Capability control from the phone. Approvals arrive with the receipt the
+        // card carried, so this handler never mints one on the caller's behalf.
+        if command.serviceId == "governance" {
+            let result = await handleGovernanceCommand(
+                command, source: command.authenticated ? "phone" : "phone-unauthenticated"
+            )
+            record(result)
+            let delivered = await signaling.deliver(result, to: command.serviceId)
+            await hub.publish(
+                .system,
+                delivered ? "能力治理回执已回传 / governance reply delivered" : "能力治理回执待回传 / queued in outbox",
                 level: result.ok ? .notice : .warning,
                 payload: ["commandId": .string(command.id), "delivered": .bool(delivered)]
             )
@@ -755,7 +788,8 @@ public actor NodeConsole: NodeConsoleFacade {
                 },
                 onReceipt: { [weak self] receipt in
                     await self?.deliverComputeReceipt(receipt)
-                }
+                },
+                deliverables: DeliverablePublisher(sink: GovernanceDeliverableSink(console: self))
             ),
             config: config
         )
@@ -864,6 +898,521 @@ public actor NodeConsole: NodeConsoleFacade {
             level: receipt.removed ? .notice : .warning,
             payload: ["taskId": .string(receipt.taskID), "delivered": .bool(delivered)]
         )
+    }
+
+    // MARK: Device & capability governance
+
+    /// The sink only exists to give the publisher a `Sendable` value: the console
+    /// is an actor. Sealed files ride as `CommandResult.artifacts` — the existing
+    /// SMP file-frame path — while the card carries key and nonce, so the blob and
+    /// the key still travel on two different planes.
+    private struct GovernanceDeliverableSink: DeliverableFrameSink {
+        let console: NodeConsole
+
+        func deliverResultFrame(_ frame: AgentTaskResultFrame, attachments: [DeliverableAttachment]) async {
+            await console.deliverDeliverableResult(frame, attachments: attachments)
+        }
+
+        func deliverCleanupFrame(_ frame: AgentTaskCleanupFrame) async {
+            await console.deliverDeliverableCleanup(frame)
+        }
+    }
+
+    /// Payload of one `governance::<action>::{…}` command. A struct rather than
+    /// ad-hoc JSON reads because the app target cannot see the library's internal
+    /// `JSONValue` accessors, and a typed decode rejects the shapes that matter.
+    private struct GovernancePhonePayload: Decodable {
+        var device: String?
+        var capability: String?
+        var permission: String?
+        var id: String?
+        var receipt: String?
+        var domain: String?
+        var fileRoots: [String]?
+        var commandPrefixes: [String]?
+        var networkDomains: [String]?
+    }
+
+    /// Built once at `start()`. Both gates share one HMAC key file (the receipt is
+    /// domain-bound by its `kind`), and each has its own notifier so a card pushed
+    /// for a file-scope approval cannot be replayed against a device capability.
+    private func configureGovernance(from settings: NodeSettings) async {
+        if deviceRegistry == nil {
+            let signer = OneShotApprovalSigner.loadOrCreate(at: AppPaths.oneShotApprovalKeyFile)
+            let deviceGate = OneShotApprovalGate(signer: signer, notify: { [weak self] ticket in
+                await self?.deliverGovernanceCard(ticket, domain: "device")
+            })
+            let resourceGate = OneShotApprovalGate(signer: signer, notify: { [weak self] ticket in
+                await self?.deliverGovernanceCard(ticket, domain: "policy")
+            })
+            self.deviceGate = deviceGate
+            self.resourceGate = resourceGate
+            deviceRegistry = DeviceCapabilityRegistry(
+                gate: deviceGate,
+                overridesURL: AppPaths.deviceRegistryFile
+            )
+            resourcePolicy = ResourcePolicyCenter(
+                gate: resourceGate,
+                workspaceRoot: AppPaths.computeWorkspaces.path,
+                configURL: AppPaths.resourcePolicyFile
+            )
+        }
+        await refreshDeviceRegistry(from: settings, publish: false)
+    }
+
+    /// Recomposes the five sources into one directory. The composer is pure, so a
+    /// bridge switched off during a save simply stops appearing — nothing has to
+    /// remember to deregister it.
+    private func refreshDeviceRegistry(from settings: NodeSettings, publish: Bool) async {
+        guard let registry = deviceRegistry else { return }
+        let facts = await governanceFacts(from: settings)
+        await registry.apply(DeviceRegistryComposer.compose(facts))
+        guard publish else { return }
+        let frame = await registry.summaryFrame()
+        let encoded = Self.encodedJSON(frame)
+        guard encoded != lastCapabilitySummary else { return }
+        lastCapabilitySummary = encoded
+        let result = CommandResult(
+            engine: .shadowCos,
+            ok: true,
+            deterministic: true,
+            headline: "能力目录 · \(frame.devices.count) 个设备 / capability directory",
+            metrics: [
+                "frame": Self.decodedJSON(encoded),
+                "devices": .int(frame.devices.count)
+            ],
+            cardLabel: "POPOPX 能力目录 / Capabilities"
+        )
+        // The paired phone's discover stream is the consumer. The frame carries ids,
+        // status and policy only — no label, host, path or credential — so it may
+        // cross the session as-is.
+        _ = await signaling.deliver(result, to: "discover")
+    }
+
+    private func governanceFacts(from settings: NodeSettings) async -> DeviceRegistryFacts {
+        let hubs = settings.hubs.normalised
+        let bridges = settings.bridges.normalised
+        let smartHome = await privacy?.smartHome.status()
+        let mcpFacts: [DeviceMCPServerFact]
+        if let bridge = privacy?.mcp {
+            mcpFacts = await bridge.serverCards().map {
+                DeviceMCPServerFact(
+                    id: $0.id,
+                    label: $0.label,
+                    enabled: $0.enabled,
+                    connected: $0.connected,
+                    toolCount: $0.toolCount,
+                    mutatingCount: $0.mutatingCount
+                )
+            }
+        } else {
+            let servers = await hubRegistry.servers
+            mcpFacts = servers.map {
+                DeviceMCPServerFact(
+                    id: $0.id,
+                    label: $0.displayName,
+                    enabled: false,
+                    connected: false,
+                    toolCount: $0.allowedTools.count
+                )
+            }
+        }
+        return DeviceRegistryFacts(
+            computeReady: settings.computeConfig.enabled && compute != nil,
+            computeDetail: settings.computeConfig.enabled
+                ? "0700 任务工作区，按留存策略清除 / 0700 task workspace, erased by the retention policy"
+                : "计算卡已关闭 / the compute card is off",
+            homeEnabled: hubs.allowSmartHomeBridge,
+            homeReachable: smartHome?.homeAssistantReachable ?? false,
+            mqttConfigured: smartHome?.brokerConfigured ?? false,
+            mqttConnected: smartHome?.brokerConnected ?? false,
+            calendarConfigured: bridges.allowCalendarAccess || !hubs.calDav.usableServers.isEmpty,
+            calendarState: "",
+            calendarServerCount: hubs.calDav.usableServers.count,
+            mcpServers: mcpFacts
+        )
+    }
+
+    /// One card per approval, carrying the receipt this node minted. The phone
+    /// returns it in `governance::approve`; without it the gate refuses, so a
+    /// stolen id is not an authorization.
+    private func deliverGovernanceCard(_ ticket: OneShotApprovalTicket, domain: String) async {
+        let card = ticket.card
+        let result = CommandResult(
+            engine: .shadowCos,
+            ok: true,
+            deterministic: true,
+            headline: "一次性审批 · \(card.title)",
+            body: [
+                "领域 / domain: \(domain)",
+                "能力 / kind: \(card.kind)",
+                "目标 / target: \(card.target)",
+                "摘要 / digest: \(card.digest)",
+                "到期 / expires: \(PrivacyStamp.iso(card.expiresAt))",
+                "批准 / approve: governance::approve::{\"id\":\"\(card.id)\",\"receipt\":\"\(ticket.receipt)\",\"domain\":\"\(domain)\"}",
+                "拒绝 / reject: governance::reject::{\"id\":\"\(card.id)\",\"receipt\":\"\(ticket.receipt)\",\"domain\":\"\(domain)\"}"
+            ].joined(separator: "\n"),
+            metrics: [
+                "id": .string(card.id),
+                "receipt": .string(ticket.receipt),
+                "kind": .string(card.kind),
+                "target": .string(card.target),
+                "domain": .string(domain),
+                "expiresAt": .string(PrivacyStamp.iso(card.expiresAt))
+            ],
+            cardLabel: "POPOPX 能力审批 / Approval"
+        )
+        record(result)
+        let delivered = await signaling.deliver(result, to: "governance")
+        await hub.publish(
+            .system,
+            delivered ? "一次性审批卡已推送手机 / approval card delivered" : "一次性审批卡待回传 / approval card queued in outbox",
+            level: .warning,
+            payload: [
+                "domain": .string(domain),
+                "kind": .string(card.kind),
+                "delivered": .bool(delivered)
+            ]
+        )
+    }
+
+    /// The `popopx.agent.task.v1` result frame, shipped as a card plus one file
+    /// frame per sealed attachment.
+    private func deliverDeliverableResult(_ frame: AgentTaskResultFrame, attachments: [DeliverableAttachment]) async {
+        let totalBytes = frame.deliverables.reduce(0) { $0 + $1.bytes }
+        var lines = [
+            "任务 / task: \(frame.taskID)",
+            "状态 / status: \(frame.status)",
+            "留存 / retention: \(frame.retention)"
+        ]
+        for artifact in frame.deliverables {
+            lines.append("交付 / deliver: \(artifact.name) · \(artifact.bytes) B · SHA-256 \(artifact.sha256)")
+        }
+        for instruction in frame.delivery {
+            lines.append(
+                "解密 / decrypt: \(instruction.name) · \(instruction.algorithm) · key \(instruction.key) · nonce \(instruction.nonce) · 明文 SHA-256 \(instruction.plaintextSHA256)"
+            )
+        }
+        let result = CommandResult(
+            engine: .shadowCos,
+            ok: true,
+            deterministic: true,
+            headline: "交付物已就绪 · \(frame.deliverables.count) 个文件 / deliverables ready",
+            body: lines.joined(separator: "\n"),
+            artifacts: attachments.map(\.path),
+            metrics: [
+                "frame": Self.decodedJSON(Self.encodedJSON(frame)),
+                "taskId": .string(frame.taskID),
+                "artifacts": .int(frame.deliverables.count),
+                "bytes": .int(totalBytes),
+                "zeroRetention": .bool(frame.zeroRetention)
+            ],
+            cardLabel: "POPOPX 交付 / Deliverables"
+        )
+        record(result)
+        let delivered = await signaling.deliver(result, to: "compute")
+        await hub.publish(
+            .system,
+            delivered
+                ? "交付物已回传手机 · \(frame.deliverables.count) 个文件 / deliverables delivered"
+                : "交付物待回传 / deliverables queued in outbox",
+            level: delivered ? .success : .warning,
+            payload: [
+                "taskId": .string(frame.taskID),
+                "artifacts": .int(frame.deliverables.count),
+                "bytes": .int(totalBytes),
+                "delivered": .bool(delivered)
+            ]
+        )
+    }
+
+    private func deliverDeliverableCleanup(_ frame: AgentTaskCleanupFrame) async {
+        let result = CommandResult(
+            engine: .shadowCos,
+            ok: frame.erased,
+            deterministic: true,
+            headline: frame.erased
+                ? "零留存抹除完成 / zero-retention erase complete"
+                : "零留存抹除未完成 / zero-retention erase incomplete",
+            body: [
+                "任务 / task: \(frame.taskID)",
+                "模式 / mode: \(frame.mode)",
+                "文件 / files: \(frame.files) · \(frame.bytes) B",
+                "摘要 / digest: \(frame.digest)",
+                "方法 / method: \(frame.method)",
+                "回执 / receipt: \(frame.receipt)",
+                "说明 / detail: \(frame.detail)"
+            ].joined(separator: "\n"),
+            metrics: [
+                "frame": Self.decodedJSON(Self.encodedJSON(frame)),
+                "taskId": .string(frame.taskID),
+                "erased": .bool(frame.erased),
+                "digest": .string(frame.digest),
+                "receipt": .string(frame.receipt)
+            ],
+            cardLabel: "POPOPX 零留存回执 / Zero retention"
+        )
+        record(result)
+        let delivered = await signaling.deliver(result, to: "compute")
+        await hub.publish(
+            .system,
+            delivered ? "零留存回执已回传 / cleanup receipt delivered" : "零留存回执待回传 / cleanup receipt queued",
+            level: frame.erased ? .notice : .warning,
+            payload: ["taskId": .string(frame.taskID), "delivered": .bool(delivered)]
+        )
+    }
+
+    private static func encodedJSON<T: Encodable>(_ value: T) -> String {
+        guard let data = NodeJSON.encodeLine(value) else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    private static func decodedJSON(_ text: String) -> JSONValue {
+        (try? NodeJSON.decoder().decode(JSONValue.self, from: Data(text.utf8))) ?? .null
+    }
+
+    // MARK: Governance control
+
+    public func deviceRegistryControl(_ request: DeviceRegistryControlRequest) async -> DeviceRegistryControlReport {
+        let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let registry = deviceRegistry, let gate = deviceGate else {
+            return DeviceRegistryControlReport(
+                ok: false, verb: verb, outcome: "unavailable",
+                detail: "能力目录尚未装配 / the device registry is not assembled",
+                registry: .disabled
+            )
+        }
+        func report(ok: Bool, outcome: String, detail: String, snapshot: DeviceRegistrySnapshot) -> DeviceRegistryControlReport {
+            DeviceRegistryControlReport(ok: ok, verb: verb, outcome: outcome, detail: detail, registry: snapshot)
+        }
+        switch verb {
+        case "refresh":
+            await refreshDeviceRegistry(from: await settings.current(), publish: true)
+            let snapshot = await registry.snapshot()
+            return report(ok: true, outcome: "refreshed", detail: "已重算五个来源 / recomposed all five sources", snapshot: snapshot)
+        case "permission":
+            guard let deviceID = request.deviceID, let capability = request.capability,
+                  let raw = request.permission, let permission = DeviceCapabilityPermission(rawValue: raw) else {
+                return report(ok: false, outcome: "invalid", detail: "缺少设备、能力或权限 / device, capability and permission are required", snapshot: await registry.snapshot())
+            }
+            guard let descriptor = await registry.descriptor(deviceID), descriptor.capability(capability) != nil else {
+                return report(ok: false, outcome: "unknown", detail: "未知设备或能力 / unknown device or capability", snapshot: await registry.snapshot())
+            }
+            let snapshot = await registry.setPermission(deviceID: deviceID, capability: capability, permission: permission)
+            return report(ok: true, outcome: permission.rawValue, detail: "\(deviceID) · \(capability) → \(permission.rawValue)", snapshot: snapshot)
+        case "revoke":
+            guard let deviceID = request.deviceID, let capability = request.capability else {
+                return report(ok: false, outcome: "invalid", detail: "缺少设备或能力 / device and capability are required", snapshot: await registry.snapshot())
+            }
+            guard let descriptor = await registry.descriptor(deviceID), descriptor.capability(capability) != nil else {
+                return report(ok: false, outcome: "unknown", detail: "未知设备或能力 / unknown device or capability", snapshot: await registry.snapshot())
+            }
+            let snapshot = await registry.revoke(deviceID: deviceID, capability: capability)
+            return report(ok: true, outcome: "denied", detail: "已撤销并取消该能力待批项 / revoked; pending cards for this pair were cancelled", snapshot: snapshot)
+        case "approve", "reject":
+            guard let approvalID = request.approvalID else {
+                return report(ok: false, outcome: "invalid", detail: "缺少审批 ID / the approval id is required", snapshot: await registry.snapshot())
+            }
+            guard let receipt = await gate.receipt(id: approvalID) else {
+                return report(ok: false, outcome: "expired", detail: "审批不存在或已过期 / the approval is unknown or expired", snapshot: await registry.snapshot())
+            }
+            do {
+                let snapshot = try await registry.decideApproval(id: approvalID, verb: verb, receipt: receipt)
+                return report(ok: true, outcome: verb, detail: "审批已处理 / the approval was decided", snapshot: snapshot)
+            } catch {
+                let detail = (error as? OneShotApprovalError)?.description ?? String(describing: error)
+                return report(ok: false, outcome: "refused", detail: detail, snapshot: await registry.snapshot())
+            }
+        default:
+            return report(ok: false, outcome: "unknown", detail: "未知指令 / unknown verb: \(verb)", snapshot: await registry.snapshot())
+        }
+    }
+
+    public func resourcePolicyControl(_ request: ResourcePolicyControlRequest) async -> ResourcePolicyControlReport {
+        let verb = (request.verb ?? "refresh").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let center = resourcePolicy, let gate = resourceGate else {
+            return ResourcePolicyControlReport(
+                ok: false, outcome: "unavailable",
+                detail: "资源策略中心尚未装配 / the resource policy centre is not assembled",
+                policy: .disabled
+            )
+        }
+        func report(ok: Bool, outcome: String, detail: String, snapshot: ResourcePolicySnapshot) -> ResourcePolicyControlReport {
+            ResourcePolicyControlReport(ok: ok, outcome: outcome, detail: detail, policy: snapshot)
+        }
+        switch verb {
+        case "refresh":
+            return report(ok: true, outcome: "refreshed", detail: "策略未改动 / policy unchanged", snapshot: await center.snapshot())
+        case "update":
+            guard request.fileRoots != nil || request.commandPrefixes != nil || request.networkDomains != nil else {
+                return report(ok: false, outcome: "invalid", detail: "没有要更新的白名单 / no allowlist was supplied", snapshot: await center.snapshot())
+            }
+            let snapshot = await center.update(
+                fileRoots: request.fileRoots,
+                commandPrefixes: request.commandPrefixes,
+                networkDomains: request.networkDomains
+            )
+            return report(ok: true, outcome: "updated", detail: "白名单已保存，旧待批项已取消 / allowlists saved; stale cards were cancelled", snapshot: snapshot)
+        case "approve", "reject":
+            guard let approvalID = request.approvalID else {
+                return report(ok: false, outcome: "invalid", detail: "缺少审批 ID / the approval id is required", snapshot: await center.snapshot())
+            }
+            guard let receipt = await gate.receipt(id: approvalID) else {
+                return report(ok: false, outcome: "expired", detail: "审批不存在或已过期 / the approval is unknown or expired", snapshot: await center.snapshot())
+            }
+            do {
+                let snapshot = try await center.decideAccess(id: approvalID, verb: verb, receipt: receipt)
+                return report(ok: true, outcome: verb, detail: "审批已处理 / the approval was decided", snapshot: snapshot)
+            } catch {
+                let detail = (error as? OneShotApprovalError)?.description ?? String(describing: error)
+                return report(ok: false, outcome: "refused", detail: detail, snapshot: await center.snapshot())
+            }
+        default:
+            return report(ok: false, outcome: "unknown", detail: "未知指令 / unknown verb: \(verb)", snapshot: await center.snapshot())
+        }
+    }
+
+    /// Phone-side capability control. Approval verbs require the E2E-verified
+    /// sender *and* the receipt the card carried; the console's own receipt is
+    /// never minted for a remote caller.
+    private func handleGovernanceCommand(_ command: NodeCommand, source: String) async -> CommandResult {
+        let label = "POPOPX 能力治理 / Governance"
+        func fail(_ message: String) -> CommandResult {
+            CommandResult(commandID: command.id, engine: .shadowCos, ok: false, headline: message, cardLabel: label)
+        }
+        guard let registry = deviceRegistry, let center = resourcePolicy else {
+            return fail("能力治理未装配 / governance is not assembled")
+        }
+        let action = command.action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let mutating = ["approve", "reject", "permission", "revoke", "policy"].contains(action)
+        guard !mutating || command.authenticated else {
+            return fail("未签名指令已拒绝 / unsigned governance actions are refused")
+        }
+        let payload = NodeJSON.decode(GovernancePhonePayload.self, from: Data(command.payload.utf8))
+            ?? GovernancePhonePayload()
+        func status(ok: Bool, headline: String, detail: String, snapshot: DeviceRegistrySnapshot, policy: ResourcePolicySnapshot, frame: JSONValue? = nil) -> CommandResult {
+            var metrics: [String: JSONValue] = [
+                "devices": .int(snapshot.devices.count),
+                "pending": .int(snapshot.pendingApprovals.count),
+                "policyPending": .int(policy.pendingApprovals.count),
+                "source": .string(source)
+            ]
+            if let frame { metrics["frame"] = frame }
+            return CommandResult(
+                commandID: command.id,
+                engine: .shadowCos,
+                ok: ok,
+                deterministic: true,
+                headline: headline,
+                body: detail,
+                metrics: metrics,
+                cardLabel: label
+            )
+        }
+        switch action {
+        case "refresh", "status":
+            await refreshDeviceRegistry(from: await settings.current(), publish: true)
+            let snapshot = await registry.snapshot()
+            let policy = await center.snapshot()
+            let frame = await registry.summaryFrame()
+            return status(
+                ok: true,
+                headline: "能力目录已刷新 · \(snapshot.devices.count) 个设备 / capability directory refreshed",
+                detail: "待批 / pending: \(snapshot.pendingApprovals.count) · 策略待批 / policy pending: \(policy.pendingApprovals.count)",
+                snapshot: snapshot,
+                policy: policy,
+                frame: Self.decodedJSON(Self.encodedJSON(frame))
+            )
+        case "permission":
+            guard let device = payload.device, let capability = payload.capability,
+                  let raw = payload.permission, let permission = DeviceCapabilityPermission(rawValue: raw) else {
+                return fail("缺少设备、能力或权限 / device, capability and permission are required")
+            }
+            guard let descriptor = await registry.descriptor(device), descriptor.capability(capability) != nil else {
+                return fail("未知设备或能力 / unknown device or capability")
+            }
+            let snapshot = await registry.setPermission(deviceID: device, capability: capability, permission: permission)
+            let policy = await center.snapshot()
+            return status(
+                ok: true,
+                headline: "权限已更新 / permission updated",
+                detail: "\(device) · \(capability) → \(permission.rawValue)\n来源 / source: \(source)",
+                snapshot: snapshot, policy: policy
+            )
+        case "revoke":
+            guard let device = payload.device, let capability = payload.capability else {
+                return fail("缺少设备或能力 / device and capability are required")
+            }
+            guard let descriptor = await registry.descriptor(device), descriptor.capability(capability) != nil else {
+                return fail("未知设备或能力 / unknown device or capability")
+            }
+            let snapshot = await registry.revoke(deviceID: device, capability: capability)
+            let policy = await center.snapshot()
+            return status(
+                ok: true,
+                headline: "能力已撤销 / capability revoked",
+                detail: "\(device) · \(capability) 已设为禁止，待批项已取消 / set to deny; pending cards cancelled",
+                snapshot: snapshot, policy: policy
+            )
+        case "approve", "reject":
+            guard let id = payload.id, let receipt = payload.receipt, !receipt.isEmpty else {
+                return fail("缺少审批 ID 或回执 / approval id and receipt are required")
+            }
+            let domain = (payload.domain ?? "device").lowercased()
+            do {
+                if domain == "policy" {
+                    _ = try await center.decideAccess(id: id, verb: action, receipt: receipt)
+                } else {
+                    _ = try await registry.decideApproval(id: id, verb: action, receipt: receipt)
+                }
+            } catch {
+                return fail((error as? OneShotApprovalError)?.description ?? String(describing: error))
+            }
+            let snapshot = await registry.snapshot()
+            let policy = await center.snapshot()
+            return status(
+                ok: true,
+                headline: action == "approve" ? "审批已批准 / approval granted" : "审批已拒绝 / approval denied",
+                detail: "领域 / domain: \(domain)",
+                snapshot: snapshot, policy: policy
+            )
+        case "policy":
+            let roots = payload.fileRoots
+            let prefixes = payload.commandPrefixes
+            let domains = payload.networkDomains
+            guard roots != nil || prefixes != nil || domains != nil else {
+                return fail("没有要更新的白名单 / no allowlist was supplied")
+            }
+            if let roots {
+                guard roots.count <= 16, roots.allSatisfy({ $0.hasPrefix("/") && $0.count <= 512 && !$0.contains("\0") }) else {
+                    return fail("文件根目录必须是绝对路径 / each file root must be an absolute path")
+                }
+            }
+            if let prefixes {
+                guard prefixes.count <= 32, prefixes.allSatisfy({ !$0.isEmpty && $0.count <= 160 && !$0.contains("\n") }) else {
+                    return fail("命令前缀为空或过长 / a command prefix is empty or too long")
+                }
+            }
+            if let domains {
+                guard domains.count <= 64, domains.allSatisfy({ !$0.isEmpty && $0.count <= 253 && !$0.contains(where: { $0.isWhitespace }) }) else {
+                    return fail("域名格式不合法 / a network domain is malformed")
+                }
+            }
+            let policy = await center.update(
+                fileRoots: roots,
+                commandPrefixes: prefixes,
+                networkDomains: domains?.map { $0.lowercased() }
+            )
+            let snapshot = await registry.snapshot()
+            return status(
+                ok: true,
+                headline: "资源白名单已保存 / resource allowlists saved",
+                detail: "文件根 / roots: \(policy.fileRoots.count) · 命令前缀 / prefixes: \(policy.commandPrefixes.count) · 域名 / domains: \(policy.networkDomains.count)",
+                snapshot: snapshot, policy: policy
+            )
+        default:
+            return fail("未知能力治理操作 / unknown governance action: \(action)")
+        }
     }
 
     /// Built once, after the assistant so the local-model probe reads the adapter that
@@ -1573,7 +2122,9 @@ public actor NodeConsole: NodeConsoleFacade {
             watchdog: await watchdog?.card() ?? .disabled,
             model: await modelCardValue(saved: current),
             compute: computeValue,
-            delistd: await delistdSnapshotValue(from: current)
+            delistd: await delistdSnapshotValue(from: current),
+            deviceRegistry: await deviceRegistry?.snapshot() ?? .disabled,
+            resourcePolicy: await resourcePolicy?.snapshot() ?? .disabled
         )
     }
 
@@ -1707,6 +2258,7 @@ public actor NodeConsole: NodeConsoleFacade {
         await configureAssistant(from: stored)
         await assistant?.setLightweight(stored.isLightweight)
         await configureCompute(from: stored)
+        await configureGovernance(from: stored)
         await hub.publish(
             .settings,
             "配置已保存（修订 \(stored.revision)）/ settings saved",
@@ -1750,6 +2302,12 @@ public actor NodeConsole: NodeConsoleFacade {
         }
         if command.serviceId == "compute" {
             let result = await handleComputeCommand(command, source: "console-drawer")
+            record(result)
+            await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
+            return result
+        }
+        if command.serviceId == "governance" {
+            let result = await handleGovernanceCommand(command, source: "console-drawer")
             record(result)
             await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
             return result

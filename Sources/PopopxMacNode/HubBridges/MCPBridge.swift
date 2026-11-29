@@ -502,7 +502,20 @@ public actor MCPBridge {
                                   allowMutating: allowMutating, declaredReadOnly: declaredReadOnly) {
         case let .success(result):
             lastFailure = ""
-            return result
+            // Every tool result is external text: a server's answer can carry a
+            // forged `SYSTEM:` line or a zero-width sentence just as a web page
+            // can. Sanitise here, at the one seam every consumer (console,
+            // discovery feed, compute automation) passes through.
+            let guarded = ToolOutputSanitizer.sanitize(
+                result.text,
+                source: "mcp:\(payload.serverID)/\(payload.target)"
+            )
+            return MCPToolResult(
+                text: guarded.wrapped,
+                blocks: result.blocks,
+                isError: result.isError,
+                truncated: result.truncated
+            )
         case let .failure(error):
             lastFailure = error.description
             return nil

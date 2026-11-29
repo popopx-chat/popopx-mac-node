@@ -28,6 +28,9 @@ public struct ComputeDependencies: Sendable {
     public let loadProvider: @Sendable () async -> SystemLoad
     public let clock: @Sendable () -> Date
     public let onReceipt: @Sendable (ComputeErasureReceipt) async -> Void
+    /// Optional: turns finished deliverables into an encrypted phone delivery and
+    /// emits the `zero_retention` cleanup frame after erasure.
+    public let deliverables: (any ComputeDeliverablePublishing)?
 
     public init(
         workspacesDirectory: URL,
@@ -37,7 +40,8 @@ public struct ComputeDependencies: Sendable {
         automation: (any ComputeAutomationExecuting)? = nil,
         loadProvider: @escaping @Sendable () async -> SystemLoad = { ComputeDependencies.neutralLoad },
         clock: @escaping @Sendable () -> Date = { Date() },
-        onReceipt: @escaping @Sendable (ComputeErasureReceipt) async -> Void = { _ in }
+        onReceipt: @escaping @Sendable (ComputeErasureReceipt) async -> Void = { _ in },
+        deliverables: (any ComputeDeliverablePublishing)? = nil
     ) {
         self.workspacesDirectory = workspacesDirectory
         self.ledgerURL = ledgerURL
@@ -47,6 +51,7 @@ public struct ComputeDependencies: Sendable {
         self.loadProvider = loadProvider
         self.clock = clock
         self.onReceipt = onReceipt
+        self.deliverables = deliverables
     }
 
     /// For a manager that is never asked to admit a job (tests of cleanup, the
@@ -578,6 +583,17 @@ public actor ComputeManager {
         record.cleanupDone = true
         records[taskID] = record
 
+        // Deliverable sealing must happen while the plaintext still exists; the
+        // sink is awaited so a `zero_retention` erase below cannot race a sender
+        // that has not read the sealed bytes yet.
+        let handoff = notify ? await dependencies.deliverables?.stageDeliverables(
+            taskID: taskID,
+            root: record.root,
+            retention: record.request.retention,
+            outcome: outcome,
+            summary: record.detail
+        ) : nil
+
         let keep = record.request.retention == .retained && !record.forceErase
         let receipt: ComputeErasureReceipt
         if keep {
@@ -616,6 +632,9 @@ public actor ComputeManager {
         records[taskID] = record
         appendReceipt(receipt)
         if notify { await dependencies.onReceipt(receipt) }
+        if notify, let deliverables = dependencies.deliverables {
+            await deliverables.publishCleanup(handoff: handoff, receipt: receipt)
+        }
         pump()
     }
 

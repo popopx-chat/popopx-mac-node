@@ -1,0 +1,223 @@
+//
+//  DeviceRegistryComposer.swift
+//  PopopxMacNode — turns what the five bridges already report about themselves into
+//  `DeviceCapabilityDescriptor` rows.
+//
+//  The composer is pure: a facts value in, descriptors out. The app re-composes on
+//  every refresh instead of teaching each bridge about the registry, so a bridge
+//  that is disabled simply disappears from the list and nothing has to remember to
+//  deregister it.
+//
+
+import Foundation
+
+public struct DeviceMCPServerFact: Sendable, Equatable {
+    public var id: String
+    public var label: String
+    public var enabled: Bool
+    public var connected: Bool
+    public var toolCount: Int
+    public var mutatingCount: Int
+
+    public init(id: String, label: String = "", enabled: Bool = true, connected: Bool = false, toolCount: Int = 0, mutatingCount: Int = 0) {
+        self.id = id
+        self.label = label
+        self.enabled = enabled
+        self.connected = connected
+        self.toolCount = toolCount
+        self.mutatingCount = mutatingCount
+    }
+}
+
+/// Everything the bridges know, flattened. Defaults describe an unwired node, so a
+/// caller only fills the fields it actually has.
+public struct DeviceRegistryFacts: Sendable, Equatable {
+    public var computeReady: Bool
+    public var computeDetail: String
+    public var homeEnabled: Bool
+    public var homeReachable: Bool
+    public var mqttConfigured: Bool
+    public var mqttConnected: Bool
+    public var calendarConfigured: Bool
+    public var calendarState: String
+    public var calendarServerCount: Int
+    public var mcpServers: [DeviceMCPServerFact]
+
+    public init(
+        computeReady: Bool = true,
+        computeDetail: String = "",
+        homeEnabled: Bool = false,
+        homeReachable: Bool = false,
+        mqttConfigured: Bool = false,
+        mqttConnected: Bool = false,
+        calendarConfigured: Bool = false,
+        calendarState: String = "",
+        calendarServerCount: Int = 0,
+        mcpServers: [DeviceMCPServerFact] = []
+    ) {
+        self.computeReady = computeReady
+        self.computeDetail = computeDetail
+        self.homeEnabled = homeEnabled
+        self.homeReachable = homeReachable
+        self.mqttConfigured = mqttConfigured
+        self.mqttConnected = mqttConnected
+        self.calendarConfigured = calendarConfigured
+        self.calendarState = calendarState
+        self.calendarServerCount = calendarServerCount
+        self.mcpServers = mcpServers
+    }
+}
+
+public enum DeviceRegistryComposer {
+    public static let localDeviceID = "mac.local"
+    public static let homeDeviceID = "home.assistant"
+    public static let mqttDeviceID = "mqtt.bridge"
+    public static let calendarDeviceID = "calendar.caldav"
+
+    public static func mcpDeviceID(_ serverID: String) -> String {
+        "mcp.\(serverID)"
+    }
+
+    public static func compose(_ facts: DeviceRegistryFacts) -> [DeviceCapabilityDescriptor] {
+        [local(facts), home(facts), mqtt(facts), calendar(facts)] + facts.mcpServers.map(mcp)
+    }
+
+    private static func local(_ facts: DeviceRegistryFacts) -> DeviceCapabilityDescriptor {
+        let connection = facts.computeReady
+            ? DeviceConnection(status: DeviceConnection.ready, detail: facts.computeDetail)
+            : DeviceConnection(status: DeviceConnection.unavailable, detail: facts.computeDetail)
+        return DeviceCapabilityDescriptor(
+            deviceID: localDeviceID,
+            deviceType: DeviceType.macCompute.rawValue,
+            label: "本机沙箱工作区 / local sandbox workspace",
+            connection: connection,
+            capabilities: [
+                DeviceCapabilityEntry(
+                    id: DeviceCapabilities.computeSandbox,
+                    title: "沙箱计算 / sandboxed compute",
+                    detail: "0700 任务工作区，交付后按保留策略清除 / 0700 task workspace, erased by retention policy"
+                ),
+                DeviceCapabilityEntry(
+                    id: DeviceCapabilities.sensorCapture,
+                    title: "传感器采集 / sensor capture",
+                    detail: "相机、麦克风、位置按次授权；未授权不采集 / camera, microphone and location are authorized per use; nothing captures before approval"
+                )
+            ]
+        )
+    }
+
+    private static func home(_ facts: DeviceRegistryFacts) -> DeviceCapabilityDescriptor {
+        let status: String
+        let detail: String
+        if !facts.homeEnabled {
+            status = DeviceConnection.disabled
+            detail = "Home Assistant 桥未启用 / bridge not enabled"
+        } else if facts.homeReachable {
+            status = DeviceConnection.connected
+            detail = "服务调用记为写类操作，逐次审批 / service calls count as writes and need one-shot approval"
+        } else {
+            status = DeviceConnection.unavailable
+            detail = "已配置但当前不可达 / configured, currently unreachable"
+        }
+        return DeviceCapabilityDescriptor(
+            deviceID: homeDeviceID,
+            deviceType: DeviceType.homeAssistant.rawValue,
+            label: "Home Assistant",
+            connection: DeviceConnection(status: status, detail: detail),
+            capabilities: [
+                DeviceCapabilityEntry(
+                    id: DeviceCapabilities.homeControl,
+                    title: "家居控制 / home control",
+                    detail: "所有服务调用默认 ask / every service call defaults to ask"
+                )
+            ]
+        )
+    }
+
+    private static func mqtt(_ facts: DeviceRegistryFacts) -> DeviceCapabilityDescriptor {
+        let status: String
+        if !facts.mqttConfigured {
+            status = DeviceConnection.disabled
+        } else if facts.mqttConnected {
+            status = DeviceConnection.connected
+        } else {
+            status = DeviceConnection.unavailable
+        }
+        return DeviceCapabilityDescriptor(
+            deviceID: mqttDeviceID,
+            deviceType: DeviceType.mqttBroker.rawValue,
+            label: "MQTT 桥 / broker bridge",
+            connection: DeviceConnection(
+                status: status,
+                detail: facts.mqttConfigured ? "主题与主机不入库 / topics and broker host are not persisted" : "未配置 / not configured"
+            ),
+            capabilities: [
+                DeviceCapabilityEntry(
+                    id: DeviceCapabilities.mqttRead,
+                    title: "订阅读取 / subscribe",
+                    detail: "只读主题订阅 / read-only topic subscription"
+                ),
+                DeviceCapabilityEntry(
+                    id: DeviceCapabilities.mqttPublish,
+                    title: "发布消息 / publish",
+                    detail: "发布属于写类，默认 ask / publishing is a write and defaults to ask"
+                )
+            ]
+        )
+    }
+
+    private static func calendar(_ facts: DeviceRegistryFacts) -> DeviceCapabilityDescriptor {
+        let status: String
+        let detail: String
+        if !facts.calendarConfigured {
+            status = DeviceConnection.disabled
+            detail = "CalDAV 未配置 / not configured"
+        } else if facts.calendarServerCount > 0 {
+            status = DeviceConnection.connected
+            detail = "\(facts.calendarServerCount) 个日历账户；账户地址不入库 / \(facts.calendarServerCount) calendar account(s); account URLs are not persisted"
+        } else {
+            status = DeviceConnection.unavailable
+            detail = facts.calendarState.isEmpty ? "已配置但未连接 / configured, not connected" : facts.calendarState
+        }
+        return DeviceCapabilityDescriptor(
+            deviceID: calendarDeviceID,
+            deviceType: DeviceType.calDav.rawValue,
+            label: "CalDAV 日历 / calendar",
+            connection: DeviceConnection(status: status, detail: detail),
+            capabilities: [
+                DeviceCapabilityEntry(
+                    id: DeviceCapabilities.calendarRead,
+                    title: "日程读取 / calendar read",
+                    detail: "事件写入仍走隐私提案 / event writes still use the privacy proposal ledger"
+                )
+            ]
+        )
+    }
+
+    private static func mcp(_ server: DeviceMCPServerFact) -> DeviceCapabilityDescriptor {
+        let status: String
+        if !server.enabled {
+            status = DeviceConnection.disabled
+        } else if server.connected {
+            status = DeviceConnection.ready
+        } else {
+            status = DeviceConnection.unavailable
+        }
+        return DeviceCapabilityDescriptor(
+            deviceID: mcpDeviceID(server.id),
+            deviceType: DeviceType.mcpServer.rawValue,
+            label: server.label.isEmpty ? server.id : server.label,
+            connection: DeviceConnection(
+                status: status,
+                detail: "\(server.toolCount) 个工具，其中 \(server.mutatingCount) 个写类 / \(server.toolCount) tools, \(server.mutatingCount) mutating"
+            ),
+            capabilities: [
+                DeviceCapabilityEntry(
+                    id: DeviceCapabilities.mcpTool,
+                    title: "MCP 工具 / tools",
+                    detail: "调用结果一律包装为不可信外部文本 / results are always wrapped as untrusted external text"
+                )
+            ]
+        )
+    }
+}
