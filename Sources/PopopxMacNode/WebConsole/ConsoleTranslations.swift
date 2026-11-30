@@ -895,6 +895,67 @@ cmpProbeNever	sem autoverificação ainda
 cmpFailed	a ação de computação falhou
 cmpTerminated	encerrado e limpo
 cmpPolicySaved	política salva
+alTitle	Gestão de licenças de agente · emissão e revogação
+alDesc	Emite licenças de curta duração e escopo de motor para Agent Hosts externos como OpenClaw e Linger; o nó guarda apenas um resumo SHA-256 e mostra o token em texto claro uma única vez, na emissão.
+alBadgeOn	emitidas
+alBadgeOff	desativado
+alStatActive	Licenças ativas
+alStatActiveNote	válidas e não revogadas
+alStatTotal	Total geral
+alStatTotalNote	inclui registros mortos
+alStatRevoked	Revogadas
+alStatRevokedNote	invalidam na hora
+alIssueTitle	Emitir uma licença
+alLabelField	Rótulo
+alTTLField	Validade
+alTTL1h	1 hora
+alTTL24h	24 horas
+alEnginesField	Motores permitidos (allowed_engines)
+alIssue	Emitir licença
+alRevokeAll	Revogar todas
+alIssueNote	As licenças só são emitidas neste console local ou por um comando aprovado do telefone; licenças vencidas, revogadas ou fora de escopo no endpoint de motores são recusadas com 403.
+alTokenTitle	Token de uso único (mostrado uma única vez)
+alTokenOnce	Copie agora; o servidor guarda apenas um resumo e este token nunca mais pode ser exibido.
+alListTitle	Licenças existentes
+alListNote	A revogação vale na hora: o registro morre na memória e em ledger/agent-leases.json, e a próxima chamada é recusada.
+alEmpty	Ainda não há licenças
+alStateActive	ativa
+alStateExpired	vencida
+alStateRevoked	revogada
+alRevoke	Revogar
+alExpiresIn	expira em
+alUsed	usado
+alLabelRequired	dê um rótulo à licença
+alEngineRequired	escolha ao menos um motor permitido
+alFailed	a ação de licença falhou
+hbTitle	Verificação de hardware e benchmark no dispositivo
+hbDesc	Um clique sonda o Ollama em 127.0.0.1:11434 e o modelo local configurado, e registra o chip real, a memória unificada e a latência medida em um relatório marcado measured_on_device.
+hbSelfcheck	Autoverificação do modelo
+hbBenchmark	Executar benchmark
+hbBadgeRunning	executando
+hbBadgeMeasured	medido
+hbBadgeIdle	não verificado
+hbBadgeOff	desligado
+hbStatReachable	Alcançável
+hbStatReachableNote	sonda somente loopback
+hbStatModel	Modelo
+hbStatModelNote	instalado significa pronto
+hbStatLatency	Melhor latência
+hbStatLatencyNote	ms medidos
+hbStatMemory	Memória residente
+hbStatMemoryNote	informada pelo daemon
+hbReachable	alcançável
+hbUnreachable	inacessível
+hbInstalled	instalado
+hbMissing	não instalado
+hbNoTokens	sem contagem de tokens
+hbNoReport	Ainda sem relatório; rode a autoverificação primeiro
+hbGeneratedAt	gerado
+hbRunningBench	benchmark em execução; pode levar um minuto
+hbRunningCheck	verificando o modelo local
+hbMarkdownTitle	Relatório em Markdown
+hbExportNote	O relatório traz measured_on_device: true; o nível estimado fica separado e nunca se mistura com as colunas medidas.
+hbFailed	a verificação ou o benchmark falhou
 dlTitle	Apagamento de dados públicos (extensão Delistd opcional)
 dlDesc	Verifique corretores de dados públicos e envie pedidos de remoção GDPR/CCPA pela ferramenta delistd de código aberto MIT que você instala neste Mac; o Mac Node não guarda seu nome nem seu telefone, e cada envio externo exige aprovação no telefone.
 dlBadgeOn	ativado
@@ -1874,6 +1935,67 @@ cmpProbeNever	자체 점검 전
 cmpFailed	컴퓨트 작업 실패
 cmpTerminated	종료 및 정리됨
 cmpPolicySaved	정책 저장됨
+alTitle	에이전트 리스 관리 · 발급 및 폐기
+alDesc	OpenClaw, Linger 같은 외부 Agent Host 에 짧은 수명과 엔진 범위를 가진 리스를 발급합니다. 노드는 SHA-256 요약만 저장하고 평문 토큰은 발급 시 한 번만 보여 줍니다.
+alBadgeOn	발급됨
+alBadgeOff	꺼짐
+alStatActive	유효 리스
+alStatActiveNote	만료·폐기 아님
+alStatTotal	전체
+alStatTotalNote	죽은 기록 포함
+alStatRevoked	폐기됨
+alStatRevokedNote	즉시 무효
+alIssueTitle	새 리스 발급
+alLabelField	용도 라벨
+alTTLField	유효 기간
+alTTL1h	1시간
+alTTL24h	24시간
+alEnginesField	허용 엔진(allowed_engines)
+alIssue	리스 발급
+alRevokeAll	전체 폐기
+alIssueNote	리스는 이 로컬 콘솔이나 승인된 휴대폰 명령에서만 발급됩니다. 엔진 엔드포인트에서 만료·폐기·범위 밖 리스는 403 으로 거부됩니다.
+alTokenTitle	일회용 토큰(한 번만 표시)
+alTokenOnce	지금 복사하세요. 서버에는 요약만 남으며 이 토큰은 다시 볼 수 없습니다.
+alListTitle	기존 리스
+alListNote	폐기는 즉시 적용됩니다. 메모리와 ledger/agent-leases.json 에서 기록이 사라지고 다음 호출부터 거부됩니다.
+alEmpty	아직 리스가 없습니다
+alStateActive	유효
+alStateExpired	만료됨
+alStateRevoked	폐기됨
+alRevoke	폐기
+alExpiresIn	남은 시간
+alUsed	사용
+alLabelRequired	리스에 라벨을 붙여 주세요
+alEngineRequired	허용 엔진을 하나 이상 선택하세요
+alFailed	리스 작업이 실패했습니다
+hbTitle	기기 하드웨어 자가 점검과 실측 벤치마크
+hbDesc	한 번의 클릭으로 127.0.0.1:11434 의 Ollama 와 설정된 로컬 모델을 확인하고, 실제 칩과 통합 메모리, 측정된 지연을 measured_on_device 로 표시된 보고서에 기록합니다.
+hbSelfcheck	모델 자가 점검
+hbBenchmark	벤치마크 실행
+hbBadgeRunning	실행 중
+hbBadgeMeasured	측정됨
+hbBadgeIdle	미점검
+hbBadgeOff	꺼짐
+hbStatReachable	연결 가능
+hbStatReachableNote	루프백만 확인
+hbStatModel	모델
+hbStatModelNote	설치되면 준비 완료
+hbStatLatency	최단 지연
+hbStatLatencyNote	측정된 밀리초
+hbStatMemory	상주 메모리
+hbStatMemoryNote	데몬 보고 값
+hbReachable	연결됨
+hbUnreachable	연결 안 됨
+hbInstalled	설치됨
+hbMissing	미설치
+hbNoTokens	토큰 수 없음
+hbNoReport	아직 보고서가 없습니다. 먼저 자가 점검을 실행하세요
+hbGeneratedAt	생성 시각
+hbRunningBench	벤치마크 실행 중입니다. 1분 정도 걸릴 수 있습니다
+hbRunningCheck	로컬 모델을 점검하는 중
+hbMarkdownTitle	Markdown 보고서
+hbExportNote	보고서에는 measured_on_device: true 가 붙습니다. 추정 등급은 따로 표기되며 실측 열과 섞이지 않습니다.
+hbFailed	점검 또는 벤치마크가 실패했습니다
 dlTitle	공개 데이터 삭제(선택형 Delistd 확장)
 dlDesc	직접 설치한 MIT 오픈소스 도구 delistd로 공개 데이터 브로커를 스캔하고 GDPR/CCPA 삭제 요청을 제출합니다. Mac Node는 이름과 전화번호를 저장하지 않으며, 모든 외부 전송은 휴대폰 승인이 필요합니다.
 dlBadgeOn	켜짐
@@ -2853,6 +2975,67 @@ cmpProbeNever	لا تشخيص بعد
 cmpFailed	فشلت عملية الحوسبة
 cmpTerminated	أُنهي ونُظف
 cmpPolicySaved	حُفظت السياسة
+alTitle	إدارة تصاريح الوكيل · الإصدار والإبطال
+alDesc	أصدر تصاريح قصيرة الأجل محدودة المحركات لمضيفي وكلاء خارجيين مثل OpenClaw وLinger؛ لا يحتفظ العقد إلا ببصمة SHA-256، ويُعرض الرمز الصريح مرة واحدة عند الإصدار.
+alBadgeOn	صادرة
+alBadgeOff	متوقف
+alStatActive	تصاريح سارية
+alStatActiveNote	غير منتهية وغير مبطلة
+alStatTotal	الإجمالي
+alStatTotalNote	يشمل السجلات المنتهية
+alStatRevoked	مبطلة
+alStatRevokedNote	تسقط فورًا
+alIssueTitle	إصدار تصريح جديد
+alLabelField	التسمية
+alTTLField	مدة الصلاحية
+alTTL1h	ساعة واحدة
+alTTL24h	24 ساعة
+alEnginesField	المحركات المسموحة (allowed_engines)
+alIssue	إصدار التصريح
+alRevokeAll	إبطال الكل
+alIssueNote	تُصدر التصاريح من هذه اللوحة المحلية فقط أو من أمر هاتفي معتمد؛ وتُرفض التصاريح المنتهية أو المبذلة أو الخارجة عن النطاق على نقطة المحركات بالرمز 403.
+alTokenTitle	رمز لمرة واحدة (يُعرض مرة واحدة)
+alTokenOnce	انسخه الآن؛ لا يحتفظ الخادم إلا ببصمة، ولن يظهر هذا الرمز مرة أخرى.
+alListTitle	التصاريح الحالية
+alListNote	الإبطال يسري فورًا: يزول السجل من الذاكرة ومن ledger/agent-leases.json، ويُرفض النداء التالي.
+alEmpty	لا توجد تصاريح بعد
+alStateActive	ساري
+alStateExpired	منتهٍ
+alStateRevoked	مبطل
+alRevoke	إبطال
+alExpiresIn	ينتهي بعد
+alUsed	استُخدم
+alLabelRequired	أعطِ التصريح تسمية
+alEngineRequired	اختر محركًا مسموحًا واحدًا على الأقل
+alFailed	فشلت عملية التصريح
+hbTitle	فحص عتاد الجهاز والقياس الفعلي للأداء
+hbDesc	نقرة واحدة تفحص Ollama على 127.0.0.1:11434 والنموذج المحلي المضبوط، وتسجل الشريحة الحقيقية والذاكرة الموحدة والكمون المقاس في تقرير يحمل measured_on_device.
+hbSelfcheck	فحص النموذج الذاتي
+hbBenchmark	تشغيل القياس
+hbBadgeRunning	قيد التشغيل
+hbBadgeMeasured	مقيس
+hbBadgeIdle	لم يُفحص
+hbBadgeOff	متوقف
+hbStatReachable	متاح
+hbStatReachableNote	فحص الالتفاف المحلي فقط
+hbStatModel	النموذج
+hbStatModelNote	مثبت يعني جاهز
+hbStatLatency	أفضل كمون
+hbStatLatencyNote	مللي ثانية مقاسة
+hbStatMemory	الذاكرة المقيمة
+hbStatMemoryNote	بحسب الخادم الخفي
+hbReachable	متاح
+hbUnreachable	غير متاح
+hbInstalled	مثبت
+hbMissing	غير مثبت
+hbNoTokens	لا يحصي الرموز
+hbNoReport	لا يوجد تقرير بعد؛ شغّل الفحص الذاتي أولًا
+hbGeneratedAt	أُنشئ في
+hbRunningBench	القياس قيد التنفيذ؛ قد يستغرق دقيقة
+hbRunningCheck	جارٍ فحص النموذج المحلي
+hbMarkdownTitle	تقرير Markdown
+hbExportNote	يحمل التقرير measured_on_device: true؛ ويُدرج التقدير منفصلًا ولا يختلط بالأعمدة المقاسة.
+hbFailed	فشل الفحص أو القياس
 dlTitle	محو البيانات العامة (امتداد ⁨Delistd⁩ الاختياري)
 dlDesc	افحص وسطاء البيانات العامة وقدّم طلبات حذف ⁨GDPR/CCPA⁩ عبر أداة ⁨delistd⁩ مفتوحة المصدر برخصة ⁨MIT⁩ التي تنصّبها بنفسك على هذا الـ⁨Mac⁩؛ لا يخزّن ⁨Mac Node⁩ اسمك أو رقم هاتفك، وكل إرسال خارجي يتطلب موافقة الهاتف.
 dlBadgeOn	مفعّل

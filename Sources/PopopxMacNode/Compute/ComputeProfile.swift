@@ -308,6 +308,12 @@ public struct ComputeJobCard: Codable, Sendable, Equatable {
     public var tokenExpiresInSeconds: Int
     public var canTerminate: Bool
     public var detail: String
+    /// The per-task hardened cell. `sealedOutput` is the only copy of the task's
+    /// result that outlives the workspace; `proof` appears once cleanup ran.
+    public var sandboxDirectory: String
+    public var sandboxKeyFingerprint: String
+    public var sealedOutput: EphemeralSealedEnvelope?
+    public var proof: ZeroResidueProof?
 
     public init(
         taskID: String,
@@ -323,7 +329,11 @@ public struct ComputeJobCard: Codable, Sendable, Equatable {
         tokenID: String,
         tokenExpiresInSeconds: Int,
         canTerminate: Bool,
-        detail: String
+        detail: String,
+        sandboxDirectory: String = "",
+        sandboxKeyFingerprint: String = "",
+        sealedOutput: EphemeralSealedEnvelope? = nil,
+        proof: ZeroResidueProof? = nil
     ) {
         self.taskID = taskID
         self.worker = worker
@@ -339,6 +349,10 @@ public struct ComputeJobCard: Codable, Sendable, Equatable {
         self.tokenExpiresInSeconds = tokenExpiresInSeconds
         self.canTerminate = canTerminate
         self.detail = detail
+        self.sandboxDirectory = sandboxDirectory
+        self.sandboxKeyFingerprint = sandboxKeyFingerprint
+        self.sealedOutput = sealedOutput
+        self.proof = proof
     }
 }
 
@@ -415,6 +429,10 @@ public struct ComputeSnapshot: Codable, Sendable, Equatable {
     public var lastProbe: ComputeProbeCard?
     public var boundary: String
     public var memoryPressure: String
+    /// Newest last, capped like the erasure ledger. Filled by the hardened
+    /// sandbox once each task's key is zeroized and its directory re-measured.
+    public var hardenedProofs: [ZeroResidueProof]
+    public var sandboxBoundary: String
 
     public init(
         enabled: Bool,
@@ -435,7 +453,9 @@ public struct ComputeSnapshot: Codable, Sendable, Equatable {
         erasures: [ComputeErasureReceipt],
         lastProbe: ComputeProbeCard?,
         boundary: String,
-        memoryPressure: String
+        memoryPressure: String,
+        hardenedProofs: [ZeroResidueProof] = [],
+        sandboxBoundary: String = HardenedSandbox.boundary
     ) {
         self.enabled = enabled
         self.profile = profile
@@ -456,6 +476,8 @@ public struct ComputeSnapshot: Codable, Sendable, Equatable {
         self.lastProbe = lastProbe
         self.boundary = boundary
         self.memoryPressure = memoryPressure
+        self.hardenedProofs = hardenedProofs
+        self.sandboxBoundary = sandboxBoundary
     }
 
     public static let boundary =

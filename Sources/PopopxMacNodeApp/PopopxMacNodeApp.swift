@@ -196,6 +196,13 @@ public actor NodeConsole: NodeConsoleFacade {
     /// off: the card has to be able to say *why* it is off, and the boot purge
     /// belongs to the same owner.
     private var compute: ComputeManager?
+    /// Scoped bearer leases for external Agent Hosts. Always assembled: the gate
+    /// protects `/api/engine/invoke`, so it has to answer even while the compute
+    /// card is off. The ledger holds token digests only.
+    private var agentLeases: AgentLeaseManager?
+    /// The hardware self-check / benchmark card. Built once at `start()`; a run
+    /// only ever happens on an explicit click, and it probes loopback only.
+    private var hardwareBench: HardwareBenchmarkCenter?
     /// The unified device/capability directory and the resource allowlists it
     /// governs. Both are built once at `start()` and refreshed from the same
     /// settings document on every save; the two gates are per domain so revoking
@@ -292,6 +299,7 @@ public actor NodeConsole: NodeConsoleFacade {
         await configureAssistant(from: current)
         await assistant?.setLightweight(current.isLightweight)
         await configureCompute(from: current)
+        await configureRuntimeGuards()
         await configureGovernance(from: current)
         await configureExternalIM(from: current)
         await configureWatchdog()
@@ -408,6 +416,23 @@ public actor NodeConsole: NodeConsoleFacade {
             await hub.publish(
                 .system,
                 delivered ? "计算执行回执已回传 / compute reply delivered" : "计算执行回执待回传 / queued in outbox",
+                level: result.ok ? .notice : .warning,
+                payload: ["commandId": .string(command.id), "delivered": .bool(delivered)]
+            )
+            return
+        }
+        // The lease namespace is a control surface, not a subscription: the phone
+        // may list or revoke immediately, but never issue — the plaintext token is
+        // minted only in front of the owner, on the loopback console.
+        if command.serviceId == "lease" {
+            let result = await handleLeaseCommand(
+                command, source: command.authenticated ? "phone" : "phone-unauthenticated"
+            )
+            record(result)
+            let delivered = await signaling.deliver(result, to: command.serviceId)
+            await hub.publish(
+                .system,
+                delivered ? "Agent 租约回执已回传 / lease reply delivered" : "Agent 租约回执待回传 / queued in outbox",
                 level: result.ok ? .notice : .warning,
                 payload: ["commandId": .string(command.id), "delivered": .bool(delivered)]
             )
@@ -869,11 +894,12 @@ public actor NodeConsole: NodeConsoleFacade {
             await compute.apply(config: config)
             return
         }
+        let receiptSigner = ComputeReceiptSigner.loadOrCreate(at: AppPaths.computeApprovalKeyFile)
         let manager = ComputeManager(
             dependencies: ComputeDependencies(
                 workspacesDirectory: AppPaths.computeWorkspaces,
                 ledgerURL: AppPaths.computeLedgerFile,
-                signer: ComputeReceiptSigner.loadOrCreate(at: AppPaths.computeApprovalKeyFile),
+                signer: receiptSigner,
                 model: LoopbackComputeModel(),
                 automation: MCPComputeAutomation(bridgeProvider: { [weak self] in
                     await self?.currentMCPBridge()
@@ -885,7 +911,11 @@ public actor NodeConsole: NodeConsoleFacade {
                 onReceipt: { [weak self] receipt in
                     await self?.deliverComputeReceipt(receipt)
                 },
-                deliverables: DeliverablePublisher(sink: GovernanceDeliverableSink(console: self))
+                deliverables: DeliverablePublisher(sink: GovernanceDeliverableSink(console: self)),
+                sandbox: HardenedSandbox(
+                    root: AppPaths.computeSandboxes,
+                    signer: ZeroResidueProofSigner(key: receiptSigner.key)
+                )
             ),
             config: config
         )
@@ -901,6 +931,25 @@ public actor NodeConsole: NodeConsoleFacade {
             )
         }
         await manager.apply(config: config)
+    }
+
+    // MARK: Runtime guards
+
+    /// The lease table and the hardware benchmark card. Both are independent of
+    /// every switch: revocation has to answer on the next request even while the
+    /// compute card is off, and the benchmark only runs on an explicit click.
+    private func configureRuntimeGuards() async {
+        if agentLeases == nil {
+            agentLeases = AgentLeaseManager(ledgerURL: AppPaths.agentLeaseLedgerFile)
+        }
+        if hardwareBench == nil {
+            let environment = self.environment
+            let runner = HardwareBenchmarkRunner(
+                transport: LiveOllamaBenchmarkTransport(),
+                profileProvider: { await environment.profile() }
+            )
+            hardwareBench = HardwareBenchmarkCenter(runner: runner)
+        }
     }
 
     /// Resolved per call, because a settings save can rebuild the privacy stack
@@ -2402,6 +2451,88 @@ public actor NodeConsole: NodeConsoleFacade {
         )
     }
 
+    // MARK: Agent leases — phone namespace
+
+    private struct LeasePhoneRequest: Decodable {
+        var leaseId: String?
+    }
+
+    /// The phone's `lease` namespace. Revocation is the only mutating verb here:
+    /// issuing from chat would hand a plaintext bearer token to a card that lands
+    /// in the outbox, so the mint stays on the loopback console. `authenticated`
+    /// is the paired-device signature the bridge verified, and a destructive verb
+    /// without it is refused rather than downgraded to a read.
+    private func handleLeaseCommand(_ command: NodeCommand, source: String) async -> CommandResult {
+        let label = "POPOPX Agent 租约 / Agent lease"
+        guard command.authenticated else {
+            return CommandResult(
+                commandID: command.id, engine: .shadowCos, ok: false,
+                headline: "租约操作需要已认证的配对设备 / lease actions need an authenticated paired device",
+                cardLabel: label
+            )
+        }
+        guard let agentLeases else {
+            return CommandResult(
+                commandID: command.id, engine: .shadowCos, ok: false,
+                headline: "Agent 租约管理器未装配 / the lease manager is not assembled", cardLabel: label
+            )
+        }
+        let verb = command.action.lowercased()
+        guard verb == "status" || verb == "revoke" || verb == "revokeall" || verb == "revoke_all" else {
+            return CommandResult(
+                commandID: command.id, engine: .shadowCos, ok: false,
+                headline: "未知租约操作 / unknown lease action: \(command.action)", cardLabel: label
+            )
+        }
+        if verb == "status" {
+            let snapshot = await agentLeases.snapshot()
+            var lines = [
+                "开关 / enabled: \(snapshot.enabled)",
+                "有效 / active: \(snapshot.activeCount) · 总数 / total: \(snapshot.leases.count)"
+            ]
+            lines.append(contentsOf: snapshot.leases.prefix(8).map { row in
+                "\(row.id) · \(row.label) · \(row.state) · \(row.expiresInSeconds)s"
+            })
+            return CommandResult(
+                commandID: command.id, engine: .shadowCos, ok: true,
+                headline: "Agent 租约 · \(snapshot.activeCount) 个有效 / active",
+                body: lines.joined(separator: "\n"),
+                metrics: [
+                    "active": .int(snapshot.activeCount),
+                    "total": .int(snapshot.leases.count),
+                    "source": .string(source)
+                ],
+                cardLabel: label
+            )
+        }
+        var leaseID: String?
+        if verb == "revoke" {
+            guard let payload = NodeJSON.decode(LeasePhoneRequest.self, from: Data(command.payload.utf8)),
+                  let id = payload.leaseId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !id.isEmpty, id.count <= 128 else {
+                return CommandResult(
+                    commandID: command.id, engine: .shadowCos, ok: false,
+                    headline: "租约载荷无效 / malformed lease payload", cardLabel: label
+                )
+            }
+            leaseID = id
+        }
+        let report = await agentLeases.control(AgentLeaseControlRequest(verb: verb, leaseID: leaseID))
+        return CommandResult(
+            commandID: command.id,
+            engine: .shadowCos,
+            ok: report.ok,
+            headline: "Agent 租约 · \(report.outcome) / \(report.ok ? "done" : "refused")",
+            body: report.detail,
+            metrics: [
+                "verb": .string(verb),
+                "active": .int(report.leases.activeCount),
+                "source": .string(source)
+            ],
+            cardLabel: label
+        )
+    }
+
     private func discoverMCPText(_ source: DiscoverMCPSource) async -> Result<String, DiscoverMCPFailure> {
         guard let privacy else {
             return .failure(DiscoverMCPFailure("MCP 桥接未启用 / the MCP bridge is off"))
@@ -2850,7 +2981,9 @@ public actor NodeConsole: NodeConsoleFacade {
             cctvql: await cctvqlSnapshotValue(from: current),
             externalIM: await externalIM?.snapshot() ?? .disabled,
             deviceRegistry: await deviceRegistry?.snapshot() ?? .disabled,
-            resourcePolicy: await resourcePolicy?.snapshot() ?? .disabled
+            resourcePolicy: await resourcePolicy?.snapshot() ?? .disabled,
+            agentLeases: await agentLeases?.snapshot() ?? .disabled,
+            hardwareBench: await hardwareBench?.snapshot() ?? .disabled
         )
     }
 
@@ -3377,6 +3510,64 @@ public actor NodeConsole: NodeConsoleFacade {
                 snapshot: await compute.snapshot()
             )
         }
+    }
+
+    // MARK: NodeConsoleFacade — agent leases and hardware benchmark
+
+    /// The console card's one control surface. `issue` is answered with a
+    /// plaintext token exactly once; every other verb sees digests only.
+    public func agentLeaseControl(_ request: AgentLeaseControlRequest) async -> AgentLeaseControlReport {
+        let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let agentLeases else {
+            return AgentLeaseControlReport(
+                ok: false, verb: verb, outcome: "disabled",
+                detail: "Agent 租约管理器未装配 / the lease manager is not assembled",
+                leases: .disabled
+            )
+        }
+        let report = await agentLeases.control(request)
+        if report.ok, verb != "status" {
+            await hub.publish(
+                .system,
+                "Agent 租约 · \(report.outcome) / lease \(report.outcome)",
+                level: .notice,
+                payload: [
+                    "verb": .string(verb),
+                    "active": .int(report.leases.activeCount)
+                ]
+            )
+        }
+        return report
+    }
+
+    /// The gate every external Agent Host request passes before an engine runs.
+    /// A missing manager is `unknownToken`, never an implicit allow — the card
+    /// is assembled at `start()`, so "absent" can only mean the node is still
+    /// booting or shutting down.
+    public func agentLeaseAuthorize(token: String, engine: EngineKind) async -> Result<AgentLeaseRow, AgentLeaseError> {
+        guard let agentLeases else { return .failure(.unknownToken) }
+        do {
+            return .success(try await agentLeases.authorize(token: token, engine: engine))
+        } catch let error as AgentLeaseError {
+            return .failure(error)
+        } catch {
+            return .failure(.invalidRequest(String(describing: error)))
+        }
+    }
+
+    /// One click on the hardware card. The configured local model is the
+    /// fallback when the request does not name one.
+    public func hardwareBenchControl(_ request: HardwareBenchControlRequest) async -> HardwareBenchControlReport {
+        guard let hardwareBench else {
+            return HardwareBenchControlReport(
+                ok: false, verb: request.verb, outcome: "disabled",
+                detail: "硬件自检未装配 / the hardware check is not assembled",
+                bench: .disabled
+            )
+        }
+        let current = await settings.current()
+        let model = current.assistantConfig.normalised.inkling.model
+        return await hardwareBench.control(request, fallbackModel: model)
     }
 
     // MARK: NodeConsoleFacade — optional Delistd connector

@@ -55,6 +55,10 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
     case noPairingOffer
     case unknownEngine(String)
     case badEngine(String)
+    /// An external Agent Host presented a lease that does not authorize this
+    /// request. Always 403: expiry, revocation and an out-of-scope engine are
+    /// distinct messages but the same wall.
+    case leaseRefused(String)
     case sendFailed(String)
     case connectionClosed
     case writerClosed
@@ -72,6 +76,7 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
         case .unsupportedMethod: return 405
         case .notListening: return 503
         case .noPairingOffer, .alreadyListening: return 409
+        case .leaseRefused: return 403
         case .addressNotLoopback, .portOutOfRange, .listenerFailed, .sendFailed,
              .connectionClosed, .writerClosed: return 500
         }
@@ -117,6 +122,8 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
             return "Unknown engine identifier: \(value)"
         case .badEngine(let detail):
             return "Malformed engine request: \(detail)"
+        case .leaseRefused(let detail):
+            return "Lease refused (403): \(detail)"
         case .sendFailed(let detail):
             return "Write failed: \(detail)"
         case .connectionClosed, .writerClosed:
@@ -1462,6 +1469,70 @@ footer.app__foot{margin-top:var(--s5);padding-top:var(--s3);border-top:1px solid
 
   <div class="panel" style="margin-top:12px">
     <div class="panel__head">
+      <h3 data-i18n="alTitle"></h3>
+      <span class="tag" id="al-badge">—</span>
+    </div>
+    <p class="panel__sub" data-i18n="alDesc"></p>
+    <div class="grid grid--stats" id="al-stats"></div>
+    <p class="field__note" id="al-boundary"></p>
+    <div class="grid grid--split">
+      <div class="stack">
+        <span class="field__label" data-i18n="alIssueTitle"></span>
+        <div class="fields">
+          <label class="field">
+            <span class="field__label" data-i18n="alLabelField"></span>
+            <input id="al-label" type="text" dir="ltr" spellcheck="false" maxlength="60" placeholder="OpenClaw">
+          </label>
+          <label class="field">
+            <span class="field__label" data-i18n="alTTLField"></span>
+            <select id="al-ttl">
+              <option value="3600" data-i18n="alTTL1h"></option>
+              <option value="86400" data-i18n="alTTL24h"></option>
+            </select>
+          </label>
+        </div>
+        <span class="field__label" data-i18n="alEnginesField"></span>
+        <div id="al-engines"></div>
+        <div class="btn-row" style="margin-top:8px">
+          <button class="btn btn--mini" onclick="PPX.alIssue()" data-i18n="alIssue"></button>
+          <button class="btn btn--tiny" onclick="PPX.alControl('revokeAll')" data-i18n="alRevokeAll"></button>
+        </div>
+        <p class="field__note" data-i18n="alIssueNote"></p>
+        <div class="pv" id="al-token"></div>
+      </div>
+      <div class="stack">
+        <div class="panel__head">
+          <span class="field__label" data-i18n="alListTitle"></span>
+          <span class="tag" id="al-list-tag">0</span>
+        </div>
+        <div class="list" id="al-list"><div class="empty" data-i18n="alEmpty"></div></div>
+        <p class="field__note" data-i18n="alListNote"></p>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top:12px">
+    <div class="panel__head">
+      <h3 data-i18n="hbTitle"></h3>
+      <span class="tag" id="hb-badge">—</span>
+    </div>
+    <p class="panel__sub" data-i18n="hbDesc"></p>
+    <div class="grid grid--stats" id="hb-stats"></div>
+    <p class="field__note" id="hb-boundary"></p>
+    <div class="btn-row" style="margin-top:8px">
+      <button class="btn btn--mini" onclick="PPX.hbRun(false)" data-i18n="hbSelfcheck"></button>
+      <button class="btn btn--mini" onclick="PPX.hbRun(true)" data-i18n="hbBenchmark"></button>
+    </div>
+    <p class="field__note" id="hb-status"></p>
+    <div class="list" id="hb-models"><div class="empty" data-i18n="hbNoReport"></div></div>
+    <p class="field__note" id="hb-suggestion"></p>
+    <span class="field__label" data-i18n="hbMarkdownTitle"></span>
+    <textarea id="hb-markdown" dir="ltr" spellcheck="false" rows="10" readonly></textarea>
+    <p class="field__note" data-i18n="hbExportNote"></p>
+  </div>
+
+  <div class="panel" style="margin-top:12px">
+    <div class="panel__head">
       <h3 data-i18n="gvTitle"></h3>
       <span class="tag" id="gv-badge">—</span>
     </div>
@@ -1805,7 +1876,13 @@ var ROUTE = {
   // one-shot approval clicks, plus the three resource allowlists. Approval
   // receipts are minted inside the node from the click, never served to the page.
   deviceRegistryControl: "/api/devices/control",
-  resourcePolicyControl: "/api/policy/control"
+  resourcePolicyControl: "/api/policy/control",
+  // The Agent lease card's one console-only path: issue / revoke / revokeAll.
+  // The plaintext token exists only in the issue answer; the ledger keeps hashes.
+  agentLeaseControl: "/api/agent/lease",
+  // The hardware card's one console-only path: the loopback self-check and the
+  // on-device benchmark whose report is stamped measured_on_device.
+  hardwareBenchControl: "/api/hardware/bench"
 };
 
 var LEVEL_GLYPH = { debug: "·", info: "›", notice: "•", success: "✓", warning: "!", error: "✕" };
@@ -2700,6 +2777,69 @@ var I18N = {
   cmpFailed: { zh: "计算操作失败", en: "the compute action failed" },
   cmpTerminated: { zh: "已终止并清理", en: "terminated and cleaned up" },
   cmpPolicySaved: { zh: "策略已保存", en: "policy saved" },
+  /* ---- Agent lease management: scoped bearer leases ---- */
+  alTitle: { zh: "Agent 租约管理 · 签发与吊销", en: "Agent leases · issue and revoke" },
+  alDesc: { zh: "为 OpenClaw、Linger 等外部 Agent Host 签发限时、限定引擎的租约；服务端只保存 SHA-256 摘要，明文令牌只在签发时显示一次。", en: "Issue short-lived, engine-scoped leases to external Agent Hosts such as OpenClaw and Linger; the node stores only a SHA-256 digest and shows the plaintext token once at issue time." },
+  alBadgeOn: { zh: "已签发", en: "issued" },
+  alBadgeOff: { zh: "未启用", en: "off" },
+  alStatActive: { zh: "有效租约", en: "Active" },
+  alStatActiveNote: { zh: "未到期且未吊销", en: "unexpired, not revoked" },
+  alStatTotal: { zh: "租约总数", en: "Total" },
+  alStatTotalNote: { zh: "含已失效记录", en: "includes dead records" },
+  alStatRevoked: { zh: "已吊销", en: "Revoked" },
+  alStatRevokedNote: { zh: "即时失效", en: "dead on the spot" },
+  alIssueTitle: { zh: "签发新租约", en: "Issue a lease" },
+  alLabelField: { zh: "用途标签", en: "Label" },
+  alTTLField: { zh: "有效期", en: "TTL" },
+  alTTL1h: { zh: "1 小时", en: "1 hour" },
+  alTTL24h: { zh: "24 小时", en: "24 hours" },
+  alEnginesField: { zh: "可调用引擎（allowed_engines）", en: "Allowed engines (allowed_engines)" },
+  alIssue: { zh: "签发租约", en: "Issue lease" },
+  alRevokeAll: { zh: "一键全部吊销", en: "Revoke all" },
+  alIssueNote: { zh: "租约只在本机控制台或已批准的手机指令中签发；携带租约调用引擎接口时，过期、吊销或引擎越界一律 403。", en: "Leases are issued only from this local console or an approved phone command; expired, revoked or out-of-scope leases on the engine endpoint are refused with 403." },
+  alTokenTitle: { zh: "一次性令牌（仅此一次显示）", en: "One-time token (shown once)" },
+  alTokenOnce: { zh: "请立即保存；服务端只留下摘要，关闭后无法再次查看。", en: "Copy it now; the server keeps only a digest and this token can never be shown again." },
+  alListTitle: { zh: "已有租约", en: "Existing leases" },
+  alListNote: { zh: "吊销即时生效：内存状态与 ledger/agent-leases.json 同步删除，下一次调用即被拒绝。", en: "Revocation takes effect immediately: the record dies in memory and in ledger/agent-leases.json, and the next call is refused." },
+  alEmpty: { zh: "还没有租约", en: "No leases yet" },
+  alStateActive: { zh: "有效", en: "active" },
+  alStateExpired: { zh: "已过期", en: "expired" },
+  alStateRevoked: { zh: "已吊销", en: "revoked" },
+  alRevoke: { zh: "吊销", en: "Revoke" },
+  alExpiresIn: { zh: "剩余", en: "expires in" },
+  alUsed: { zh: "已用", en: "used" },
+  alLabelRequired: { zh: "请填写用途标签", en: "give the lease a label" },
+  alEngineRequired: { zh: "至少选择一个可调用引擎", en: "pick at least one allowed engine" },
+  alFailed: { zh: "租约操作失败", en: "the lease action failed" },
+  /* ---- Local hardware self-check and on-device benchmark ---- */
+  hbTitle: { zh: "本机硬件自检与实测跑分", en: "On-device hardware check and benchmark" },
+  hbDesc: { zh: "一键探测 127.0.0.1:11434 上的 Ollama 与本地模型，并用真实芯片、统一内存与实测延迟生成带 measured_on_device 标记的报告。", en: "One click probes Ollama on 127.0.0.1:11434 and the configured local model, then records the real chip, unified memory and measured latency into a report stamped measured_on_device." },
+  hbSelfcheck: { zh: "模型自检", en: "Model self-check" },
+  hbBenchmark: { zh: "实测跑分", en: "Run benchmark" },
+  hbBadgeRunning: { zh: "执行中", en: "running" },
+  hbBadgeMeasured: { zh: "已有实测", en: "measured" },
+  hbBadgeIdle: { zh: "未自检", en: "not checked" },
+  hbBadgeOff: { zh: "未装配", en: "off" },
+  hbStatReachable: { zh: "守护进程可达", en: "Reachable" },
+  hbStatReachableNote: { zh: "仅 127.0.0.1 探测", en: "loopback probe only" },
+  hbStatModel: { zh: "配置模型", en: "Model" },
+  hbStatModelNote: { zh: "已安装即就绪", en: "installed means ready" },
+  hbStatLatency: { zh: "最短延迟", en: "Best latency" },
+  hbStatLatencyNote: { zh: "实测毫秒", en: "measured ms" },
+  hbStatMemory: { zh: "常驻内存", en: "Resident memory" },
+  hbStatMemoryNote: { zh: "守护进程报告", en: "daemon-reported" },
+  hbReachable: { zh: "可达", en: "reachable" },
+  hbUnreachable: { zh: "不可达", en: "unreachable" },
+  hbInstalled: { zh: "已安装", en: "installed" },
+  hbMissing: { zh: "未安装", en: "not installed" },
+  hbNoTokens: { zh: "无 token 计数", en: "no token count" },
+  hbNoReport: { zh: "还没有报告，先运行一次自检", en: "No report yet; run the self-check first" },
+  hbGeneratedAt: { zh: "生成于", en: "generated" },
+  hbRunningBench: { zh: "实测跑分进行中，请稍候", en: "benchmark running; this can take a minute" },
+  hbRunningCheck: { zh: "正在自检本机模型", en: "checking the local model" },
+  hbMarkdownTitle: { zh: "Markdown 报告", en: "Markdown report" },
+  hbExportNote: { zh: "报告带 measured_on_device: true；估算档位单独标注，不与实测列混排。", en: "The report carries measured_on_device: true; the estimate tier is filed separately and never mixed into measured columns." },
+  hbFailed: { zh: "自检或跑分失败", en: "the check or benchmark failed" },
   /* ---- Optional Delistd connector: public data erasure ---- */
   dlTitle: { zh: "公开数据擦除（Delistd 可选扩展）", en: "Public data erasure (optional Delistd extension)" },
   dlDesc: { zh: "通过本机可选安装的 MIT 开源工具 delistd 扫描公开数据经纪商并提交 GDPR/CCPA 删除请求；Mac Node 不存储您的姓名与电话，每次外发均需手机端批准。", en: "Scan public data brokers and file GDPR/CCPA removal requests through the MIT-licensed delistd tool you install yourself; Mac Node stores neither your name nor your phone, and every outbound call needs phone approval." },
@@ -5758,6 +5898,223 @@ function cmpControl(verb, taskID) {
     fail("cmpFailed", error);
   });
 }
+/* ---- Agent leases: scoped bearer leases for external Agent Hosts ---- */
+var AL_BUSY = false;
+function alSnap() { return (S.snap && S.snap.agentLeases) || {}; }
+function alStateLabel(state) {
+  if (state === "active") { return t("alStateActive"); }
+  if (state === "revoked") { return t("alStateRevoked"); }
+  return t("alStateExpired");
+}
+function alStateKind(state) {
+  return state === "active" ? "ok" : state === "revoked" ? "bad" : "off";
+}
+function alEngineTitle(row) {
+  var pick = { zh: "titleZh", zhHant: "titleHant" }[catalogFor(S.lang)] || "titleEn";
+  return String(row[pick] || row.titleEn || row.kind || "");
+}
+function alEngines() {
+  var host = el("al-engines"), picked = [];
+  if (!host) { return picked; }
+  Array.prototype.forEach.call(host.querySelectorAll("input[type=checkbox]"), function (box) {
+    if (box.checked) { picked.push(String(box.value)); }
+  });
+  return picked;
+}
+function renderAgentLeases() {
+  var snap = alSnap(), badge = el("al-badge");
+  if (badge) {
+    badge.textContent = snap.enabled
+      ? t("alBadgeOn") + " " + String(snap.activeCount || 0)
+      : t("alBadgeOff");
+    badge.className = "tag" + (snap.enabled ? (snap.activeCount ? " tag--ok" : " tag--warn") : " tag--off");
+  }
+  var stats = el("al-stats");
+  if (stats) {
+    clear(stats);
+    var rows = snap.leases || [];
+    var revoked = rows.filter(function (row) { return row.state === "revoked"; }).length;
+    stats.appendChild(statCard("alStatActive", String(snap.activeCount || 0), t("alStatActiveNote"), false));
+    stats.appendChild(statCard("alStatTotal", String(rows.length), t("alStatTotalNote"), false));
+    stats.appendChild(statCard("alStatRevoked", String(revoked), t("alStatRevokedNote"), false));
+  }
+  setText("al-boundary", String(snap.boundary || ""));
+  var tag = el("al-list-tag");
+  if (tag) { tag.textContent = String((snap.leases || []).length); }
+  var host = el("al-list");
+  if (!host) { return; }
+  clear(host);
+  var leases = snap.leases || [];
+  if (!leases.length) { host.appendChild(h("div", { cls: "empty", text: t("alEmpty") })); }
+  leases.forEach(function (row) {
+    var state = String(row.state || "");
+    var revoke = h("button", { cls: "btn btn--tiny", text: t("alRevoke"), type: "button" });
+    if (state !== "active") { revoke.classList.add("is-disabled"); }
+    revoke.addEventListener("click", function () { alControl("revoke", String(row.id || "")); });
+    host.appendChild(h("div", { cls: "list__row" }, [
+      h("span", { cls: "dot dot--" + alStateKind(state) }),
+      h("span", { cls: "pv-line mono", text: String(row.id || "") }),
+      h("span", { cls: "pv-line", text: String(row.label || "") }),
+      pvTag(alStateLabel(state), alStateKind(state)),
+      h("span", { cls: "pv-meta mono", text: t("alExpiresIn") + " " + String(row.expiresInSeconds || 0) + "s" }),
+      h("span", { cls: "pv-meta mono", text: (row.engines || []).join(", ") }),
+      h("span", { cls: "pv-meta mono", text: String(row.tokenFingerprint || "") }),
+      h("span", { cls: "pv-meta", text: t("alUsed") + " " + String(row.useCount || 0) + (row.lastUsedAt ? " · " + pvWhen(row.lastUsedAt) : "") }),
+      revoke
+    ]));
+  });
+}
+function buildLeaseControls() {
+  var host = el("al-engines");
+  if (!host) { return; }
+  var previous = alEngines();
+  var fresh = !host.querySelector("input[type=checkbox]");
+  clear(host);
+  var descriptors = (S.snap && S.snap.descriptors) || [];
+  var wrap = h("div", { cls: "fields" });
+  descriptors.forEach(function (row) {
+    var kind = String(row.kind || "");
+    var box = h("input", { type: "checkbox" });
+    box.value = kind;
+    box.checked = fresh ? kind === "edge_compute_mesh" : previous.indexOf(kind) >= 0;
+    wrap.appendChild(h("label", { cls: "check" }, [box, h("span", { text: alEngineTitle(row) })]));
+  });
+  host.appendChild(wrap);
+}
+function alControl(verb, leaseID) {
+  if (AL_BUSY) { return; }
+  AL_BUSY = true;
+  var body = { verb: verb };
+  if (leaseID) { body.leaseID = leaseID; }
+  api(ROUTE.agentLeaseControl, { method: "POST", json: body }).then(function (report) {
+    AL_BUSY = false;
+    if (report && report.leases) { S.snap.agentLeases = report.leases; }
+    renderAgentLeases();
+    buildLeaseControls();
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || verb));
+  }).catch(function (error) { AL_BUSY = false; fail("alFailed", error); });
+}
+function alIssue() {
+  if (AL_BUSY) { return; }
+  var labelEl = el("al-label"), ttlEl = el("al-ttl");
+  var label = String((labelEl && labelEl.value) || "").trim();
+  var engines = alEngines();
+  if (!label) { toast("warn", t("alLabelRequired")); return; }
+  if (!engines.length) { toast("warn", t("alEngineRequired")); return; }
+  AL_BUSY = true;
+  api(ROUTE.agentLeaseControl, { method: "POST", json: {
+    verb: "issue",
+    label: label,
+    ttlSeconds: Number((ttlEl && ttlEl.value) || 3600),
+    engines: engines
+  } }).then(function (report) {
+    AL_BUSY = false;
+    if (report && report.leases) { S.snap.agentLeases = report.leases; }
+    renderAgentLeases();
+    buildLeaseControls();
+    var slot = el("al-token");
+    if (slot) {
+      clear(slot);
+      if (report && report.token) {
+        slot.appendChild(h("div", { cls: "field__label", text: t("alTokenTitle") }));
+        slot.appendChild(h("div", { cls: "pv-line mono", text: String(report.token) }));
+        slot.appendChild(h("p", { cls: "field__note", text: t("alTokenOnce") }));
+      }
+    }
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || ""));
+  }).catch(function (error) { AL_BUSY = false; fail("alFailed", error); });
+}
+/* ---- Hardware self-check and on-device benchmark ---- */
+var HB_BUSY = false;
+function hbSnap() { return (S.snap && S.snap.hardwareBench) || {}; }
+function hbShortestLatency(report) {
+  var shortest = null;
+  ((report && report.measurements) || []).forEach(function (row) {
+    var value = Number(row.latencyMs);
+    if (!isFinite(value)) { return; }
+    if (shortest === null || value < shortest) { shortest = value; }
+  });
+  return shortest;
+}
+function renderHardwareBench() {
+  var snap = hbSnap(), report = snap.report || null, badge = el("hb-badge");
+  if (badge) {
+    badge.textContent = snap.enabled
+      ? (snap.running ? t("hbBadgeRunning") : report ? t("hbBadgeMeasured") : t("hbBadgeIdle"))
+      : t("hbBadgeOff");
+    badge.className = "tag" + (snap.running ? " tag--warn"
+      : report && report.ollamaReachable ? " tag--ok" : " tag--off");
+  }
+  var stats = el("hb-stats");
+  if (stats) {
+    clear(stats);
+    var shortest = hbShortestLatency(report);
+    stats.appendChild(statCard("hbStatReachable", report ? (report.ollamaReachable ? t("yes") : t("no")) : "—", t("hbStatReachableNote"), false));
+    stats.appendChild(statCard("hbStatModel", report ? (report.modelAvailable ? t("yes") : t("no")) : "—", t("hbStatModelNote"), false));
+    stats.appendChild(statCard("hbStatLatency", shortest === null ? "—" : String(shortest) + " ms", t("hbStatLatencyNote"), false));
+    stats.appendChild(statCard("hbStatMemory", report && report.memoryFootprintBytes ? bytes(report.memoryFootprintBytes) : "—", t("hbStatMemoryNote"), false));
+  }
+  setText("hb-boundary", String(snap.boundary || ""));
+  var host = el("hb-models");
+  if (host) {
+    clear(host);
+    if (!report) {
+      host.appendChild(h("div", { cls: "empty", text: t("hbNoReport") }));
+    } else {
+      host.appendChild(h("div", { cls: "list__row" }, [
+        h("span", { cls: "dot dot--" + (report.ollamaReachable ? "ok" : "bad") }),
+        h("span", { cls: "pv-line mono", text: String(report.ollamaEndpoint || "") }),
+        pvTag(report.ollamaReachable ? t("hbReachable") : t("hbUnreachable"), report.ollamaReachable ? "ok" : "bad")
+      ]));
+      host.appendChild(h("div", { cls: "list__row" }, [
+        h("span", { cls: "dot dot--" + (report.modelAvailable ? "ok" : "warn") }),
+        h("span", { cls: "pv-line mono", text: String(report.configuredModel || "") }),
+        pvTag(report.modelAvailable ? t("hbInstalled") : t("hbMissing"), report.modelAvailable ? "ok" : "warn")
+      ]));
+      (report.installedModels || []).forEach(function (name) {
+        host.appendChild(h("div", { cls: "list__row" }, [
+          h("span", { cls: "dot dot--off" }),
+          h("span", { cls: "pv-line mono", text: String(name) })
+        ]));
+      });
+      (report.measurements || []).forEach(function (row) {
+        var tps = row.tokensPerSecond === null || row.tokensPerSecond === undefined
+          ? t("hbNoTokens")
+          : Number(row.tokensPerSecond).toFixed(2) + " tok/s";
+        host.appendChild(h("div", { cls: "list__row" }, [
+          pvTag(String(row.name || ""), "accent"),
+          h("span", { cls: "pv-meta mono", text: String(row.latencyMs) + " ms" }),
+          h("span", { cls: "pv-meta mono", text: String(row.generatedTokens || 0) + " tok" }),
+          h("span", { cls: "pv-meta mono", text: tps })
+        ]));
+      });
+    }
+  }
+  setText("hb-suggestion", report ? String(report.suggestion || "") : "");
+  var area = el("hb-markdown");
+  if (area) { area.value = report ? String(report.markdown || "") : ""; }
+  var status = el("hb-status");
+  if (status) {
+    status.textContent = report
+      ? t("hbGeneratedAt") + " " + pvWhen(report.generatedAt) + " · " + String(report.chipName || "")
+        + " · " + String(report.memoryGiB || 0) + " GB"
+      : t("hbNoReport");
+  }
+}
+function hbRun(includeBenchmark) {
+  if (HB_BUSY) { return; }
+  HB_BUSY = true;
+  toast("ok", t(includeBenchmark ? "hbRunningBench" : "hbRunningCheck"));
+  api(ROUTE.hardwareBenchControl, { method: "POST", json: {
+    verb: includeBenchmark ? "benchmark" : "selfcheck",
+    includeBenchmark: Boolean(includeBenchmark)
+  } }).then(function (report) {
+    HB_BUSY = false;
+    if (report && report.bench) { S.snap.hardwareBench = report.bench; }
+    renderHardwareBench();
+    toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || ""));
+  }).catch(function (error) { HB_BUSY = false; fail("hbFailed", error); });
+}
 /* ---- Optional Delistd connector: public data erasure ---- */
 var DL_BUSY = false;
 function dlSnap() { return (S.snap && S.snap.delistd) || {}; }
@@ -6556,6 +6913,9 @@ function renderStep5() {
   renderAssistantAudit();
   renderCompute();
   buildComputeControls();
+  renderAgentLeases();
+  buildLeaseControls();
+  renderHardwareBench();
   renderDelistd();
   buildDelistdControls();
   renderCctvQL();
@@ -7897,6 +8257,9 @@ var PPX = {
   asAddRepair: asAddRepair,
   asRemoveRepair: asRemoveRepair,
   cmpControl: cmpControl,
+  alIssue: alIssue,
+  alControl: alControl,
+  hbRun: hbRun,
   dlDetect: dlDetect,
   dlToggle: dlToggle,
   dlControl: dlControl,
@@ -8476,6 +8839,20 @@ public actor LocalWebConsoleServer {
             }
             let action = body.action.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !action.isEmpty else { throw WEBConsoleError.badEngine("action is required") }
+            // An external Agent Host scopes itself with a lease; presenting one
+            // makes expiry, revocation and the engine allow-list hard gates. The
+            // console itself carries the per-launch bearer and sends no lease.
+            if let lease = body.lease?.trimmingCharacters(in: .whitespacesAndNewlines), !lease.isEmpty {
+                guard lease.count <= 128 else {
+                    throw WEBConsoleError.leaseRefused("租约长度超限 / the lease is too long")
+                }
+                switch await facade.agentLeaseAuthorize(token: lease, engine: kind) {
+                case .success:
+                    break
+                case .failure(let error):
+                    throw WEBConsoleError.leaseRefused(error.message)
+                }
+            }
             return try json(await facade.invokeEngine(kind, action: action, payload: body.payload ?? [:]))
 
         case ConsoleRoute.privacyAuthorize:
@@ -8714,6 +9091,59 @@ public actor LocalWebConsoleServer {
                 retention: retention.isEmpty ? nil : retention
             )
             return try json(await facade.computeControl(control))
+
+        case ConsoleRoute.agentLeaseControl:
+            // Console-only. The verb list is fixed here; the label, TTL and engine
+            // allow-list are re-validated inside the manager, which is also what
+            // mints the one and only plaintext token.
+            let body: AgentLeaseControlRequest = try decode(AgentLeaseControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["issue", "revoke", "revokeall", "revoke_all"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知租约指令 / unknown lease verb: \(verb)")
+            }
+            let label = (body.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let leaseID = (body.leaseID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let engines = body.engines ?? []
+            guard label.count <= 60, leaseID.count <= 128, engines.count <= EngineKind.allCases.count else {
+                throw WEBConsoleError.badEngine("租约字段过长 / a lease field is too long")
+            }
+            guard engines.allSatisfy({ $0.count <= 40 }) else {
+                throw WEBConsoleError.badEngine("引擎标识过长 / an engine identifier is too long")
+            }
+            if let ttl = body.ttlSeconds {
+                guard ttl >= AgentLeaseManager.minimumTTLSeconds,
+                      ttl <= AgentLeaseManager.maximumTTLSeconds else {
+                    throw WEBConsoleError.badEngine(
+                        "TTL 需在 \(AgentLeaseManager.minimumTTLSeconds)–\(AgentLeaseManager.maximumTTLSeconds) 秒之间 / the TTL is out of range"
+                    )
+                }
+            }
+            let control = AgentLeaseControlRequest(
+                verb: verb,
+                label: label.isEmpty ? nil : label,
+                ttlSeconds: body.ttlSeconds,
+                engines: engines,
+                leaseID: leaseID.isEmpty ? nil : leaseID
+            )
+            return try json(await facade.agentLeaseControl(control))
+
+        case ConsoleRoute.hardwareBenchControl:
+            // Console-only, loopback-only. The manager serialises runs, so two
+            // clicks cannot pull two generation rounds out of the daemon at once.
+            let body: HardwareBenchControlRequest = try decode(HardwareBenchControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["selfcheck", "check", "bench", "benchmark", "run"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知自检指令 / unknown benchmark verb: \(verb)")
+            }
+            let model = (body.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard model.count <= 120 else {
+                throw WEBConsoleError.badEngine("模型引用过长 / the model reference is too long")
+            }
+            return try json(await facade.hardwareBenchControl(HardwareBenchControlRequest(
+                verb: verb,
+                model: model.isEmpty ? nil : model,
+                includeBenchmark: body.includeBenchmark
+            )))
 
         case ConsoleRoute.delistdControl:
             // Console-only. The verb list is fixed here so the page cannot invent
@@ -9175,6 +9605,9 @@ public actor LocalWebConsoleServer {
         let kind: String
         let action: String
         let payload: [String: JSONValue]?
+        /// Present only when an external Agent Host calls. A presented lease is a
+        /// hard gate (403 on expiry, revocation or an out-of-scope engine).
+        let lease: String?
     }
     struct WEBCommandRequest: Codable { let text: String }
     struct WEBPrivacyAuthorizeResponse: Encodable {

@@ -31,6 +31,10 @@ public struct ComputeDependencies: Sendable {
     /// Optional: turns finished deliverables into an encrypted phone delivery and
     /// emits the `zero_retention` cleanup frame after erasure.
     public let deliverables: (any ComputeDeliverablePublishing)?
+    /// Optional: the per-task hardened cell (0700 dir, sanitised env, ephemeral
+    /// key, zero-residue proof). A manager without one keeps the pre-v1.2
+    /// behaviour, which the console states honestly.
+    public let sandbox: HardenedSandbox?
 
     public init(
         workspacesDirectory: URL,
@@ -41,7 +45,8 @@ public struct ComputeDependencies: Sendable {
         loadProvider: @escaping @Sendable () async -> SystemLoad = { ComputeDependencies.neutralLoad },
         clock: @escaping @Sendable () -> Date = { Date() },
         onReceipt: @escaping @Sendable (ComputeErasureReceipt) async -> Void = { _ in },
-        deliverables: (any ComputeDeliverablePublishing)? = nil
+        deliverables: (any ComputeDeliverablePublishing)? = nil,
+        sandbox: HardenedSandbox? = nil
     ) {
         self.workspacesDirectory = workspacesDirectory
         self.ledgerURL = ledgerURL
@@ -52,6 +57,7 @@ public struct ComputeDependencies: Sendable {
         self.clock = clock
         self.onReceipt = onReceipt
         self.deliverables = deliverables
+        self.sandbox = sandbox
     }
 
     /// For a manager that is never asked to admit a job (tests of cleanup, the
@@ -62,6 +68,25 @@ public struct ComputeDependencies: Sendable {
         memoryPressure: .nominal,
         activeProcessCount: 0
     )
+}
+
+/// The plaintext that crosses the cell boundary exactly once: the terminal
+/// result summary, sealed under the task key and then only ever stored as the
+/// ciphertext on the card.
+struct SealedResultManifest: Codable, Sendable, Equatable {
+    var taskID: String
+    var status: String
+    var detail: String
+    var outputs: [String]
+    var files: Int
+    var bytes: Int64
+    var sealedAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case status, detail, outputs, files, bytes
+        case taskID = "task_id"
+        case sealedAt = "sealed_at"
+    }
 }
 
 public actor ComputeManager {
@@ -90,6 +115,10 @@ public actor ComputeManager {
         var retainedRoot: URL?
         var forceErase: Bool
         var cleanupDone: Bool
+        var sandboxDirectory: String
+        var sandboxKeyFingerprint: String
+        var sealedOutput: EphemeralSealedEnvelope?
+        var sandboxProof: ZeroResidueProof?
     }
 
     private let dependencies: ComputeDependencies
@@ -133,6 +162,7 @@ public actor ComputeManager {
     public func start() async -> [ComputeErasureReceipt] {
         guard !started else { return [] }
         started = true
+        _ = await dependencies.sandbox?.purgeOrphans()
         return purgeOrphans()
     }
 
@@ -206,6 +236,21 @@ public actor ComputeManager {
         let now = dependencies.clock()
         let token = TextKit.randomToken()
         let tokenID = TextKit.fingerprint(token, length: 10)
+        var sandboxDescriptor: HardenedTaskSandboxDescriptor?
+        if let sandbox = dependencies.sandbox {
+            do {
+                sandboxDescriptor = try await sandbox.open(
+                    taskID: request.taskID,
+                    profile: config.profile,
+                    memoryUsedBytes: load.memoryUsed.bytes,
+                    now: now
+                )
+            } catch let error as HardenedSandboxError {
+                return await refusal("run", error.message, taskID: request.taskID)
+            } catch {
+                return await refusal("run", String(describing: error), taskID: request.taskID)
+            }
+        }
         let root = dependencies.workspacesDirectory.appendingPathComponent(
             "\(TextKit.safeFileName(request.taskID))-\(tokenID)-\(Int(now.timeIntervalSince1970))",
             isDirectory: true
@@ -222,8 +267,10 @@ public actor ComputeManager {
                 now: now
             )
         } catch let error as ComputeError {
+            _ = await dependencies.sandbox?.close(taskID: request.taskID)
             return await refusal("run", error.message, taskID: request.taskID)
         } catch {
+            _ = await dependencies.sandbox?.close(taskID: request.taskID)
             return await refusal("run", String(describing: error), taskID: request.taskID)
         }
         do {
@@ -231,6 +278,7 @@ public actor ComputeManager {
         } catch {
             await workspace.revoke()
             let cleaned = SecureCleanup.eraseDirectory(at: root)
+            _ = await dependencies.sandbox?.close(taskID: request.taskID)
             let receipt = makeReceipt(
                 taskID: request.taskID,
                 mode: .zeroRetention,
@@ -264,7 +312,11 @@ public actor ComputeManager {
             finalBytes: 0,
             retainedRoot: nil,
             forceErase: false,
-            cleanupDone: false
+            cleanupDone: false,
+            sandboxDirectory: sandboxDescriptor?.directoryName ?? "",
+            sandboxKeyFingerprint: sandboxDescriptor?.keyFingerprint ?? "",
+            sealedOutput: nil,
+            sandboxProof: nil
         )
         order.append(request.taskID)
         trimRecords()
@@ -421,9 +473,14 @@ public actor ComputeManager {
                 tokenID: record.tokenID,
                 tokenExpiresInSeconds: max(0, Int(record.tokenExpiresAt.timeIntervalSince(moment))),
                 canTerminate: record.status.isActive || record.retainedRoot != nil,
-                detail: record.detail
+                detail: record.detail,
+                sandboxDirectory: record.sandboxDirectory,
+                sandboxKeyFingerprint: record.sandboxKeyFingerprint,
+                sealedOutput: record.sealedOutput,
+                proof: record.sandboxProof
             ))
         }
+        let proofLog = await dependencies.sandbox?.proofLog ?? []
         return ComputeSnapshot(
             enabled: config.enabled,
             profile: config.profile,
@@ -443,7 +500,8 @@ public actor ComputeManager {
             erasures: Array(receipts.suffix(Self.cardErasureLimit).reversed()),
             lastProbe: lastProbe,
             boundary: ComputeSnapshot.boundary,
-            memoryPressure: loadValue.memoryPressure.rawValue
+            memoryPressure: loadValue.memoryPressure.rawValue,
+            hardenedProofs: Array(proofLog.suffix(Self.cardErasureLimit).reversed())
         )
     }
 
@@ -474,7 +532,8 @@ public actor ComputeManager {
             return
         }
         do {
-            let outcome = try await withDeadline(seconds: workspace.limits.runtimeLimitSeconds) {
+            let runtimeSeconds = await effectiveRuntimeSeconds(taskID: taskID, workspace: workspace)
+            let outcome = try await withDeadline(seconds: runtimeSeconds) {
                 try await worker.run(
                     payload: record.request.payload,
                     workspace: workspace,
@@ -583,6 +642,29 @@ public actor ComputeManager {
         record.cleanupDone = true
         records[taskID] = record
 
+        // Seal the result under the task's ephemeral key before the workspace
+        // disappears. The envelope is the only form of the output that survives;
+        // the key itself is zeroized below.
+        if let sandbox = dependencies.sandbox, !record.sandboxDirectory.isEmpty {
+            let manifest = SealedResultManifest(
+                taskID: taskID,
+                status: outcome.rawValue,
+                detail: record.detail,
+                outputs: record.outputs,
+                files: record.finalFiles,
+                bytes: record.finalBytes,
+                sealedAt: now
+            )
+            if let data = NodeJSON.encodeLine(manifest) {
+                do {
+                    record.sealedOutput = try await sandbox.seal(taskID: taskID, plaintext: data)
+                } catch {
+                    record.detail = TextKit.truncate(record.detail + " · 结果封装失败 / sealing failed", to: 240)
+                }
+            }
+            records[taskID] = record
+        }
+
         // Deliverable sealing must happen while the plaintext still exists; the
         // sink is awaited so a `zero_retention` erase below cannot race a sender
         // that has not read the sealed bytes yet.
@@ -634,6 +716,10 @@ public actor ComputeManager {
         if notify { await dependencies.onReceipt(receipt) }
         if notify, let deliverables = dependencies.deliverables {
             await deliverables.publishCleanup(handoff: handoff, receipt: receipt)
+        }
+        if let sandbox = dependencies.sandbox, !record.sandboxDirectory.isEmpty {
+            record.sandboxProof = await sandbox.close(taskID: taskID)
+            records[taskID] = record
         }
         pump()
     }
@@ -803,6 +889,18 @@ public actor ComputeManager {
     }
 
     // MARK: Deadline
+
+    /// The task runs under the smaller of the workspace ceiling and the cell's
+    /// own ceiling. Both come from the same profile today; taking the minimum
+    /// means a future profile bump cannot silently widen a running cell.
+    private func effectiveRuntimeSeconds(taskID: String, workspace: ExecutionWorkspace) async -> Int {
+        let workspaceSeconds = workspace.limits.runtimeLimitSeconds
+        guard let sandbox = dependencies.sandbox,
+              let descriptor = await sandbox.descriptor(taskID: taskID) else {
+            return workspaceSeconds
+        }
+        return min(workspaceSeconds, descriptor.runtimeLimitSeconds)
+    }
 
     private func withDeadline<T: Sendable>(
         seconds: Int,

@@ -3068,6 +3068,8 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
     public var externalIM: ExternalIMSnapshot
     public var deviceRegistry: DeviceRegistrySnapshot
     public var resourcePolicy: ResourcePolicySnapshot
+    public var agentLeases: AgentLeaseSnapshot
+    public var hardwareBench: HardwareBenchSnapshot
 
     public init(
         node: NodeIdentity,
@@ -3100,7 +3102,9 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
         cctvql: CctvQLSnapshot = .disabled,
         externalIM: ExternalIMSnapshot = .disabled,
         deviceRegistry: DeviceRegistrySnapshot = .disabled,
-        resourcePolicy: ResourcePolicySnapshot = .disabled
+        resourcePolicy: ResourcePolicySnapshot = .disabled,
+        agentLeases: AgentLeaseSnapshot = .disabled,
+        hardwareBench: HardwareBenchSnapshot = .disabled
     ) {
         self.node = node
         self.version = NodeVersion.current.semanticString
@@ -3135,6 +3139,8 @@ public struct ConsoleSnapshot: Codable, Sendable, Equatable {
         self.externalIM = externalIM
         self.deviceRegistry = deviceRegistry
         self.resourcePolicy = resourcePolicy
+        self.agentLeases = agentLeases
+        self.hardwareBench = hardwareBench
     }
 }
 
@@ -3353,6 +3359,9 @@ public enum AppPaths {
     /// can never wander into the mesh engine's job directories.
     public static var compute: URL { root.appendingPathComponent("compute", isDirectory: true) }
     public static var computeWorkspaces: URL { compute.appendingPathComponent("workspaces", isDirectory: true) }
+    /// The hardened per-task cells. A sibling of `workspaces/` rather than a
+    /// child: the boot purge of one tree must never walk the other's live job.
+    public static var computeSandboxes: URL { compute.appendingPathComponent("sandboxes", isDirectory: true) }
     /// Ephemeral workspaces for approved cctvQL captures. Separate from the
     /// compute tree so the CSPRNG erase of one snapshot can never walk into a
     /// running compute job's directory.
@@ -3414,6 +3423,9 @@ public enum AppPaths {
     /// HMAC key for cleanup receipts. Losing it only makes old receipts
     /// unverifiable; it authorizes nothing.
     public static var computeApprovalKeyFile: URL { vault.appendingPathComponent("compute-approval.key") }
+    /// The agent lease ledger: token digests, labels, TTLs and use counts. No
+    /// plaintext token ever reaches this file — only its SHA-256 digest.
+    public static var agentLeaseLedgerFile: URL { ledger.appendingPathComponent("agent-leases.json") }
     /// HMAC key for one-shot approvals — a sensor capture or an out-of-scope
     /// resource access. Separate from the compute and privacy keys so a leaked
     /// receipt from one domain can never validate another.
@@ -4181,6 +4193,16 @@ public protocol NodeConsoleFacade: Sendable {
     func deviceRegistryControl(_ request: DeviceRegistryControlRequest) async -> DeviceRegistryControlReport
     /// One click on the allowlist card: `refresh`, `update` or an approval verb.
     func resourcePolicyControl(_ request: ResourcePolicyControlRequest) async -> ResourcePolicyControlReport
+    /// One click on the Agent lease card: `issue`, `revoke` or `revokeAll`. The
+    /// plaintext token appears only in a successful `issue` answer.
+    func agentLeaseControl(_ request: AgentLeaseControlRequest) async -> AgentLeaseControlReport
+    /// The gate an external Agent Host's `/api/engine/invoke` must pass: the
+    /// lease must exist, be live, and allow-listed for the engine. A failure is
+    /// answered with HTTP 403 by the server.
+    func agentLeaseAuthorize(token: String, engine: EngineKind) async -> Result<AgentLeaseRow, AgentLeaseError>
+    /// One click on the hardware card: `selfcheck` (cheap) or `benchmark`
+    /// (runs two generation rounds against loopback Ollama).
+    func hardwareBenchControl(_ request: HardwareBenchControlRequest) async -> HardwareBenchControlReport
 }
 
 public extension NodeConsoleFacade {
@@ -4362,6 +4384,31 @@ public extension NodeConsoleFacade {
             policy: .disabled
         )
     }
+
+    func agentLeaseControl(_ request: AgentLeaseControlRequest) async -> AgentLeaseControlReport {
+        AgentLeaseControlReport(
+            ok: false,
+            verb: request.verb,
+            outcome: "refused",
+            detail: "本节点没有租约管理器 / this facade has no lease manager",
+            leases: .disabled
+        )
+    }
+
+    /// No manager means no lease can be valid; a fake never hand-waves one through.
+    func agentLeaseAuthorize(token: String, engine: EngineKind) async -> Result<AgentLeaseRow, AgentLeaseError> {
+        .failure(.unknownToken)
+    }
+
+    func hardwareBenchControl(_ request: HardwareBenchControlRequest) async -> HardwareBenchControlReport {
+        HardwareBenchControlReport(
+            ok: false,
+            verb: request.verb,
+            outcome: "refused",
+            detail: "本节点没有硬件自检中心 / this facade has no hardware benchmark centre",
+            bench: .disabled
+        )
+    }
 }
 
 // MARK: - Console API paths
@@ -4480,6 +4527,13 @@ public enum ConsoleRoute {
     public static let deviceRegistryControl = "/api/devices/control"
     /// Console-only: the file-scope, command-prefix and network-domain allowlists.
     public static let resourcePolicyControl = "/api/policy/control"
+    /// Console-only: the Agent lease card's issue / revoke / revoke-all. The
+    /// plaintext token appears only in the issue answer; the phone's `lease`
+    /// namespace is the second entry point and shares the same manager.
+    public static let agentLeaseControl = "/api/agent/lease"
+    /// Console-only: the one-click local-model self-check and the on-device
+    /// benchmark. The run is loopback-only (`127.0.0.1:11434`).
+    public static let hardwareBenchControl = "/api/hardware/bench"
 
     /// `/v1/tools/{domain}/proposals/{id}/{verb}` — the approval gate, addressed by
     /// proposal id.
@@ -4510,7 +4564,8 @@ public enum ConsoleRoute {
         assistantControl, assistantDecision, assistantMailCredential,
         assistantDoctor, assistantHistory, watchdogControl,
         modelControl, computeControl, delistdControl,
-        cctvqlControl, externalIMControl, deviceRegistryControl, resourcePolicyControl
+        cctvqlControl, externalIMControl, deviceRegistryControl, resourcePolicyControl,
+        agentLeaseControl, hardwareBenchControl
     ]
 
     /// The tool endpoints, kept out of `all` because `all` is the SPA surface the
@@ -4569,14 +4624,20 @@ public enum TextKit {
         return Data(base64Encoded: encoded)
     }
 
-    /// Random URL-safe token; used for the console bearer and sandbox names.
-    public static func randomToken(bytes: Int = 24) -> String {
-        var buffer = [UInt8](repeating: 0, count: bytes)
+    /// Raw CSPRNG bytes. Task keys must never round-trip through a string.
+    public static func randomBytes(_ count: Int) -> Data {
+        guard count > 0 else { return Data() }
+        var buffer = [UInt8](repeating: 0, count: count)
         let status = SecRandomCopyBytes(kSecRandomDefault, buffer.count, &buffer)
         if status != errSecSuccess {
             for index in buffer.indices { buffer[index] = UInt8.random(in: 0...255) }
         }
-        return base64URL(Data(buffer))
+        return Data(buffer)
+    }
+
+    /// Random URL-safe token; used for the console bearer and sandbox names.
+    public static func randomToken(bytes: Int = 24) -> String {
+        base64URL(randomBytes(bytes))
     }
 }
 
