@@ -203,4 +203,86 @@ final class AgentLeaseTests: XCTestCase {
         XCTAssertEqual(row.id, first.lease.id)
         XCTAssertEqual(row.useCount, 1)
     }
+
+    // MARK: In-flight revocation
+
+    func testTrackerCancelsOnlyTheRevokedLeasesInvocation() async throws {
+        let tracker = AgentLeaseInvocationTracker()
+        let flagOne = CancelFlag()
+        let flagTwo = CancelFlag()
+        let other = CancelFlag()
+        await tracker.register(leaseID: "lease-1") { flagOne.flip() }
+        await tracker.register(leaseID: "lease-1") { flagTwo.flip() }
+        await tracker.register(leaseID: "lease-2") { other.flip() }
+
+        let firstCount = await tracker.inFlightCount(for: "lease-1")
+        XCTAssertEqual(firstCount, 2)
+        let total = await tracker.totalInFlight
+        XCTAssertEqual(total, 3)
+
+        let cancelled = await tracker.cancelAll(for: "lease-1")
+        XCTAssertEqual(cancelled, 2, "a revoke signals every in-flight call of that lease")
+        XCTAssertTrue(flagOne.cancelled)
+        XCTAssertTrue(flagTwo.cancelled)
+        XCTAssertFalse(other.cancelled, "another lease's call must survive")
+
+        // Finishing a ticket removes it without signalling anything.
+        let spare = CancelFlag()
+        let spareTicket = await tracker.register(leaseID: "lease-3") { spare.flip() }
+        await tracker.finish(leaseID: "lease-3", ticket: spareTicket)
+        let spareCount = await tracker.inFlightCount(for: "lease-3")
+        XCTAssertEqual(spareCount, 0)
+        XCTAssertFalse(spare.cancelled, "finishing is not cancelling")
+
+        let drained = await tracker.cancelEverything()
+        XCTAssertEqual(drained, 1, "only lease-2's call was still live")
+        XCTAssertTrue(other.cancelled)
+        let emptied = await tracker.totalInFlight
+        XCTAssertEqual(emptied, 0)
+    }
+
+    func testTrackerCancellationStopsAnActualTask() async throws {
+        let tracker = AgentLeaseInvocationTracker()
+        let sleeper = Task { try? await Task.sleep(nanoseconds: 60_000_000_000) }
+        await tracker.register(leaseID: "lease-live") { sleeper.cancel() }
+        let cancelled = await tracker.cancelAll(for: "lease-live")
+        XCTAssertEqual(cancelled, 1)
+        _ = await sleeper.value
+        XCTAssertTrue(sleeper.isCancelled, "the registered closure must reach the running task")
+    }
+
+    func testRevokingAfterAuthorizeStopsTheNextDispatch() async throws {
+        // The scoped-dispatch contract: authorization is re-read at the seam, so
+        // a revoke that lands between admission and dispatch refuses the call.
+        let manager = manager()
+        let issued = try await manager.issue(
+            label: "Race", ttlSeconds: 3_600, allowedEngines: ["edge_compute_mesh"]
+        )
+        let admitted = try await manager.authorize(token: issued.token, engine: .edgeComputeMesh)
+        XCTAssertEqual(admitted.state, "active")
+        _ = await manager.revoke(id: issued.lease.id)
+        do {
+            _ = try await manager.authorize(token: issued.token, engine: .edgeComputeMesh)
+            XCTFail("the re-check at dispatch must refuse a revoked lease")
+        } catch let error as AgentLeaseError {
+            guard case .revoked = error else {
+                return XCTFail("expected .revoked, got \(error)")
+            }
+        }
+    }
+
+    private final class CancelFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var cancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+        func flip() {
+            lock.lock()
+            value = true
+            lock.unlock()
+        }
+    }
 }

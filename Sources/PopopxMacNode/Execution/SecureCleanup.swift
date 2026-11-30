@@ -13,6 +13,13 @@
 //  create a link inside it, and a cleanup pass that walked the target would
 //  destroy a file outside the workspace the owner authorized.
 //
+//  The inventory's lstat classification alone is not enough: a file can be
+//  swapped for a link between the walk and the overwrite pass. `overwrite`
+//  therefore re-opens every file with `O_NOFOLLOW`, requires the descriptor to
+//  still be a regular file, and pins its device/inode to the one the inventory
+//  measured. A mismatch skips the overwrite; the subsequent unlink still only
+//  ever removes the entry itself.
+//
 
 import Foundation
 import Darwin
@@ -49,11 +56,11 @@ public enum SecureCleanup {
                 files: summary.files,
                 bytes: summary.bytes,
                 digest: summary.digest,
-                removed: !exists(root)
+                removed: !pathExists(root)
             )
         }
         for entry in entries where entry.isRegular {
-            _ = overwrite(entry.url, size: entry.size)
+            _ = overwrite(entry)
         }
         for entry in entries where !entry.isDirectory {
             try? fileManager.removeItem(at: entry.url)
@@ -67,7 +74,7 @@ public enum SecureCleanup {
             files: summary.files,
             bytes: summary.bytes,
             digest: summary.digest,
-            removed: !exists(root)
+            removed: !pathExists(root)
         )
     }
 
@@ -82,7 +89,7 @@ public enum SecureCleanup {
             files: summary.files,
             bytes: summary.bytes,
             digest: summary.digest,
-            removed: !exists(root)
+            removed: !pathExists(root)
         )
     }
 
@@ -115,6 +122,10 @@ public enum SecureCleanup {
         let isSymlink: Bool
         let isRegular: Bool
         let depth: Int
+        /// `(device, inode)` measured by the inventory walk. The overwrite pass
+        /// re-reads it from the open descriptor, so a path swapped after the walk
+        /// is refused instead of followed.
+        let identifier: (UInt64, UInt64)?
     }
 
     private struct Summary {
@@ -137,7 +148,7 @@ public enum SecureCleanup {
     /// descended into, because `contentsOfDirectory` on the link would walk the
     /// target outside the workspace.
     private static func inventory(_ root: URL) -> [Entry] {
-        guard exists(root), !isSymlink(root) else { return [] }
+        guard pathExists(root), !isSymlink(root) else { return [] }
         var entries: [Entry] = []
         var stack: [(URL, String, Int)] = [(root, "", 0)]
         while let (dir, prefix, depth) = stack.popLast() {
@@ -159,7 +170,8 @@ public enum SecureCleanup {
                     isDirectory: directory,
                     isSymlink: link,
                     isRegular: regular,
-                    depth: depth + 1
+                    depth: depth + 1,
+                    identifier: regular ? identity(of: child) : nil
                 ))
                 if directory { stack.append((child, relative, depth + 1)) }
             }
@@ -167,37 +179,105 @@ public enum SecureCleanup {
         return entries
     }
 
-    /// One pass of random bytes over the whole file, then fsync. Opening a FIFO
-    /// or a device for writing can block, so only regular files reach this.
-    private static func overwrite(_ url: URL, size: Int64) -> Bool {
-        guard size > 0 else { return true }
-        guard let handle = try? FileHandle(forWritingTo: url) else { return false }
-        defer { try? handle.close() }
-        var remaining = size
+    /// One pass of random bytes over the whole file, then fsync. The descriptor
+    /// must still name the regular file the inventory measured: `O_NOFOLLOW`
+    /// refuses a link planted after the walk, `fstat` refuses anything that is
+    /// not a regular file, and the device/inode pin refuses a substitution that
+    /// kept the path but changed the object. A FIFO or device never reaches an
+    /// open here, so the pass cannot block.
+    private static func overwrite(_ entry: Entry) -> Bool {
+        let fd = open(entry.url.path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var status = stat()
+        guard fstat(fd, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFREG else { return false }
+        if let expected = entry.identifier {
+            guard UInt64(status.st_dev) == expected.0,
+                  UInt64(status.st_ino) == expected.1 else { return false }
+        }
+        var remaining = Int64(status.st_size)
+        guard remaining > 0 else { return true }
         var buffer = [UInt8](repeating: 0, count: chunkSize)
         while remaining > 0 {
             let count = Int(min(Int64(chunkSize), remaining))
             arc4random_buf(&buffer, count)
-            do {
-                try handle.write(contentsOf: Data(buffer[0..<count]))
-            } catch {
-                return false
+            var offset = 0
+            while offset < count {
+                let written = buffer.withUnsafeBytes { raw in
+                    write(fd, raw.baseAddress?.advanced(by: offset), count - offset)
+                }
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                if written == 0 { return false }
+                offset += written
             }
             remaining -= Int64(count)
         }
-        do {
-            try handle.synchronize()
-            return true
-        } catch {
-            return false
+        return fsync(fd) == 0
+    }
+
+    /// Reads a file only if the path is still a regular file at open time:
+    /// `O_NOFOLLOW` plus an `fstat` type and size check, all on the descriptor
+    /// the bytes actually come from. Used by deliverable staging, which would
+    /// otherwise read through a link swapped in after its own lstat pass.
+    public static func readRegularFile(at url: URL, maxBytes: Int) -> Data? {
+        guard maxBytes > 0 else { return nil }
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var status = stat()
+        guard fstat(fd, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_size > 0,
+              status.st_size <= maxBytes else { return nil }
+        var data = Data()
+        data.reserveCapacity(Int(status.st_size))
+        var remaining = Int(status.st_size)
+        var buffer = [UInt8](repeating: 0, count: min(remaining, chunkSize))
+        while remaining > 0 {
+            let count = min(buffer.count, remaining)
+            let readCount = buffer.withUnsafeMutableBytes { raw in
+                read(fd, raw.baseAddress, count)
+            }
+            if readCount < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if readCount == 0 { break }
+            data.append(contentsOf: buffer[0..<readCount])
+            remaining -= readCount
         }
+        return data.isEmpty ? nil : data
     }
 
     private static func isSymlink(_ url: URL) -> Bool {
         (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
     }
 
-    private static func exists(_ url: URL) -> Bool {
-        fileManager.fileExists(atPath: url.path)
+    /// `(device, inode)` from `lstat`, i.e. the object the path named at walk
+    /// time. The overwrite pass compares it against `fstat` on its own
+    /// descriptor to refuse a substitution that kept the path.
+    private static func identity(of url: URL) -> (UInt64, UInt64)? {
+        var status = stat()
+        let ok = url.withUnsafeFileSystemRepresentation { path -> Bool in
+            guard let path else { return false }
+            return lstat(path, &status) == 0
+        }
+        guard ok else { return nil }
+        return (UInt64(status.st_dev), UInt64(status.st_ino))
+    }
+
+    /// `lstat`-based presence. `fileExists(atPath:)` follows links, so a dangling
+    /// symlink reads as absent — for a "verified absent" claim the entry itself
+    /// must be gone, link or not.
+    public static func pathExists(_ url: URL) -> Bool {
+        var status = stat()
+        return url.withUnsafeFileSystemRepresentation { path -> Bool in
+            guard let path else { return false }
+            return lstat(path, &status) == 0
+        }
     }
 }

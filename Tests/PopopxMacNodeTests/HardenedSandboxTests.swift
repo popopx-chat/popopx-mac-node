@@ -216,4 +216,70 @@ final class HardenedSandboxTests: XCTestCase {
         XCTAssertEqual(key.fingerprint, "", "a zeroized key has nothing left to fingerprint")
         XCTAssertThrowsError(try key.seal(Data("late".utf8)))
     }
+
+    func testCloseErasesASymlinkInsideTheCellWithoutTouchingItsTarget() async throws {
+        let signer = ZeroResidueProofSigner(key: Data("sandbox-test-key-0123456789abc".utf8))
+        let sandbox = HardenedSandbox(
+            root: base.appendingPathComponent("cells", isDirectory: true),
+            signer: signer,
+            totalMemoryBytes: 64 * 1_073_741_824
+        )
+        let hostFile = base.appendingPathComponent("host-secret.txt")
+        try "do not erase me".write(to: hostFile, atomically: true, encoding: .utf8)
+        let hostDirectory = base.appendingPathComponent("host-data", isDirectory: true)
+        try FileManager.default.createDirectory(at: hostDirectory, withIntermediateDirectories: true)
+        try "keep".write(to: hostDirectory.appendingPathComponent("f.txt"), atomically: true, encoding: .utf8)
+
+        _ = try await sandbox.open(taskID: "task-link", profile: .personalNode, hostEnvironment: [:])
+        let location = await sandbox.directory(taskID: "task-link")
+        let directory = try XCTUnwrap(location)
+        try FileManager.default.createSymbolicLink(
+            at: directory.appendingPathComponent("escape.txt"), withDestinationURL: hostFile
+        )
+        try FileManager.default.createSymbolicLink(
+            at: directory.appendingPathComponent("escape-dir"), withDestinationURL: hostDirectory
+        )
+
+        let closed = await sandbox.close(taskID: "task-link")
+        let proof = try XCTUnwrap(closed)
+        XCTAssertTrue(proof.directoryRemoved)
+        XCTAssertTrue(proof.verify(with: signer))
+        XCTAssertEqual(try Data(contentsOf: hostFile), Data("do not erase me".utf8))
+        XCTAssertEqual(try Data(contentsOf: hostDirectory.appendingPathComponent("f.txt")), Data("keep".utf8))
+        XCTAssertFalse(SecureCleanup.pathExists(directory), "the link entries go with the cell")
+    }
+
+    func testFingerprintIsTheDigestOfTheInjectedMaterial() throws {
+        let material = Data(repeating: 0x5a, count: 32)
+        let key = try EphemeralTaskKey(random: material)
+        XCTAssertEqual(key.fingerprint, String(Digest.sha256Hex(material).prefix(16)))
+    }
+
+    func testAProofFromOneTaskDoesNotVerifyUnderAnother() async throws {
+        let signer = ZeroResidueProofSigner(key: Data("sandbox-test-key-0123456789abc".utf8))
+        let sandbox = HardenedSandbox(
+            root: base.appendingPathComponent("cells", isDirectory: true),
+            signer: signer,
+            totalMemoryBytes: 64 * 1_073_741_824
+        )
+        _ = try await sandbox.open(taskID: "task-bind", profile: .personalNode, hostEnvironment: [:])
+        let location = await sandbox.directory(taskID: "task-bind")
+        let directory = try XCTUnwrap(location)
+        try Data("bind".utf8).write(to: directory.appendingPathComponent("out.bin"))
+        let closed = await sandbox.close(taskID: "task-bind")
+        let proof = try XCTUnwrap(closed)
+        XCTAssertTrue(proof.verify(with: signer))
+
+        // A replayed proof is bound to the task it was issued for; swapping the
+        // task, the timestamp, or the manifest into another proof breaks it.
+        var replayed = proof
+        replayed.taskID = "task-other"
+        XCTAssertFalse(replayed.verify(with: signer), "the task id is inside the signed payload")
+        replayed = proof
+        replayed.issuedAt = proof.issuedAt.addingTimeInterval(1)
+        XCTAssertFalse(replayed.verify(with: signer), "the timestamp is inside the signed payload")
+        replayed = proof
+        replayed.manifestDigest = String(repeating: "0", count: 64)
+        XCTAssertFalse(replayed.verify(with: signer), "the manifest is inside the signed payload")
+    }
 }

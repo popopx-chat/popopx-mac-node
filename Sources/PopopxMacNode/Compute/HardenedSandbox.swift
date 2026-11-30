@@ -22,6 +22,7 @@
 
 import Foundation
 import CryptoKit
+import Security
 import Darwin
 
 public enum HardenedSandboxError: Error, Equatable, Sendable {
@@ -127,7 +128,10 @@ public struct EphemeralSealedEnvelope: Codable, Sendable, Equatable {
 
 /// One 256-bit key per task, allocated outside the Swift heap so it can be
 /// overwritten with `memset_s` and released without a copy lingering in a
-/// managed buffer. `seal` is the only way plaintext leaves a task; `zeroize` is
+/// managed buffer. The default path fills the raw allocation straight from
+/// `SecRandomCopyBytes` and never builds a `Data` seed; cipher operations read
+/// the key through an `UnsafeRawBufferPointer`, so no CoW buffer of key material
+/// is ever created. `seal` is the only way plaintext leaves a task; `zeroize` is
 /// idempotent and is also the deinit road, so a dropped key never survives.
 public final class EphemeralTaskKey: @unchecked Sendable {
     public static let keyByteCount = 32
@@ -137,17 +141,37 @@ public final class EphemeralTaskKey: @unchecked Sendable {
     private var zeroizedFlag = false
 
     /// `random` is injectable so a test can pin the material; a real task always
-    /// gets `SecRandomCopyBytes` through `TextKit.randomBytes`.
+    /// gets `SecRandomCopyBytes` straight into the allocation. An injected seed
+    /// is copied in and then scrubbed, so the caller's buffer is the only one
+    /// left holding it.
     public init(random: Data? = nil) throws {
-        let seed = random ?? TextKit.randomBytes(Self.keyByteCount)
-        guard seed.count == Self.keyByteCount else {
-            throw HardenedSandboxError.invalidKeyMaterial("expected \(Self.keyByteCount) bytes, got \(seed.count)")
-        }
         let pointer = UnsafeMutableRawPointer.allocate(
             byteCount: Self.keyByteCount,
             alignment: MemoryLayout<UInt64>.alignment
         )
-        seed.copyBytes(to: pointer.assumingMemoryBound(to: UInt8.self), count: Self.keyByteCount)
+        if var seed = random {
+            guard seed.count == Self.keyByteCount else {
+                pointer.deallocate()
+                throw HardenedSandboxError.invalidKeyMaterial("expected \(Self.keyByteCount) bytes, got \(seed.count)")
+            }
+            seed.withUnsafeBytes { source in
+                if let base = source.baseAddress {
+                    pointer.copyMemory(from: base, byteCount: Self.keyByteCount)
+                }
+            }
+            Self.scrub(&seed)
+        } else if SecRandomCopyBytes(kSecRandomDefault, Self.keyByteCount, pointer) != errSecSuccess {
+            // Same semantics as `TextKit.randomBytes`: an OS failure falls back
+            // to the system generator, and the staging buffer is scrubbed.
+            var fallback = [UInt8](repeating: 0, count: Self.keyByteCount)
+            for index in fallback.indices { fallback[index] = UInt8.random(in: 0...255) }
+            fallback.withUnsafeBytes { source in
+                if let base = source.baseAddress {
+                    pointer.copyMemory(from: base, byteCount: Self.keyByteCount)
+                }
+            }
+            for index in fallback.indices { fallback[index] = 0 }
+        }
         storage = pointer
     }
 
@@ -162,20 +186,22 @@ public final class EphemeralTaskKey: @unchecked Sendable {
     }
 
     /// Display fingerprint: SHA-256 of the key, truncated. A digest of a random
-    /// 256-bit value reveals nothing the proof needs to hide.
+    /// 256-bit value reveals nothing the proof needs to hide. Hashed straight
+    /// from the allocation, never from a managed copy.
     public var fingerprint: String {
         lock.lock()
         defer { lock.unlock() }
         guard let storage else { return "" }
-        let material = Data(bytes: storage, count: Self.keyByteCount)
-        return String(Digest.sha256Hex(material).prefix(16))
+        let material = UnsafeRawBufferPointer(start: storage, count: Self.keyByteCount)
+        let digest = SHA256.hash(data: material)
+        return String(digest.map { String(format: "%02x", $0) }.joined().prefix(16))
     }
 
     public func seal(_ plaintext: Data, aad: Data = Data()) throws -> EphemeralSealedEnvelope {
         lock.lock()
         defer { lock.unlock() }
         guard let storage else { throw HardenedSandboxError.keyZeroized }
-        let key = SymmetricKey(data: Data(bytes: storage, count: Self.keyByteCount))
+        let key = Self.symmetricKey(from: storage)
         do {
             let box = try AES.GCM.seal(plaintext, using: key, nonce: nil, authenticating: aad)
             return EphemeralSealedEnvelope(
@@ -195,7 +221,7 @@ public final class EphemeralTaskKey: @unchecked Sendable {
         guard envelope.algorithmName == EphemeralSealedEnvelope.algorithm else {
             throw HardenedSandboxError.sealFailed("unsupported algorithm \(envelope.algorithmName)")
         }
-        let key = SymmetricKey(data: Data(bytes: storage, count: Self.keyByteCount))
+        let key = Self.symmetricKey(from: storage)
         let tagLength = 16
         guard envelope.combined.count > tagLength else {
             throw HardenedSandboxError.sealFailed("ciphertext is shorter than its tag")
@@ -224,6 +250,19 @@ public final class EphemeralTaskKey: @unchecked Sendable {
         self.storage = nil
         zeroizedFlag = cleared
         return cleared
+    }
+
+    /// `SymmetricKey` copies into its own locked storage, which zeroes on
+    /// deallocation; passing the raw buffer avoids an intermediate `Data`.
+    private static func symmetricKey(from storage: UnsafeMutableRawPointer) -> SymmetricKey {
+        SymmetricKey(data: UnsafeRawBufferPointer(start: storage, count: keyByteCount))
+    }
+
+    private static func scrub(_ data: inout Data) {
+        data.withUnsafeMutableBytes { buffer in
+            guard let base = buffer.baseAddress, buffer.count > 0 else { return }
+            _ = memset_s(base, buffer.count, 0, buffer.count)
+        }
     }
 }
 
@@ -453,7 +492,14 @@ public actor HardenedSandbox {
         } catch {
             throw HardenedSandboxError.directoryCreationFailed(String(describing: error))
         }
-        let key = try EphemeralTaskKey()
+        let key: EphemeralTaskKey
+        do {
+            key = try EphemeralTaskKey()
+        } catch {
+            // No key means no entry; the cell created a moment ago is residue.
+            _ = SecureCleanup.eraseDirectory(at: directory)
+            throw error
+        }
         let moment = now ?? clock()
         let descriptor = HardenedTaskSandboxDescriptor(
             taskID: taskID,
@@ -506,7 +552,7 @@ public actor HardenedSandbox {
             manifestDigest: cleaned.digest,
             keyFingerprint: entry.keyFingerprint,
             keyZeroized: zeroized,
-            directoryRemoved: cleaned.removed && !fileManager.fileExists(atPath: entry.directory.path),
+            directoryRemoved: cleaned.removed && !SecureCleanup.pathExists(entry.directory),
             issuedAt: now ?? clock()
         )
         record.proof = signer.proof(for: record)
@@ -526,10 +572,12 @@ public actor HardenedSandbox {
     }
 
     private func purgeInternal(now: Date) -> [ZeroResidueProof] {
+        // Hidden entries are included: the root holds only cells this type
+        // minted, and a dot-named leftover must not evade the boot wipe.
         guard let children = try? fileManager.contentsOfDirectory(
             at: root,
             includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
+            options: []
         ) else { return [] }
         let live = Set(entries.values.map { $0.directory.standardizedFileURL.path })
         var minted: [ZeroResidueProof] = []

@@ -248,6 +248,70 @@ final class ComputeWorkspaceTests: XCTestCase {
         XCTAssertEqual(outcome.files, 1)
     }
 
+    // MARK: Symlink defence
+
+    func testEraseNeverFollowsALinkInsideTheCell() throws {
+        // A worker can plant a link in its own workspace; the erase pass must
+        // unlink the entry itself and never overwrite or delete its target.
+        let outside = base.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let hostSecret = outside.appendingPathComponent("host-secret.txt")
+        try "host secret".write(to: hostSecret, atomically: true, encoding: .utf8)
+        let nested = outside.appendingPathComponent("nested.txt")
+        try "nested".write(to: nested, atomically: true, encoding: .utf8)
+
+        let cell = base.appendingPathComponent("cell", isDirectory: true)
+        try FileManager.default.createDirectory(at: cell, withIntermediateDirectories: true)
+        try "payload".write(to: cell.appendingPathComponent("own.txt"), atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: cell.appendingPathComponent("leak.txt"), withDestinationURL: hostSecret)
+        try FileManager.default.createSymbolicLink(at: cell.appendingPathComponent("leak-dir"), withDestinationURL: outside)
+
+        let outcome = SecureCleanup.eraseDirectory(at: cell)
+        XCTAssertTrue(outcome.removed)
+        XCTAssertEqual(outcome.files, 1, "a link is never counted or overwritten as a file")
+        XCTAssertEqual(outcome.bytes, 7)
+        XCTAssertEqual(try Data(contentsOf: hostSecret), Data("host secret".utf8), "the overwrite must not reach through the link")
+        XCTAssertEqual(try Data(contentsOf: nested), Data("nested".utf8), "the walk must not descend through the link")
+        XCTAssertFalse(SecureCleanup.pathExists(cell))
+    }
+
+    func testEraseOfALinkRootRemovesOnlyTheLink() throws {
+        let target = base.appendingPathComponent("real", isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        try "keep".write(to: target.appendingPathComponent("keep.txt"), atomically: true, encoding: .utf8)
+        let link = base.appendingPathComponent("root-link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        let outcome = SecureCleanup.eraseDirectory(at: link)
+        XCTAssertTrue(outcome.removed)
+        XCTAssertEqual(outcome.files, 0, "a linked root is a leaf, not a tree to walk")
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("keep.txt")), Data("keep".utf8))
+        XCTAssertFalse(SecureCleanup.pathExists(link))
+    }
+
+    func testPathExistsSeesADanglingLink() throws {
+        let dangling = base.appendingPathComponent("dangling")
+        try FileManager.default.createSymbolicLink(
+            at: dangling, withDestinationURL: base.appendingPathComponent("never-created")
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dangling.path), "fileExists follows the link")
+        XCTAssertTrue(SecureCleanup.pathExists(dangling), "absence must mean the entry itself is gone")
+        try FileManager.default.removeItem(at: dangling)
+        XCTAssertFalse(SecureCleanup.pathExists(dangling))
+    }
+
+    func testReadRegularFileRefusesLinksAndOversize() throws {
+        let target = base.appendingPathComponent("read-target.txt")
+        try "hello".write(to: target, atomically: true, encoding: .utf8)
+        let link = base.appendingPathComponent("read-link.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        XCTAssertEqual(SecureCleanup.readRegularFile(at: target, maxBytes: 16), Data("hello".utf8))
+        XCTAssertNil(SecureCleanup.readRegularFile(at: link, maxBytes: 16), "a link is refused at open")
+        XCTAssertNil(SecureCleanup.readRegularFile(at: target, maxBytes: 2), "a file over the cap is refused")
+        XCTAssertNil(SecureCleanup.readRegularFile(at: base.appendingPathComponent("missing.txt"), maxBytes: 16))
+    }
+
     func testManifestDigestIsOrderIndependent() throws {
         let first = base.appendingPathComponent("m1", isDirectory: true)
         let second = base.appendingPathComponent("m2", isDirectory: true)

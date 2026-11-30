@@ -253,7 +253,12 @@ public actor DeliverablePublisher: ComputeDeliverablePublishing {
         var sealedBytes = 0
 
         for plain in plaintexts {
-            guard let data = try? Data(contentsOf: plain.url), data.count <= Self.maximumArtifactBytes else { continue }
+            // The walk's lstat is not a lock: open with O_NOFOLLOW so a link
+            // swapped in after it is refused instead of read through.
+            guard let data = SecureCleanup.readRegularFile(
+                at: plain.url,
+                maxBytes: Self.maximumArtifactBytes
+            ) else { continue }
             guard sealedBytes + data.count <= Self.maximumTotalBytes else { break }
             guard let sealed = seal(data) else { continue }
             let sealedName = TextKit.safeFileName(plain.name) + ".sealed"

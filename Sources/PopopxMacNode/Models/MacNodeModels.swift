@@ -4200,6 +4200,11 @@ public protocol NodeConsoleFacade: Sendable {
     /// lease must exist, be live, and allow-listed for the engine. A failure is
     /// answered with HTTP 403 by the server.
     func agentLeaseAuthorize(token: String, engine: EngineKind) async -> Result<AgentLeaseRow, AgentLeaseError>
+    /// The lease-carrying dispatch seam. A facade with in-flight bookkeeping
+    /// re-checks the lease at the moment of dispatch and registers the running
+    /// call so a concurrent revoke can cancel it; the rest defer to
+    /// `agentLeaseAuthorize` + `invokeEngine`.
+    func invokeEngineScoped(token: String, engine: EngineKind, action: String, payload: [String: JSONValue]) async -> Result<CommandResult, AgentLeaseError>
     /// One click on the hardware card: `selfcheck` (cheap) or `benchmark`
     /// (runs two generation rounds against loopback Ollama).
     func hardwareBenchControl(_ request: HardwareBenchControlRequest) async -> HardwareBenchControlReport
@@ -4398,6 +4403,23 @@ public extension NodeConsoleFacade {
     /// No manager means no lease can be valid; a fake never hand-waves one through.
     func agentLeaseAuthorize(token: String, engine: EngineKind) async -> Result<AgentLeaseRow, AgentLeaseError> {
         .failure(.unknownToken)
+    }
+
+    /// Stateless fallback: authorize at the seam, then dispatch. No cancellation
+    /// registry exists here, so this only narrows the window; the app's facade
+    /// overrides it with the in-flight tracker.
+    func invokeEngineScoped(
+        token: String,
+        engine: EngineKind,
+        action: String,
+        payload: [String: JSONValue]
+    ) async -> Result<CommandResult, AgentLeaseError> {
+        switch await agentLeaseAuthorize(token: token, engine: engine) {
+        case let .failure(error):
+            return .failure(error)
+        case .success:
+            return .success(await invokeEngine(engine, action: action, payload: payload))
+        }
     }
 
     func hardwareBenchControl(_ request: HardwareBenchControlRequest) async -> HardwareBenchControlReport {

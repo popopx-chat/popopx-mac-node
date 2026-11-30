@@ -200,6 +200,9 @@ public actor NodeConsole: NodeConsoleFacade {
     /// protects `/api/engine/invoke`, so it has to answer even while the compute
     /// card is off. The ledger holds token digests only.
     private var agentLeases: AgentLeaseManager?
+    /// In-flight engine calls admitted by a lease, so a revoke can cancel work
+    /// that is already running instead of only refusing new dispatches.
+    private let leaseInvocations = AgentLeaseInvocationTracker()
     /// The hardware self-check / benchmark card. Built once at `start()`; a run
     /// only ever happens on an explicit click, and it probes loopback only.
     private var hardwareBench: HardwareBenchmarkCenter?
@@ -2517,7 +2520,9 @@ public actor NodeConsole: NodeConsoleFacade {
             }
             leaseID = id
         }
-        let report = await agentLeases.control(AgentLeaseControlRequest(verb: verb, leaseID: leaseID))
+        // The shared console control road, so a phone revoke also cancels the
+        // lease's in-flight invocations instead of only flipping the ledger.
+        let report = await agentLeaseControl(AgentLeaseControlRequest(verb: verb, leaseID: leaseID))
         return CommandResult(
             commandID: command.id,
             engine: .shadowCos,
@@ -3515,7 +3520,9 @@ public actor NodeConsole: NodeConsoleFacade {
     // MARK: NodeConsoleFacade — agent leases and hardware benchmark
 
     /// The console card's one control surface. `issue` is answered with a
-    /// plaintext token exactly once; every other verb sees digests only.
+    /// plaintext token exactly once; every other verb sees digests only. A
+    /// successful revoke also cancels the lease's in-flight invocations, so the
+    /// kill switch reaches work that passed the gate before the ledger flipped.
     public func agentLeaseControl(_ request: AgentLeaseControlRequest) async -> AgentLeaseControlReport {
         let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let agentLeases else {
@@ -3525,7 +3532,22 @@ public actor NodeConsole: NodeConsoleFacade {
                 leases: .disabled
             )
         }
-        let report = await agentLeases.control(request)
+        var report = await agentLeases.control(request)
+        if report.ok {
+            let cancelled: Int
+            switch verb {
+            case "revoke":
+                let id = (request.leaseID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                cancelled = id.isEmpty ? 0 : await leaseInvocations.cancelAll(for: id)
+            case "revokeall", "revoke_all":
+                cancelled = await leaseInvocations.cancelEverything()
+            default:
+                cancelled = 0
+            }
+            if cancelled > 0 {
+                report.detail += " · 已中止 \(cancelled) 个在途调用 / \(cancelled) in-flight invocation(s) cancelled"
+            }
+        }
         if report.ok, verb != "status" {
             await hub.publish(
                 .system,
@@ -3553,6 +3575,31 @@ public actor NodeConsole: NodeConsoleFacade {
         } catch {
             return .failure(.invalidRequest(String(describing: error)))
         }
+    }
+
+    /// The lease-carrying dispatch seam. The authorization is re-read here — the
+    /// last hop before the engine runs — and the call is registered while it
+    /// runs, so a concurrent `revoke` cancels it instead of losing the race.
+    public func invokeEngineScoped(
+        token: String,
+        engine: EngineKind,
+        action: String,
+        payload: [String: JSONValue]
+    ) async -> Result<CommandResult, AgentLeaseError> {
+        guard let agentLeases else { return .failure(.unknownToken) }
+        let row: AgentLeaseRow
+        do {
+            row = try await agentLeases.authorize(token: token, engine: engine)
+        } catch let error as AgentLeaseError {
+            return .failure(error)
+        } catch {
+            return .failure(.invalidRequest(String(describing: error)))
+        }
+        let work = Task { await self.invokeEngine(engine, action: action, payload: payload) }
+        let ticket = await leaseInvocations.register(leaseID: row.id) { work.cancel() }
+        let result = await work.value
+        await leaseInvocations.finish(leaseID: row.id, ticket: ticket)
+        return .success(result)
     }
 
     /// One click on the hardware card. The configured local model is the

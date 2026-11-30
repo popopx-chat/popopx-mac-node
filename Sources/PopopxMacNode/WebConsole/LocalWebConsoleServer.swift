@@ -8842,14 +8842,21 @@ public actor LocalWebConsoleServer {
             // An external Agent Host scopes itself with a lease; presenting one
             // makes expiry, revocation and the engine allow-list hard gates. The
             // console itself carries the per-launch bearer and sends no lease.
+            // The scoped call re-checks at the dispatch seam and registers the
+            // running invocation, so a revoke that lands mid-flight cancels it.
             if let lease = body.lease?.trimmingCharacters(in: .whitespacesAndNewlines), !lease.isEmpty {
                 guard lease.count <= 128 else {
                     throw WEBConsoleError.leaseRefused("租约长度超限 / the lease is too long")
                 }
-                switch await facade.agentLeaseAuthorize(token: lease, engine: kind) {
-                case .success:
-                    break
-                case .failure(let error):
+                switch await facade.invokeEngineScoped(
+                    token: lease,
+                    engine: kind,
+                    action: action,
+                    payload: body.payload ?? [:]
+                ) {
+                case let .success(result):
+                    return try json(result)
+                case let .failure(error):
                     throw WEBConsoleError.leaseRefused(error.message)
                 }
             }
