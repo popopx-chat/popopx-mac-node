@@ -129,7 +129,7 @@ engine, `POST /api/engine/invoke` with the body `{ kind, action, payload }`, whe
 JSON object because the node decodes it as a dictionary
 (`LocalWebConsoleServer.swift:3638-3645,3878-3882`). `POST /api/command` is kept for diagnostics only
 and is never used here: its engine calls are refused by the node's whitelist gate
-(`TenBusinessEngines.swift:2097-2108`) with the literal wording
+(`TenBusinessEngines.swift:2159-2170`) with the literal wording
 `Refused: the sender key is not on the paired-device whitelist.`
 
 Concurrency and retries follow the node rather than inventing a second scheduler
@@ -171,22 +171,20 @@ common beyond the word.
 `lockdown` clears the general pasteboard, unmounts volumes with `diskutil unmount` /
 `diskutil unmountDisk` (refusing the boot volume, never `--force`), sleeps the displays with
 `/usr/bin/pmset displaysleepnow` and locks the screen with `CGSession -suspend`
-(`TenBusinessEngines.swift:5568-5576,5600-5615,5741-5780`). Everything is user-space, and there is no
-confirmation, no cooldown, no dry-run and no undo: `lastLockAt` is written and displayed but never read
-as a throttle (`:5636-5638,5692`).
+(`TenBusinessEngines.swift:5814-5822,5810-5872,6130-6145`). Everything is user-space, and every
+trigger passes one funnel: engine switch → paired-device whitelist → 30 s cooldown
+(`TenBusinessEngines.swift:5706-5746,5966-5975`), with clipboard/unmount deferred behind a one-shot
+HMAC approval on the owner's phone unless the local emergency shortcut is enabled
+(`TenBusinessEngines.swift:5752-5808`).
 
-Two orderings inside the node are why a plugin has to be the one to say no:
-
-* `invoke()` evaluates the lock trigger **before** it checks whether the engine is switched off, so
-  `{"kind":"phantom_sentinel","action":"lock_all"}` to `/api/engine/invoke` locks the machine even with
-  the engine disabled (`TenBusinessEngines.swift:2118-2123`, triggers at `MacNodeModels.swift:98`)
-* `execute()` reaches the deterministic-lock branch before the paired-device whitelist gate (`:2059-2075`, `:2097`)
+The bridge refuses it anyway, because a remote agent host has no owner standing in front of the Mac
+to approve the destructive half.
 
 So a line whose canonical action is `lockdown`, `lock`, `lock_all`, `sentinel` or `🔒` is refused before
 any socket opens, unless the operator sets `allowLockdown: true` **and** supplies a plugin shared secret
 of at least 16 characters (`PPX_BRIDGE_SECRET`). The codes are `lockdownDenied` and `secretRequired`,
 every refusal is written to the log with the canonical line and the opt-in state, and `status` (alias
-`probe`) stays available because it is report-only (`:5678-5710`).
+`probe`) stays available because it is report-only (`TenBusinessEngines.swift:6018-6070`).
 
 Note the asymmetry, because it is the part a host most often misreads: `sentinel` and `lockdown` are
 legitimate *service* aliases, while `lockdown`, `lock`, `lock_all`, `sentinel` and `🔒` are blocked
@@ -294,17 +292,17 @@ not a bug.
 | --- | --- |
 | wire grammar, two separators, non-empty parts, grapheme budget | `Sources/PopopxMacNode/Models/MacNodeModels.swift:106-139` |
 | the ten `EngineKind` raw values | `Sources/PopopxMacNode/Models/MacNodeModels.swift:1207-1217` |
-| the single routing table both paths share | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2199-2328` |
+| the single routing table both paths share | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2305-2450` |
 | service aliases, canonicalised before validation | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2151-2170` |
-| `invoke()` locks before the engine switch | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2118-2123` |
-| real side effects: pasteboard, unmount, display sleep, screen lock | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5568-5576,5600-5615,5741-5780` |
+| one lockdown funnel: switch → whitelist → cooldown → approval | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5706-5808` |
+| real side effects: pasteboard, unmount, display sleep, screen lock | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5814-5822,5861-5872,6130-6145` |
 | executable route and its `{ kind, action, payload }` body | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3638-3645,3878-3882` |
 | diagnostic-only `/api/command` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3647-3654` |
 | loopback bind, fixed port, no WebSocket | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3244,3256,3292-3298` |
 | token: 24 random bytes, never persisted, `X-PPX-Token` or `?t=` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3224-3226,3704-3711` |
 | body truncated at 1 800 characters | `Sources/PopopxMacNode/Models/MacNodeModels.swift:1196-1200` |
-| lock triggers compared lowercased | `Sources/PopopxMacNode/Models/MacNodeModels.swift:98` |
-| the paired-device refusal wording | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2097-2108` |
+| lock triggers compared lowercased | `Sources/PopopxMacNode/Models/MacNodeModels.swift:99` |
+| the paired-device refusal wording | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2159-2170` |
 
 ---
 

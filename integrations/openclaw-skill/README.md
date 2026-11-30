@@ -114,14 +114,15 @@ because each engine reports for itself.
 ## The lockdown, and why the refusal is disclosed
 
 `phantom_sentinel lockdown` clears the pasteboard
-(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5568-5572`), unmounts volumes
-(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5581-5585`), puts the display to sleep
-(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5606-5610`) and suspends the login session
-(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5611-5615`) — no confirmation, no cooldown, no
-dry run, no undo. It is reached before the engine's own on or off switch
-(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2113-2120`), it is gated by the settings revision
-on the command path (`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2061-2069`), and it is one of
-the 35 arms in `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2199-2328`.
+(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5814-5822`), unmounts volumes
+(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:6130-6145`), puts the display to sleep
+(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5861-5864`) and suspends the login session
+(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5865-5872`) — but only through one funnel: engine
+switch, paired-device whitelist and a 30 s cooldown, with the destructive half deferred behind a one-shot
+HMAC approval on the owner's phone (`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5706-5808`).
+It is gated by the settings revision on the command path
+(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2117-2137`), and it is one of the arms in the
+engine `switch` (`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2386-2404`).
 
 That is the node's behaviour, not this plugin's, so the plugin refuses it by default and names the refusal
 where an operator can read it: in `deniedTools` in the manifest, in the tool description the host displays,

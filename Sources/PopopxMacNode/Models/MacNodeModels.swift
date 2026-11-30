@@ -1913,6 +1913,12 @@ public struct MeshConfig: Codable, Sendable, Equatable {
 }
 
 public struct SentinelConfig: Codable, Sendable, Equatable {
+    /// Default debounce between two accepted lockdown triggers. A panic button
+    /// gets pressed twice by shaky hands; the second press must not repeat the
+    /// irreversible halfway through the first.
+    public static let defaultCooldownSeconds = 30
+    public static let maximumCooldownSeconds = 600
+
     public var clipboardClear: Bool
     public var unmountPaths: [String]
     public var lockScreen: Bool
@@ -1921,6 +1927,12 @@ public struct SentinelConfig: Codable, Sendable, Equatable {
     public var webhookSecret: String
     public var triggerPhrases: [String]
     public var lastLockAt: Date?
+    /// Debounce window between two accepted triggers. `0` disables it.
+    public var cooldownSeconds: Int
+    /// The owner's explicit opt-out from the one-shot phone approval demanded
+    /// for irreversible steps. Off by default: a panic trigger must not clear a
+    /// clipboard or eject a disk without the owner saying so twice.
+    public var emergencyLocalShortcut: Bool
 
     public init(
         clipboardClear: Bool = true,
@@ -1930,7 +1942,9 @@ public struct SentinelConfig: Codable, Sendable, Equatable {
         webhookURL: String = "",
         webhookSecret: String = "",
         triggerPhrases: [String] = NodeWire.lockTriggers,
-        lastLockAt: Date? = nil
+        lastLockAt: Date? = nil,
+        cooldownSeconds: Int = SentinelConfig.defaultCooldownSeconds,
+        emergencyLocalShortcut: Bool = false
     ) {
         self.clipboardClear = clipboardClear
         self.unmountPaths = unmountPaths
@@ -1940,6 +1954,28 @@ public struct SentinelConfig: Codable, Sendable, Equatable {
         self.webhookSecret = webhookSecret
         self.triggerPhrases = triggerPhrases.isEmpty ? NodeWire.lockTriggers : triggerPhrases
         self.lastLockAt = lastLockAt
+        self.cooldownSeconds = min(max(cooldownSeconds, 0), SentinelConfig.maximumCooldownSeconds)
+        self.emergencyLocalShortcut = emergencyLocalShortcut
+    }
+
+    /// Tolerant decode: every key older builds wrote stays readable, and the
+    /// two gate fields default instead of failing the whole settings document
+    /// when a `sentinel` object written before them is loaded.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        clipboardClear = try container.decodeIfPresent(Bool.self, forKey: .clipboardClear) ?? true
+        unmountPaths = try container.decodeIfPresent([String].self, forKey: .unmountPaths) ?? []
+        lockScreen = try container.decodeIfPresent(Bool.self, forKey: .lockScreen) ?? true
+        sleepDisplays = try container.decodeIfPresent(Bool.self, forKey: .sleepDisplays) ?? true
+        webhookURL = try container.decodeIfPresent(String.self, forKey: .webhookURL) ?? ""
+        webhookSecret = try container.decodeIfPresent(String.self, forKey: .webhookSecret) ?? ""
+        let phrases = try container.decodeIfPresent([String].self, forKey: .triggerPhrases) ?? []
+        triggerPhrases = phrases.isEmpty ? NodeWire.lockTriggers : phrases
+        lastLockAt = try container.decodeIfPresent(Date.self, forKey: .lastLockAt)
+        let cooldown = try container.decodeIfPresent(Int.self, forKey: .cooldownSeconds)
+            ?? SentinelConfig.defaultCooldownSeconds
+        cooldownSeconds = min(max(cooldown, 0), SentinelConfig.maximumCooldownSeconds)
+        emergencyLocalShortcut = try container.decodeIfPresent(Bool.self, forKey: .emergencyLocalShortcut) ?? false
     }
 }
 
@@ -2870,6 +2906,16 @@ public struct LockdownReceipt: Codable, Sendable, Equatable, Identifiable {
     public var elapsedMs: Int
     public var modelInvolved: Bool
     public var triggeredAt: Date
+    /// `paired_device` or `local_console`; nil on rows written before the gate
+    /// order existed (they are kept, not reinterpreted).
+    public var caller: String?
+    /// Irreversible steps the trigger would have run but did not, because no
+    /// one-shot approval backed them. Empty means nothing was withheld.
+    public var deferredActions: [String]?
+    /// The consumed one-shot approval id, when the trigger redeemed one.
+    public var approvalID: String?
+    /// The owner's explicit emergency-shortcut posture at execution time.
+    public var emergencyShortcut: Bool?
 
     public init(
         trigger: String,
@@ -2882,7 +2928,11 @@ public struct LockdownReceipt: Codable, Sendable, Equatable, Identifiable {
         webhookTarget: String? = nil,
         elapsedMs: Int,
         modelInvolved: Bool = false,
-        triggeredAt: Date = Date()
+        triggeredAt: Date = Date(),
+        caller: String? = nil,
+        deferredActions: [String]? = nil,
+        approvalID: String? = nil,
+        emergencyShortcut: Bool? = nil
     ) {
         self.trigger = trigger
         self.clipboardCleared = clipboardCleared
@@ -2895,6 +2945,10 @@ public struct LockdownReceipt: Codable, Sendable, Equatable, Identifiable {
         self.elapsedMs = elapsedMs
         self.modelInvolved = modelInvolved
         self.triggeredAt = triggeredAt
+        self.caller = caller
+        self.deferredActions = deferredActions
+        self.approvalID = approvalID
+        self.emergencyShortcut = emergencyShortcut
     }
 }
 
@@ -4020,6 +4074,10 @@ public protocol NodeEngines: Sendable {
     func meshSummary() async -> MeshSummary
     func recentLockdowns() async -> [LockdownReceipt]
     func recentVaults() async -> [TimelockEnvelope]
+    /// Installs the one-shot gate the sentinel redeems before irreversible
+    /// lockdown steps. Called by the composition root once the signalling stack
+    /// exists; until then the sentinel fails closed (destructive steps deferred).
+    func attachSentinelApprovalGate(_ gate: OneShotApprovalGate) async
 }
 
 /// Everything the web console may call. Implemented by the composition root in

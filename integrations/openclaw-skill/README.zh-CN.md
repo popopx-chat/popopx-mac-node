@@ -109,14 +109,14 @@ creator_paywall_hub  claim  grant  status  verify
 ## 锁定，以及为什么把拒绝写出来
 
 `phantom_sentinel lockdown` 会清空剪贴板
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5568-5572`）、卸载卷
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5581-5585`）、让显示器休眠
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5606-5610`）、挂起登录会话
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5611-5615`）——没有确认、没有冷却、没有演练、没有撤销。
-它在引擎自身的开关判断之前就会被触达
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2113-2120`），在命令行路径上受设置版本号约束
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2061-2069`），并且是那 35 个分支之一
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2199-2328`）。
+（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5814-5822`）、卸载卷
+（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:6130-6145`）、让显示器休眠
+（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5861-5864`）、挂起登录会话
+（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5865-5872`）——但只走一个漏斗：引擎开关、配对
+白名单与 30 秒冷却，破坏性的一半推迟到机主手机端的一次性 HMAC 审批之后
+（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5706-5808`）。它在命令行路径上受设置版本号约束
+（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2117-2137`），并且是引擎 `switch` 的分支之一
+（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2386-2404`）。
 
 那是节点的行为，不是这个插件的行为，所以插件默认拒绝它，并把拒绝写在操作者读得到的地方：清单里的
 `deniedTools`、宿主展示的工具描述、以及那条拒绝日志。一个只表现为通用错误的拒绝，只会让操作者去猜。

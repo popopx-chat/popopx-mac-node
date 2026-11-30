@@ -194,14 +194,14 @@ Engine IDs are part of the wire contract: the `{serviceId}` in `::popopx_sys::NO
 | `solo_autopilot` | Solo Autopilot | Generates short-video scripts locally from keywords and renders them end-to-end into HD cuts with a native 48 kHz audio track, pushed to the iOS review channel. | Ollama + LTX-2.5 MLX + FFmpeg | ✅ yes |
 | `edge_compute_mesh` | Edge Compute Mesh | Watches the bounty queue during idle hours, runs inference/video jobs inside throwaway isolated sandboxes, encrypts results back, wipes the sandbox and banks compute-point receipts. | Ollama / LTX-2.5 MLX (in-sandbox) | ⚙️ task-dependent |
 | `morning_tv` | Morning TV | Aggregates your local RSS/finance feeds at your chosen hour into a personalised 5-minute broadcast script and a dynamic video briefing, delivered on schedule. | Ollama + LTX-2.5 MLX | ✅ yes |
-| `phantom_sentinel` | Phantom Sentinel | On `🔒` or `LOCK_ALL`: clears the pasteboard, unmounts the configured encrypted volumes and NAS mounts, fires the smart-home/webhook away-from-home lockdown, locks the screen, and returns a deterministic execution receipt. | deterministic state machine + `diskutil` / `NSPasteboard` | ❌ **never touches an LLM** |
+| `phantom_sentinel` | Phantom Sentinel | On `🔒` or `LOCK_ALL`: locks the screen, sleeps the displays and fires the smart-home/webhook away-from-home lockdown. Clearing the pasteboard and unmounting the configured encrypted volumes / NAS mounts are irreversible, so they run only after the engine switch, the paired-device whitelist and the 30 s cooldown, plus a one-shot approval from the owner's phone (or an explicitly configured local emergency shortcut). Every trigger returns a deterministic execution receipt. | deterministic state machine + `diskutil` / `NSPasteboard` | ❌ **never touches an LLM** |
 | `chrono_ark` | Chrono Ark | A cryptographic time-lock vault plus heartbeat watchdog: on expiry, or after the missed-heartbeat window with no iOS beat, it unseals the pre-set encrypted archive and blessing video and delivers them to the heir's queue. | CryptoKit (time lock / HMAC / key wrapping) | ❌ no |
 | `health_sentinel` | Health Sentinel | Parses a dropped lab report fully offline into plain language, and synthesises binaural-beat sleep audio at a requested difference frequency by pure maths (no model, no cloud), handed straight to iOS. | local model + deterministic DSP synthesis | ⚠️ partial: report parsing uses a local model; **audio synthesis is pure maths, no model** |
 | `creator_paywall_hub` | Creator Paywall Hub | Works with the invisible-fingerprint engine to ticket-check new members, distribute per-viewer fingerprinted ciphertext, redeem in-group compute red packets and return the receipts. | CryptoKit + invisible fingerprint engine (reuses `zero_trust_warroom`) | ❌ no |
 
 Three boundaries worth calling out separately:
 
-- **`phantom_sentinel` is a deterministic state machine.** A lock-down is never "interpreted", "rewritten" or delayed by a model. `🔒`/`LOCK_ALL` in, physical action out, receipt back. Handing a physical security action to a probability model is not acceptable.
+- **`phantom_sentinel` is a deterministic state machine.** A lock-down is never "interpreted", "rewritten" or delayed by a model. `🔒`/`LOCK_ALL` in, physical action out, receipt back. Handing a physical security action to a probability model is not acceptable. The gate order is fixed — engine switch → paired-device whitelist → cooldown debounce — and irreversible steps (clipboard, unmount) additionally require a one-shot HMAC approval receipt minted by this node and approved on the owner's phone; a missing gate fails closed.
 - **`zero_trust_warroom` and `creator_paywall_hub` are signal processing plus cryptography.** They never read content semantics — so semantics never leave the machine.
 - **All 10 engines are Swift Concurrency actors** with tiered/serial scheduling and a concurrency memory lock: renders never block the main thread or drag the web console down, and two model weight sets never load at once and OOM the box.
 
@@ -283,8 +283,10 @@ broadcasts or connects out, so an operator hands the token over once.
 
 The kernel refuses one action before it opens a socket: `phantom_sentinel` / `lockdown`. On the node that call
 really happens — the pasteboard is cleared, external volumes are unmounted, the display sleeps and the session
-locks — with no confirmation, no cooldown and no undo, and it is reachable before the engine's own on/off
-switch is even consulted. Sending it is therefore opt-in twice over: `allowLockdown: true` **and** a
+locks — but it runs through one funnel: engine switch, paired-device whitelist, a 30 s cooldown, and a one-shot
+HMAC approval on the owner's phone for the irreversible half. The bridge still refuses it by default because a
+remote agent host has no owner standing in front of the Mac to approve a destructive sweep. Sending it is
+therefore opt-in twice over: `allowLockdown: true` **and** a
 `PPX_BRIDGE_SECRET` of at least 16 characters, and a refusal is written to the plugin log so an operator can
 see that it happened. The same rule covers retries: a command is resent only when the node demonstrably never
 received it, because `chrono_ark` `seal` and `creator_paywall_hub` `grant` are not idempotent.

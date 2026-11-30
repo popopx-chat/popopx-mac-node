@@ -187,14 +187,14 @@ bash Scripts/build-release.sh --output dist --version 1.0.2 --build 4
 | `solo_autopilot` | 一人公司全自动流水线 | 按关键词在本地生成短视频脚本，直接渲染成带 48 kHz 原生音轨的高清成片，推送到 iOS 审核频道。 | Ollama + LTX-2.5 MLX + FFmpeg | ✅ 是 |
 | `edge_compute_mesh` | 边缘算力共享节点 | 空闲时段监听悬赏队列，在独立临时沙箱内隔离执行推理 / 视频任务，加密回传结果后自动清理沙箱并累计算力点回执。 | Ollama / LTX-2.5 MLX（沙箱内） | ⚙️ 依任务而定 |
 | `morning_tv` | 私人定制早间电视台 | 每天清晨按设定时点聚合本地 RSS / 财经源，生成 5 分钟专属播报脚本与动态视频简报并定时推送。 | Ollama + LTX-2.5 MLX | ✅ 是 |
-| `phantom_sentinel` | 物理空间哨兵 | 收到 `🔒` 或 `LOCK_ALL`：清空系统剪贴板、卸载指定加密外置卷 / NAS 挂载点、触发智能家居 / Webhook 离家闭锁、锁定屏幕，并回传确定性执行回执。 | 确定性状态机 + `diskutil` / `NSPasteboard` | ❌ **不经过任何大模型** |
+| `phantom_sentinel` | 物理空间哨兵 | 收到 `🔒` 或 `LOCK_ALL`，依次通过引擎开关、已配对设备公钥白名单与冷却防抖（默认 30 秒）后：可逆动作（锁屏、熄屏、离家 Webhook）执行并写审计回执；不可逆动作（清空剪贴板、卸载加密卷 / NAS 挂载点）默认需主人手机端一次性 HMAC 审批回执（`OneShotApprovalGate`），或显式配置的本机紧急快捷策略。 | 确定性状态机 + `diskutil` / `NSPasteboard` | ❌ **不经过任何大模型** |
 | `chrono_ark` | 时光数字方舟 | 本地密码学时间锁保险箱 + 心跳守护；时间锁到期，或超过失联周期没收到 iOS 心跳时，自动解封预设加密档案与祝福视频，投递给指定继承人队列。 | CryptoKit（时间锁 / HMAC / 密钥封装） | ❌ 否 |
 | `health_sentinel` | 零泄露私人健康哨兵 | 本地离线解析拖入的体检报告并生成通俗解读；内置纯数学波形合成器，生成指定差频的双耳节拍助眠 WAV/MP3 直传 iOS。 | 本地模型 + 纯数学波形合成 | ⚠️ 部分：报告解读走本地模型；**音频合成为纯数学，不经模型** |
 | `creator_paywall_hub` | 大 V 防盗版付费频道管家 | 配合隐形指纹引擎完成新成员入群验票、分发带独立指纹的加密内容、核销群内算力红包并回传回执。 | CryptoKit + 隐形指纹引擎（复用 `zero_trust_warroom`） | ❌ 否 |
 
 三条值得单独强调的边界：
 
-- **`phantom_sentinel` 是确定性状态机。** 闭锁指令不会被任何模型“理解”“改写”或“延迟”：`🔒` / `LOCK_ALL` 进，物理动作出，回执回传。把安全动作交给概率模型是不可接受的。
+- **`phantom_sentinel` 是确定性状态机。** 闭锁指令不会被任何模型“理解”“改写”或“延迟”：`🔒` / `LOCK_ALL` 进，先过引擎开关、配对白名单与冷却防抖；可逆的锁屏 / 熄屏 / Webhook 直接出，不可逆的清剪贴板 / 卸载卷须先拿到一次性审批回执，回执回传。把安全动作交给概率模型是不可接受的。
 - **`zero_trust_warroom` 与 `creator_paywall_hub` 全程是信号处理与密码学。** 它们不看内容语义，也就不会把内容语义交给任何第三方。
 - **10 个引擎全部走 Swift Concurrency actor 队列**，串行 / 分级调度并带并发内存锁：渲染任务不会把主线程或网页控制台拖死，也不会同时塞进两份模型权重把机器 OOM。
 
@@ -269,7 +269,7 @@ bash Scripts/build-release.sh --output dist --version 1.0.2 --build 4
 | `integrations/linger-skill` | 接入 Linger 一类 Agent 宿主的适配器 | 只经内核，不碰 socket |
 | `integrations/openclaw-skill` | 接入 OpenClaw 一类插件宿主的适配器 | 只经内核，不碰 socket |
 
-内核会在打开 socket 之前拒绝一个动作：`phantom_sentinel` / `lockdown`。节点上这一条是真实执行的 —— 清空剪贴板、卸载外挂卷、熄屏并锁定会话 —— 没有确认、没有冷却、没有撤销，而且它绕在引擎自身开关之前就会被命中。所以发送它是双重选择加入：`allowLockdown: true` **且** `PPX_BRIDGE_SECRET` 至少 16 个字符；被拒绝这件事会写进插件日志，让操作者看得见它发生过。同一条规则也管重试：只有当节点确实没收到请求时才重发，因为 `chrono_ark` 的 `seal` 与 `creator_paywall_hub` 的 `grant` 不幂等。
+内核会在打开 socket 之前拒绝一个动作：`phantom_sentinel` / `lockdown`。节点上这一条是真实执行的 —— 清空剪贴板、卸载外挂卷、熄屏并锁定会话 —— 但它只走一个漏斗：引擎开关、已配对设备白名单、30 秒冷却，不可逆的那一半还需要机主手机上的一次性 HMAC 审批。桥接仍然默认拒绝它，因为远程 Agent 宿主面前没有可以批准破坏性清扫的机主。所以发送它是双重选择加入：`allowLockdown: true` **且** `PPX_BRIDGE_SECRET` 至少 16 个字符；被拒绝这件事会写进插件日志，让操作者看得见它发生过。同一条规则也管重试：只有当节点确实没收到请求时才重发，因为 `chrono_ark` 的 `seal` 与 `creator_paywall_hub` 的 `grant` 不幂等。
 
 ```sh
 cd integrations/shared && npm install && npm test

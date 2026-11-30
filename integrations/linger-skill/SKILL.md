@@ -146,29 +146,25 @@ then the environment, then the safe default. / 优先级：`handoff` 参数，�
 ## Lockdown disclosure · 锁定披露
 
 `phantom_sentinel` is the one service this adapter refuses by default, and the refusal happens before
-any socket is opened. It is not a polite suggestion: the node really acts. `lockdown` clears the
-general pasteboard, unmounts volumes with `diskutil unmount` / `diskutil unmountDisk` (refusing the
-boot volume, never `--force`), sleeps the displays with `/usr/bin/pmset displaysleepnow` and locks the
-screen with `CGSession -suspend`. All of it is user-space, with no confirmation, no cooldown, no
-dry-run and no undo. / `phantom_sentinel` 是本适配器默认拒绝的那个服务，而且拒绝发生在任何 socket
-打开之前。这不是客气的建议：节点是真的动手。`lockdown` 会清空通用剪贴板、用
-`diskutil unmount` / `diskutil unmountDisk` 卸载卷（拒绝启动卷、绝不使用 `--force`）、用
-`/usr/bin/pmset displaysleepnow` 熄屏、用 `CGSession -suspend` 锁屏。全程用户态，
-没有确认、没有冷却、没有干跑、也没有撤销。
+any socket is opened. The node really acts: `lockdown` clears the general pasteboard, unmounts volumes
+with `diskutil unmount` / `diskutil unmountDisk` (refusing the boot volume, never `--force`), sleeps the
+displays with `/usr/bin/pmset displaysleepnow` and locks the screen with `CGSession -suspend`. All of it
+is user-space, and every trigger passes the node's own gate: engine switch → paired-device whitelist →
+30 s cooldown, with clipboard/unmount additionally deferred behind a one-shot HMAC approval on the
+owner's phone unless the owner enables the local emergency shortcut.
+/ `phantom_sentinel` 是本适配器默认拒绝的那个服务，而且拒绝发生在任何 socket 打开之前。节点是真的
+动手：`lockdown` 会清空通用剪贴板、用 `diskutil unmount` / `diskutil unmountDisk` 卸载卷（拒绝启动
+卷、绝不使用 `--force`）、用 `/usr/bin/pmset displaysleepnow` 熄屏、用 `CGSession -suspend` 锁屏。全程
+用户态，而且每次触发都要过节点自己的门控：引擎开关 → 配对白名单 → 30 秒冷却；清剪贴板/卸载卷还要
+额外等待机主手机上的一次性 HMAC 审批，除非机主显式开启本机紧急快捷。
 
 The trigger words the node acts on, and the only reason any of them appear in this card, are:
 `lockdown`, `lock`, `lock_all`, `sentinel`, `🔒`. / 节点会真的执行的触发词——它们出现在这张卡里
 也只是为了被拒绝——是：`lockdown`、`lock`、`lock_all`、`sentinel`、`🔒`。
 
-Two orderings inside the node are why a plugin must not rely on the node to protect itself:
-/ 节点内部有两处顺序，正是插件不能指望节点自我保护的原因：
-
-1. `invoke()` evaluates the lock trigger **before** it checks whether the engine is switched off, so an
-   HTTP call with `{"kind":"phantom_sentinel","action":"lock_all"}` locks the machine even with
-   `phantom_sentinel` disabled / `invoke()` 在检查引擎是否关闭**之前**就处理锁定触发词，
-   因此即使 `phantom_sentinel` 已关闭，一次 HTTP 调用照样锁整机
-2. `execute()` reaches the deterministic-lock branch before the paired-device whitelist gate
-   / `execute()` 在配对设备白名单门禁之前就进入确定性锁定分支
+The node's gate protects the Mac; the bridge adds a second, independent layer because a remote agent
+host has no owner in front of the machine to approve a destructive sweep.
+/ 节点的门控保护这台 Mac；桥接再加一层独立防线，因为远程 Agent 宿主面前没有可以批准破坏性清扫的机主。
 
 To run a lockdown on purpose you must satisfy both conditions, and this package adds no third way:
 / 若确有必要执行锁定，必须同时满足两个条件，本包不提供第三条路：
@@ -214,17 +210,17 @@ code 同时出现在返回值和日志行里。
 | --- | --- |
 | wire grammar, two separators, non-empty parts, grapheme budget | `Sources/PopopxMacNode/Models/MacNodeModels.swift:106-139` |
 | the ten `EngineKind` raw values | `Sources/PopopxMacNode/Models/MacNodeModels.swift:1207-1217` |
-| the single routing table both paths share | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2199-2328` |
+| the single routing table both paths share | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2305-2450` |
 | service aliases, canonicalised before validation | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2151-2170` |
-| `invoke()` locks before the engine switch | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2118-2123` |
-| real side effects: pasteboard, unmount, display sleep, screen lock | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5568-5576,5600-5615,5741-5780` |
+| one lockdown funnel: switch → whitelist → cooldown → approval | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5706-5808` |
+| real side effects: pasteboard, unmount, display sleep, screen lock | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5814-5822,5861-5872,6130-6145` |
 | executable route and its `{ kind, action, payload }` body | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3638-3645,3878-3882` |
 | diagnostic-only `/api/command` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3647-3654` |
 | loopback bind, fixed port, no WebSocket | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3244,3256,3292-3298` |
 | token: 24 random bytes, never persisted, `X-PPX-Token` or `?t=` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3224-3226,3704-3711` |
 | body truncated at 1 800 characters | `Sources/PopopxMacNode/Models/MacNodeModels.swift:1196-1200` |
-| lock triggers compared lowercased | `Sources/PopopxMacNode/Models/MacNodeModels.swift:98` |
-| the paired-device refusal wording | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2097-2108` |
+| lock triggers compared lowercased | `Sources/PopopxMacNode/Models/MacNodeModels.swift:99` |
+| the paired-device refusal wording | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2159-2170` |
 
 The kernel this card assumes: `@popopx/node-bridge` at `integrations/shared`. The policy gate is
 `assertSendable`, reached only through the barrel, so no call path can bypass it.

@@ -204,6 +204,10 @@ public actor NodeConsole: NodeConsoleFacade {
     private var resourcePolicy: ResourcePolicyCenter?
     private var deviceGate: OneShotApprovalGate?
     private var resourceGate: OneShotApprovalGate?
+    /// The sentinel's gate: one card per destructive lockdown, and the engine
+    /// redeems the approved receipt on the follow-up trigger. Its own gate so a
+    /// camera revoke can never cancel a pending lockdown approval.
+    private var sentinelGate: OneShotApprovalGate?
     /// The last frame pushed to the phone's discover stream. Compared as encoded
     /// JSON so a tick that changes nothing does not spam the paired session.
     private var lastCapabilitySummary = ""
@@ -1413,10 +1417,21 @@ public actor NodeConsole: NodeConsoleFacade {
         var receipt: String?
     }
 
-    /// Built once at `start()`. Both gates share one HMAC key file (the receipt is
+    /// Built once at `start()`. All gates share one HMAC key file (the receipt is
     /// domain-bound by its `kind`), and each has its own notifier so a card pushed
     /// for a file-scope approval cannot be replayed against a device capability.
     private func configureGovernance(from settings: NodeSettings) async {
+        // The sentinel's gate is handed to the engine even while the engine is
+        // switched off: installing it is wiring, not authorization — the engine
+        // still checks its own switch on every trigger.
+        if sentinelGate == nil {
+            let signer = OneShotApprovalSigner.loadOrCreate(at: AppPaths.oneShotApprovalKeyFile)
+            let gate = OneShotApprovalGate(signer: signer, notify: { [weak self] ticket in
+                await self?.deliverGovernanceCard(ticket, domain: "sentinel")
+            })
+            sentinelGate = gate
+            await engines.attachSentinelApprovalGate(gate)
+        }
         if deviceRegistry == nil {
             let signer = OneShotApprovalSigner.loadOrCreate(at: AppPaths.oneShotApprovalKeyFile)
             let deviceGate = OneShotApprovalGate(signer: signer, notify: { [weak self] ticket in
@@ -1784,13 +1799,14 @@ public actor NodeConsole: NodeConsoleFacade {
         }
         let payload = NodeJSON.decode(GovernancePhonePayload.self, from: Data(command.payload.utf8))
             ?? GovernancePhonePayload()
-        func status(ok: Bool, headline: String, detail: String, snapshot: DeviceRegistrySnapshot, policy: ResourcePolicySnapshot, frame: JSONValue? = nil) -> CommandResult {
+        func status(ok: Bool, headline: String, detail: String, snapshot: DeviceRegistrySnapshot, policy: ResourcePolicySnapshot, frame: JSONValue? = nil, extraMetrics: [String: JSONValue] = [:]) -> CommandResult {
             var metrics: [String: JSONValue] = [
                 "devices": .int(snapshot.devices.count),
                 "pending": .int(snapshot.pendingApprovals.count),
                 "policyPending": .int(policy.pendingApprovals.count),
                 "source": .string(source)
             ]
+            for (key, value) in extraMetrics { metrics[key] = value }
             if let frame { metrics["frame"] = frame }
             return CommandResult(
                 commandID: command.id,
@@ -1872,6 +1888,49 @@ public actor NodeConsole: NodeConsoleFacade {
                 return fail("缺少审批 ID 或回执 / approval id and receipt are required")
             }
             let domain = (payload.domain ?? "device").lowercased()
+            if domain == "sentinel" {
+                guard let sentinelGate else {
+                    return fail("哨兵审批未装配 / sentinel approval is not assembled")
+                }
+                let state: OneShotApprovalState
+                do {
+                    state = try await sentinelGate.decide(id: id, verb: action, receipt: receipt)
+                } catch {
+                    return fail((error as? OneShotApprovalError)?.description ?? String(describing: error))
+                }
+                var detail = "领域 / domain: \(domain) · \(state.rawValue)"
+                var metrics: [String: JSONValue] = [
+                    "domain": .string(domain),
+                    "approvalState": .string(state.rawValue)
+                ]
+                if state == .approved {
+                    // The card was minted for a deferred destructive sweep, so an
+                    // approval is also the instruction to run exactly that sweep.
+                    // The engine recomputes kind/target/digest and consumes the
+                    // receipt, so this replay can execute at most once, and a
+                    // config change since the card invalidates it.
+                    let execution = await engines.invoke(
+                        .phantomSentinel,
+                        action: "lockdown",
+                        payload: [
+                            "approvalId": .string(id),
+                            "approvalReceipt": .string(receipt)
+                        ]
+                    )
+                    detail += "\n执行 / execution: \(execution.headline)"
+                    metrics["sentinelAccepted"] = execution.metrics["accepted"] ?? .null
+                    metrics["sentinelExecuted"] = execution.metrics["executed"] ?? .null
+                    metrics["sentinelRefusal"] = execution.metrics["refusal"] ?? .null
+                }
+                let snapshot = await registry.snapshot()
+                let policy = await center.snapshot()
+                return status(
+                    ok: true,
+                    headline: action == "approve" ? "审批已批准 / approval granted" : "审批已拒绝 / approval denied",
+                    detail: detail,
+                    snapshot: snapshot, policy: policy, extraMetrics: metrics
+                )
+            }
             do {
                 if domain == "policy" {
                     _ = try await center.decideAccess(id: id, verb: action, receipt: receipt)
@@ -4480,10 +4539,22 @@ final class NodeModel: ObservableObject {
     private static func buildStack() -> (console: NodeConsole, server: LocalWebConsoleServer) {
         let hub = ConsoleEventHub.shared
         let settings = SettingsStore.shared
+        let bridge = MacNodePopopxBridge(settings: settings, hub: hub)
+        // The sentinel re-asks the bridge on every trigger whether the sender is
+        // still paired, so revoking a device takes effect immediately instead of
+        // trusting the `authenticated` flag stamped at admission time.
+        let engines = TenBusinessEngines(
+            settings: settings,
+            hub: hub,
+            pairedDeviceAllowlist: { [weak bridge] publicKey in
+                guard let bridge else { return false }
+                return await bridge.isPairedDevice(publicKey: publicKey)
+            }
+        )
         let console = NodeConsole(
             environment: NodeEnvironment(),
-            signaling: MacNodePopopxBridge(settings: settings, hub: hub),
-            engines: TenBusinessEngines(settings: settings, hub: hub),
+            signaling: bridge,
+            engines: engines,
             settings: settings,
             hub: hub
         )

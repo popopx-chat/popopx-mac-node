@@ -93,9 +93,9 @@ console.log(outcome.line, outcome.result?.ok);
 为空时落到 `unsupported` 的那些分支；桥接侧从不接受空 action，所以它更早拒绝，并且给出名字。
 
 `phantom_sentinel lockdown` 是唯一的拒绝项，因为只有它对身体动手：清空剪贴板、卸载卷、让显示器休眠、挂起
-登录会话，而且没有确认、没有冷却、没有撤销。`assertSendable` 在任何 socket 存在之前就拒绝它，除非调用方同时
-给出 `allowLockdown: true` **和** 一个至少 16 字符的 `secret`（`PPX_BRIDGE_SECRET`）。开启之前请先读
-契约第 7 节。
+登录会话。节点对每次触发都过引擎开关、配对白名单与 30 秒冷却，并把破坏性的一半（清剪贴板、卸载卷）推迟到
+机主手机端的一次性审批之后；桥接仍在任何 socket 存在之前就拒绝它，除非调用方同时给出 `allowLockdown: true`
+**和** 一个至少 16 字符的 `secret`（`PPX_BRIDGE_SECRET`）。开启之前请先读契约第 7 节。
 
 ## 调用控制台
 

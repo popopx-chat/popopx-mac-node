@@ -1302,6 +1302,16 @@ public actor MacNodePopopxBridge: NodeSignaling {
         return activeDevices().map { $0.modelDevice }
     }
 
+    /// Answers "is this key on the whitelist *right now*". The sentinel asks on
+    /// every lockdown trigger, so a revoked device loses authority on the next
+    /// press even while its SMP connection is still open.
+    public func isPairedDevice(publicKey: String) async -> Bool {
+        await bootstrap()
+        let probe = publicKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !probe.isEmpty else { return false }
+        return activeDevices().contains { Digest.matches($0.publicKey, probe) }
+    }
+
     public func revokeDevice(publicKey: String) async {
         await bootstrap()
         guard let index = devices.firstIndex(where: { Digest.matches($0.publicKey, publicKey) }) else {

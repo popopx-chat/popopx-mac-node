@@ -99,9 +99,10 @@ accepts an empty action, so it refuses them earlier and with a name.
 
 `phantom_sentinel lockdown` is the only denial, because it is the only action that physically acts on
 the machine: it clears the pasteboard, unmounts volumes, puts the display to sleep and suspends the
-session, and it does so with no confirmation, no cooldown and no undo. `assertSendable` refuses it
-before a socket exists unless the caller passes `allowLockdown: true` **and** a `secret` of at least 16
-characters (`PPX_BRIDGE_SECRET`). Read CONTRACT section 7 before turning it on.
+session. The node gates every trigger by engine switch, paired-device whitelist and a 30 s cooldown,
+and defers the destructive half (clipboard, unmount) behind a one-shot phone approval; the bridge
+still refuses it before a socket exists unless the caller passes `allowLockdown: true` **and** a
+`secret` of at least 16 characters (`PPX_BRIDGE_SECRET`). Read CONTRACT section 7 before turning it on.
 
 ## Calling the console
 

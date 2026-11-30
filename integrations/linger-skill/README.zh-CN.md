@@ -115,7 +115,7 @@ emoji 都算 1，而不是 JavaScript 会报出的 2 或 4 个 UTF-16 单元（`
 这一行只是内部表示。真正执行只走那条确实能驱动引擎的路由：`POST /api/engine/invoke`，请求体
 `{ kind, action, payload }`，其中 `payload` 必须是 JSON 对象，因为节点按字典解码
 （`LocalWebConsoleServer.swift:3638-3645,3878-3882`）。`POST /api/command` 只用于诊断，本包从不用它：
-它的引擎调用会被节点的配对白名单门禁拒绝（`TenBusinessEngines.swift:2097-2108`），原文是
+它的引擎调用会被节点的配对白名单门禁拒绝（`TenBusinessEngines.swift:2159-2170`），原文是
 `Refused: the sender key is not on the paired-device whitelist.`
 
 并发与重试沿用节点的节奏，而不是再造一个调度器（`../CONTRACT.zh-CN.md` §8）：每个节点缓存一个客户端，因此
@@ -152,20 +152,17 @@ emoji 都算 1，而不是 JavaScript 会报出的 2 或 4 个 UTF-16 单元（`
 `phantom_sentinel` 是本适配器默认拒绝的那个服务。节点是真的要动手：`lockdown` 会清空通用剪贴板、用
 `diskutil unmount` / `diskutil unmountDisk` 卸载卷（拒绝启动卷、绝不使用 `--force`）、用
 `/usr/bin/pmset displaysleepnow` 熄屏、用 `CGSession -suspend` 锁屏
-（`TenBusinessEngines.swift:5568-5576,5600-5615,5741-5780`）。全程用户态，而且没有确认、没有冷却、没有
-干跑、没有撤销：`lastLockAt` 只被写入和展示，从不作为节流依据（`:5636-5638,5692`）。
+（`TenBusinessEngines.swift:5814-5822,5810-5872,6130-6145`）。全程用户态，而且每次触发都走同一个
+漏斗：引擎开关 → 配对白名单 → 30 秒冷却（`TenBusinessEngines.swift:5706-5746,5966-5975`）；清剪贴板与
+卸载卷还要等待机主手机上的一次性 HMAC 审批，除非显式开启本机紧急快捷
+（`TenBusinessEngines.swift:5752-5808`）。
 
-节点内部有两处顺序，正是"必须由插件来说不"的原因：
-
-* `invoke()` 在检查该引擎是否被关闭**之前**就处理锁定触发词，因此即使引擎已关闭，对
-  `/api/engine/invoke` 发送 `{"kind":"phantom_sentinel","action":"lock_all"}` 照样锁整机
-  （`TenBusinessEngines.swift:2118-2123`，触发词见 `MacNodeModels.swift:98`）
-* `execute()` 在配对设备白名单门禁之前就进入确定性锁定分支（`:2059-2075`、`:2097`）
+桥接仍然拒绝它，因为远程 Agent 宿主面前没有可以批准破坏性那一半的机主。
 
 所以，凡规范名是 `lockdown`、`lock`、`lock_all`、`sentinel`、`🔒` 的动作，都在任何 socket 打开之前被拒绝，
 除非操作者把 `allowLockdown: true` **并且**出示至少 16 字符的插件共享密钥（`PPX_BRIDGE_SECRET`）。对应的
 code 是 `lockdownDenied` 与 `secretRequired`；每一次拒绝都带规范行与开关状态写进日志；`status`（别名
-`probe`）保持可用，因为它只出报告（`:5678-5710`）。
+`probe`）保持可用，因为它只出报告（`TenBusinessEngines.swift:6018-6070`）。
 
 请注意这处不对称，因为它是宿主最容易读错的地方：`sentinel` 与 `lockdown` 是合法的**服务**别名，而
 `lockdown`、`lock`、`lock_all`、`sentinel`、`🔒` 是该服务被屏蔽的**动作**。`phantom_sentinel status` 能跑；
@@ -270,17 +267,17 @@ node --input-type=module -e 'const {NodeBridge}=await import("@popopx/node-bridg
 | --- | --- |
 | wire grammar, two separators, non-empty parts, grapheme budget | `Sources/PopopxMacNode/Models/MacNodeModels.swift:106-139` |
 | the ten `EngineKind` raw values | `Sources/PopopxMacNode/Models/MacNodeModels.swift:1207-1217` |
-| the single routing table both paths share | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2199-2328` |
+| the single routing table both paths share | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2305-2450` |
 | service aliases, canonicalised before validation | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2151-2170` |
-| `invoke()` locks before the engine switch | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2118-2123` |
-| real side effects: pasteboard, unmount, display sleep, screen lock | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5568-5576,5600-5615,5741-5780` |
+| one lockdown funnel: switch → whitelist → cooldown → approval | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5706-5808` |
+| real side effects: pasteboard, unmount, display sleep, screen lock | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5814-5822,5861-5872,6130-6145` |
 | executable route and its `{ kind, action, payload }` body | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3638-3645,3878-3882` |
 | diagnostic-only `/api/command` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3647-3654` |
 | loopback bind, fixed port, no WebSocket | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3244,3256,3292-3298` |
 | token: 24 random bytes, never persisted, `X-PPX-Token` or `?t=` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3224-3226,3704-3711` |
 | body truncated at 1 800 characters | `Sources/PopopxMacNode/Models/MacNodeModels.swift:1196-1200` |
-| lock triggers compared lowercased | `Sources/PopopxMacNode/Models/MacNodeModels.swift:98` |
-| the paired-device refusal wording | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2097-2108` |
+| lock triggers compared lowercased | `Sources/PopopxMacNode/Models/MacNodeModels.swift:99` |
+| the paired-device refusal wording | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2159-2170` |
 
 ---
 

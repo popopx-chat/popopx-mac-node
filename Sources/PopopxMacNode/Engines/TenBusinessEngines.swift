@@ -1948,6 +1948,18 @@ public actor TenBusinessEngines: NodeEngines {
     private let settings: SettingsStore
     private let hub: ConsoleEventHub
     private let gate: ENGRenderGate
+    /// The one-shot gate a lockdown redeems before an irreversible step. Set by
+    /// the composition root through `attachSentinelApprovalGate`; while it is
+    /// nil the engine fails closed (destructive steps are deferred, never run).
+    private var sentinelApprovalGate: OneShotApprovalGate?
+    /// Answers "is this key on the paired-device whitelist *right now*". The
+    /// bridge already admits only paired contacts, but the engine re-asks so a
+    /// hand-built `NodeCommand` cannot skip the second gate.
+    private let pairedDeviceAllowlist: (@Sendable (String) async -> Bool)?
+    /// Where engine ledgers live. Defaults to `AppPaths.ledger`; tests point it
+    /// at a temporary directory so a lockdown drill never writes into the
+    /// owner's real audit trail.
+    private let ledgerDirectory: URL
     private var runtimeState: [String: EngineRuntime] = [:]
     private var cachedProfile: MacHardwareProfile?
     private var cachedPlan: ModelPlan?
@@ -1956,9 +1968,11 @@ public actor TenBusinessEngines: NodeEngines {
     private var bootstrapped = false
     private let processStart = Date()
 
-    private let runtimeLedgerURL = AppPaths.ledger.appendingPathComponent("engines.json")
-    private let paywallLedgerURL = AppPaths.ledger.appendingPathComponent("paywall.json")
-    private let meshInboxURL = AppPaths.ledger.appendingPathComponent("mesh_inbox.json")
+    private var runtimeLedgerURL: URL { ledgerDirectory.appendingPathComponent("engines.json") }
+    private var paywallLedgerURL: URL { ledgerDirectory.appendingPathComponent("paywall.json") }
+    private var meshInboxURL: URL { ledgerDirectory.appendingPathComponent("mesh_inbox.json") }
+    private var lockdownLedgerURL: URL { ledgerDirectory.appendingPathComponent("lockdown.json") }
+    private var vaultLedgerURL: URL { ledgerDirectory.appendingPathComponent("vaults.json") }
 
     /// One authorised file the Shadow Chief of Staff may quote.
     private struct WorkspaceFile {
@@ -1995,10 +2009,26 @@ public actor TenBusinessEngines: NodeEngines {
         let removable: Bool
     }
 
-    public init(settings: SettingsStore = .shared, hub: ConsoleEventHub = .shared) {
+    public init(
+        settings: SettingsStore = .shared,
+        hub: ConsoleEventHub = .shared,
+        gate: OneShotApprovalGate? = nil,
+        pairedDeviceAllowlist: (@Sendable (String) async -> Bool)? = nil,
+        ledgerDirectory: URL? = nil
+    ) {
         self.settings = settings
         self.hub = hub
         self.gate = ENGRenderGate(maxLightConcurrent: 2)
+        self.sentinelApprovalGate = gate
+        self.pairedDeviceAllowlist = pairedDeviceAllowlist
+        self.ledgerDirectory = ledgerDirectory ?? AppPaths.ledger
+    }
+
+    /// Installs the gate the sentinel redeems before an irreversible step. Kept
+    /// separate from `init` because the gate's notifier needs the signalling
+    /// stack, which is assembled around this engine.
+    public func attachSentinelApprovalGate(_ gate: OneShotApprovalGate) async {
+        sentinelApprovalGate = gate
     }
 
     // MARK: Bootstrap
@@ -2078,23 +2108,27 @@ public actor TenBusinessEngines: NodeEngines {
 
     /// The SMP entry point.
     ///
-    /// Order matters here: the deterministic lock check runs before the engine
-    /// switch check and before anything that could await a model, because the
-    /// brief's promise is that 🔒 from the owner's phone acts instantly even
-    /// while the node is mid-render or has the model stack unloaded.
+    /// The deterministic lock is routed here first so it never depends on
+    /// `serviceId` resolution or anything that could await a model. That is a
+    /// routing decision, not an authorization: `performSentinelLockdown` still
+    /// runs ① engine switch → ② paired allowlist → ③ debounce/approval before
+    /// it touches a single local resource, and the pairing gate is no longer
+    /// skipped for this path.
     public func execute(_ command: NodeCommand) async -> CommandResult {
         await bootstrap()
         if command.isDeterministicLock {
             let document = await settings.current()
-            guard document.isEnabled(.phantomSentinel) else {
-                return CommandResult.failure(
-                    .phantomSentinel,
-                    "Phantom Sentinel is switched off; the lock trigger was refused. Enable it in wizard step 3.",
-                    commandID: command.id
-                )
-            }
             let result = await tracked(.phantomSentinel, action: "lockdown", commandID: command.id) {
-                await self.lockdown(trigger: command.action.isEmpty ? "🔒" : command.action, document: document)
+                await self.performSentinelLockdown(
+                    SentinelLockdownInvocation(
+                        trigger: command.action.isEmpty ? "🔒" : command.action,
+                        caller: .pairedDevice(publicKey: command.senderPublicKey),
+                        authenticated: command.authenticated,
+                        payload: command.jsonPayload,
+                        commandID: command.id
+                    ),
+                    document: document
+                )
             }
             var stamped = result
             stamped.deterministic = true
@@ -2135,7 +2169,13 @@ public actor TenBusinessEngines: NodeEngines {
             )
         }
         return await tracked(kind, action: command.action, commandID: command.id) {
-            await self.dispatch(kind, action: command.action, payload: command.jsonPayload, commandID: command.id)
+            await self.dispatch(
+                kind,
+                action: command.action,
+                payload: command.jsonPayload,
+                commandID: command.id,
+                caller: .pairedDevice(publicKey: command.senderPublicKey)
+            )
         }
     }
 
@@ -2143,16 +2183,34 @@ public actor TenBusinessEngines: NodeEngines {
     public func invoke(_ kind: EngineKind, action: String, payload: [String: JSONValue]) async -> CommandResult {
         await bootstrap()
         let document = await settings.current()
-        if kind == .phantomSentinel, NodeWire.lockTriggers.contains(action.lowercased()) || action.isEmpty {
+        if kind == .phantomSentinel, Self.isSentinelLockdown(action) {
+            // A route, not an authorization — the one funnel re-checks the
+            // engine switch first, then the console principal, then the
+            // debounce and the approval gate.
             return await tracked(kind, action: "lockdown", commandID: nil) {
-                await self.lockdown(trigger: "🔒", document: document)
+                await self.performSentinelLockdown(
+                    SentinelLockdownInvocation(
+                        trigger: action.isEmpty ? "🔒" : action,
+                        caller: .localConsole,
+                        authenticated: true,
+                        payload: .object(payload),
+                        commandID: nil
+                    ),
+                    document: document
+                )
             }
         }
         guard document.isEnabled(kind) else {
             return disabledResult(kind, commandID: nil, revision: document.revision)
         }
         return await tracked(kind, action: action, commandID: nil) {
-            await self.dispatch(kind, action: action, payload: .object(payload), commandID: nil)
+            await self.dispatch(
+                kind,
+                action: action,
+                payload: .object(payload),
+                commandID: nil,
+                caller: .localConsole
+            )
         }
     }
 
@@ -2163,12 +2221,12 @@ public actor TenBusinessEngines: NodeEngines {
 
     public func recentLockdowns() async -> [LockdownReceipt] {
         await bootstrap()
-        return Self.readLockdowns(limit: 24)
+        return readLockdownLedger(limit: 24)
     }
 
     public func recentVaults() async -> [TimelockEnvelope] {
         await bootstrap()
-        return Self.readVaults(limit: 32)
+        return readVaultLedger(limit: 32)
     }
 
     // MARK: Routing
@@ -2202,6 +2260,26 @@ public actor TenBusinessEngines: NodeEngines {
         return trimmed.replacingOccurrences(of: " ", with: "_")
     }
 
+    /// Spellings that mean "lock everything down". `drill` is the console's
+    /// button label for a real receipt-producing run; it goes through the exact
+    /// same gate stack as a panic trigger.
+    private static func isSentinelLockdown(_ raw: String) -> Bool {
+        let action = normalisedAction(raw)
+        return ["", "lockdown", "lock", "lock_all", "sentinel", "drill", "🔒"].contains(action)
+    }
+
+    /// One lockdown trigger, from either entry point, after the transport has
+    /// said who sent it.
+    private struct SentinelLockdownInvocation {
+        let trigger: String
+        let caller: SentinelCaller
+        /// `true` only when the bridge verified the sender key. The engine never
+        /// infers it from `caller`.
+        let authenticated: Bool
+        let payload: JSONValue
+        let commandID: String?
+    }
+
     private func disabledResult(_ kind: EngineKind, commandID: String?, revision: Int) -> CommandResult {
         CommandResult(
             commandID: commandID,
@@ -2228,7 +2306,8 @@ public actor TenBusinessEngines: NodeEngines {
         _ kind: EngineKind,
         action raw: String,
         payload: JSONValue,
-        commandID: String?
+        commandID: String?,
+        caller: SentinelCaller
     ) async -> CommandResult {
         let action = Self.normalisedAction(raw)
         switch kind {
@@ -2308,7 +2387,16 @@ public actor TenBusinessEngines: NodeEngines {
             let document = await settings.current()
             switch action {
             case "", "lockdown", "lock", "lock_all", "sentinel", "🔒":
-                return await lockdown(trigger: raw.isEmpty ? "🔒" : raw, document: document)
+                return await performSentinelLockdown(
+                    SentinelLockdownInvocation(
+                        trigger: raw.isEmpty ? "🔒" : raw,
+                        caller: caller,
+                        authenticated: true,
+                        payload: payload,
+                        commandID: commandID
+                    ),
+                    document: document
+                )
             case "status", "probe":
                 return await sentinelStatus(document: document, commandID: commandID)
             default:
@@ -5589,7 +5677,7 @@ public actor TenBusinessEngines: NodeEngines {
 
     // MARK: - Engine 7 · phantom_sentinel
 
-    /// The deterministic lockdown.
+    /// The deterministic lockdown, behind the full gate stack.
     ///
     /// Contract, restated in code: no model, no model-shaped await, no
     /// `URLSession AI` call, nothing that can block on inference. Every step here
@@ -5599,17 +5687,132 @@ public actor TenBusinessEngines: NodeEngines {
     /// only ever used as an opaque trigger label — it is never interpolated into a
     /// shell command, and `osascript` is not used at all, because AppleScript
     /// string interpolation from a remote message is a code-execution path.
-    private func lockdown(trigger: String, document: NodeSettings) async -> CommandResult {
+    ///
+    /// Authorization order, enforced here and only here so `execute` and `invoke`
+    /// cannot drift apart:
+    ///
+    ///   ① the engine is explicitly enabled (settings document, not the ledger);
+    ///   ② the caller is on the paired-device whitelist (the console is the
+    ///      owner at the machine behind the loopback bearer token);
+    ///   ③ the cooldown debounce — skipped only when the owner's one-shot
+    ///      approval is being redeemed, because that is consent, not a stray
+    ///      trigger;
+    ///   ④ irreversible steps (`clear_clipboard`, `unmount_volume`) run only
+    ///      under a consumed one-shot approval or the owner's explicit
+    ///      emergency shortcut. Otherwise they are deferred and a card is minted.
+    ///
+    /// A refused trigger touches nothing: no clipboard, no volume, no webhook,
+    /// no ledger row, no debounce arm.
+    private func performSentinelLockdown(
+        _ request: SentinelLockdownInvocation,
+        document: NodeSettings
+    ) async -> CommandResult {
         let watch = Stopwatch()
         var steps: [StepTiming] = []
-        let label = String(trigger.prefix(24))
+        let label = String(request.trigger.prefix(24))
+        let config = document.sentinel
+        let startedAt = Date()
+        let cooldownRemaining = Self.sentinelCooldownRemaining(
+            lastLockAt: config.lastLockAt,
+            cooldownSeconds: config.cooldownSeconds,
+            now: startedAt
+        )
+        let claim = SentinelApprovalClaim(payload: request.payload)
+
+        // ① Engine switch. Read from the document on every trigger so a switch
+        //    flipped in the console takes effect before the next press.
+        guard document.isEnabled(.phantomSentinel) else {
+            return await sentinelRefusal(.engineDisabled, request: request, cooldownRemaining: cooldownRemaining)
+        }
+        // ② Paired-device whitelist. The provider is asked on every trigger; a
+        //    missing provider fails closed instead of trusting `authenticated`.
+        var allowlisted = true
+        if case .pairedDevice(let publicKey) = request.caller {
+            if let provider = pairedDeviceAllowlist {
+                allowlisted = await provider(publicKey)
+            } else {
+                allowlisted = false
+            }
+        }
+        if let refusal = SentinelLockdownPolicy.preflight(
+            engineEnabled: true,
+            caller: request.caller.kind,
+            authenticated: request.authenticated,
+            allowlisted: allowlisted,
+            cooldownRemainingSeconds: Int(cooldownRemaining.rounded(.up)),
+            approvalPresented: claim != nil
+        ) {
+            return await sentinelRefusal(refusal, request: request, cooldownRemaining: cooldownRemaining)
+        }
+
+        let targets = await sentinelUnmountTargets(configured: config.unmountPaths)
+        let configuredIrreversible: [SentinelLockdownAction] =
+            (config.clipboardClear ? [.clearClipboard] : []) + (targets.isEmpty ? [] : [.unmountVolume])
+
+        // ③b Redeem the owner's approval, if one was carried in. A presented-
+        //     and-invalid receipt refuses the whole trigger; it never degrades
+        //     into "execute the reversible half and hope".
+        var authorization: OneShotAuthorization?
+        if let claim, !configuredIrreversible.isEmpty, !config.emergencyLocalShortcut {
+            guard let approvalGate = sentinelApprovalGate else {
+                return await sentinelRefusal(.approvalUnavailable, request: request, cooldownRemaining: cooldownRemaining)
+            }
+            do {
+                authorization = try await approvalGate.authorize(
+                    id: claim.id,
+                    receipt: claim.receipt,
+                    kind: SentinelLockdownApproval.kind,
+                    target: SentinelLockdownApproval.target(configuredIrreversible),
+                    digest: SentinelLockdownApproval.digest(
+                        actions: configuredIrreversible,
+                        configuredUnmountPaths: config.unmountPaths
+                    )
+                )
+            } catch {
+                let detail = (error as? OneShotApprovalError)?.description ?? String(describing: error)
+                return await sentinelRefusal(.approvalInvalid(detail), request: request, cooldownRemaining: cooldownRemaining)
+            }
+        }
+
+        let plan = SentinelLockdownPolicy.plan(
+            clipboardClear: config.clipboardClear,
+            unmountTargetCount: targets.count,
+            lockScreen: config.lockScreen,
+            sleepDisplays: config.sleepDisplays,
+            emergencyShortcut: config.emergencyLocalShortcut,
+            approvalAuthorized: authorization != nil
+        )
+
+        // ③c The card the owner approves on the phone. Only irreversible steps
+        //     are deferred, so a card is minted only when one exists.
+        var approvalError: String?
+        var pendingApprovalID: String?
+        if plan.needsApproval, let approvalGate = sentinelApprovalGate {
+            do {
+                let ticket = try await approvalGate.request(
+                    kind: SentinelLockdownApproval.kind,
+                    target: SentinelLockdownApproval.target(plan.deferred),
+                    digest: SentinelLockdownApproval.digest(
+                        actions: plan.deferred,
+                        configuredUnmountPaths: config.unmountPaths
+                    ),
+                    title: "哨兵闭锁审批 · Phantom Sentinel lockdown",
+                    detail: "不可逆动作等待主人一次性批准 / irreversible lockdown steps await the owner's one-shot approval\n触发 / trigger: \(label)\n动作 / actions: \(SentinelLockdownApproval.target(plan.deferred))"
+                )
+                pendingApprovalID = ticket.id
+            } catch {
+                approvalError = (error as? OneShotApprovalError)?.description ?? String(describing: error)
+            }
+        } else if plan.needsApproval {
+            approvalError = SentinelLockdownRefusal.approvalUnavailable.detail
+        }
 
         // 1. Clipboard. MainActor hop because NSPasteboard is main-thread only;
         //    this is the one await in the path that touches AppKit, and it is a
         //    synchronous AppKit call with no I/O.
         var clipboardCleared = false
         #if canImport(AppKit)
-        if document.sentinel.clipboardClear {
+        if plan.execute.contains(.clearClipboard) {
             clipboardCleared = await MainActor.run {
                 // clearContents returns the pasteboard change count, not a
                 // success flag; the call itself has no failure path.
@@ -5618,39 +5821,49 @@ public actor TenBusinessEngines: NodeEngines {
             }
         }
         #endif
-        steps.append(StepTiming(name: "clipboard", milliseconds: watch.elapsedMs, outcome: clipboardCleared ? "cleared" : "skipped/refused"))
+        steps.append(StepTiming(
+            name: "clipboard",
+            milliseconds: watch.elapsedMs,
+            outcome: clipboardCleared
+                ? "cleared"
+                : (plan.deferred.contains(.clearClipboard) ? "deferred: approval required" : "skipped/refused")
+        ))
 
-        // 2. Unmount the configured (or any removable) external volumes.
-        let targets = await sentinelUnmountTargets(configured: document.sentinel.unmountPaths)
+        // 2. Unmount the configured (or any removable) external volumes — only
+        //    when the plan permits it.
         var unmounted: [String] = []
         var mountFailures: [String] = []
-        for target in targets {
-            let outcome = await unmount(volume: target)
-            if outcome.unmounted {
-                unmounted.append(target.mount)
-            } else {
-                mountFailures.append("\(target.mount): \(outcome.note)")
+        if plan.execute.contains(.unmountVolume) {
+            for target in targets {
+                let outcome = await unmount(volume: target)
+                if outcome.unmounted {
+                    unmounted.append(target.mount)
+                } else {
+                    mountFailures.append("\(target.mount): \(outcome.note)")
+                }
             }
         }
         steps.append(StepTiming(
             name: "unmount",
             milliseconds: watch.elapsedMs,
-            outcome: "\(unmounted.count) down, \(mountFailures.count) failed of \(targets.count)"
+            outcome: plan.deferred.contains(.unmountVolume)
+                ? "deferred: approval required (\(targets.count) target(s))"
+                : "\(unmounted.count) down, \(mountFailures.count) failed of \(targets.count)"
         ))
 
         // 3. Home-automation / presence webhook, signed, best effort.
-        let webhook = await postLockdownWebhook(config: document.sentinel, trigger: label)
+        let webhook = await postLockdownWebhook(config: config, trigger: label)
         steps.append(StepTiming(name: "webhook", milliseconds: watch.elapsedMs, outcome: webhook.outcome))
 
         // 4. Displays, then the screen lock. Both are fixed argument vectors to
         //    absolute launch paths; the trigger text never reaches them.
         var displaysSlept = false
-        if document.sentinel.sleepDisplays, FileManager.default.isExecutableFile(atPath: "/usr/bin/pmset") {
+        if plan.execute.contains(.sleepDisplay), FileManager.default.isExecutableFile(atPath: "/usr/bin/pmset") {
             displaysSlept = await Shell.runAbsolute(launchPath: "/usr/bin/pmset", ["displaysleepnow"], timeout: 4).succeeded
             steps.append(StepTiming(name: "displays", milliseconds: watch.elapsedMs, outcome: displaysSlept ? "slept" : "rejected"))
         }
         var screenLocked = false
-        if document.sentinel.lockScreen {
+        if plan.execute.contains(.lockScreen) {
             let cgSession = "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession"
             if FileManager.default.isExecutableFile(atPath: cgSession) {
                 screenLocked = await Shell.runAbsolute(launchPath: cgSession, ["-suspend"], timeout: 6).succeeded
@@ -5658,6 +5871,8 @@ public actor TenBusinessEngines: NodeEngines {
             steps.append(StepTiming(name: "screen", milliseconds: watch.elapsedMs, outcome: screenLocked ? "locked" : "CGSession unavailable"))
         }
 
+        // The trigger was accepted: it arms the debounce and leaves a receipt,
+        // including the irreversible steps it withheld and why.
         let elapsed = watch.elapsedMs
         let receipt = LockdownReceipt(
             trigger: label,
@@ -5670,59 +5885,153 @@ public actor TenBusinessEngines: NodeEngines {
             webhookTarget: webhook.target,
             elapsedMs: elapsed,
             modelInvolved: false,
-            triggeredAt: Date()
+            triggeredAt: startedAt,
+            caller: request.caller.kind.rawValue,
+            deferredActions: plan.deferred.map(\.rawValue),
+            approvalID: authorization?.id,
+            emergencyShortcut: config.emergencyLocalShortcut
         )
-        var ledger = Self.readLockdowns(limit: 200)
+        var ledger = readLockdownLedger(limit: 200)
         ledger.append(receipt)
-        _ = ENGFiles.writeJSON(Array(ledger.suffix(200)), to: AppPaths.lockdownLedgerFile)
-        let triggeredAt = receipt.triggeredAt
+        _ = ENGFiles.writeJSON(Array(ledger.suffix(200)), to: lockdownLedgerURL)
         await settings.mutate { document in
-            document.sentinel.lastLockAt = triggeredAt
+            document.sentinel.lastLockAt = startedAt
+        }
+        if plan.executesIrreversible, let approvalGate = sentinelApprovalGate {
+            // Whatever earlier cards are still pending must not authorize a
+            // second destructive sweep after this one.
+            _ = await approvalGate.cancelPending(kindPrefix: SentinelLockdownApproval.kind)
         }
 
         let timings = steps.map { "\($0.name) \($0.milliseconds) ms (\($0.outcome))" }.joined(separator: " · ")
+        let deferredLine = plan.deferred.isEmpty
+            ? ""
+            : "\n⏸ 已暂缓 Deferred (需要手机一次性审批 / needs a one-shot phone approval): \(plan.deferred.map(\.rawValue).joined(separator: ", "))"
+                + (approvalError.map { "\n   ⚠︎ \($0)" } ?? "")
         let body = """
         触发 Trigger: \(label) — 状态机直达，无大模型参与 (deterministic path, 0 model calls)
+        来源 Caller: \(request.caller.kind.rawValue)
         总耗时 Elapsed: \(elapsed) ms
 
-        1. 剪贴板 Clipboard: \(document.sentinel.clipboardClear ? (clipboardCleared ? "已清空 cleared" : "未能清空 not cleared") : "按设置跳过 skipped by config")
-        2. 卸载 Unmounted: \(unmounted.isEmpty ? (targets.isEmpty ? "无外部卷 none mounted" : "无成功 none succeeded") : unmounted.joined(separator: ", "))
+        1. 剪贴板 Clipboard: \(clipboardCleared ? "已清空 cleared" : (plan.deferred.contains(.clearClipboard) ? "已暂缓 deferred — 等待审批 approval required" : "按设置跳过 skipped by config"))
+        2. 卸载 Unmounted: \(plan.deferred.contains(.unmountVolume) ? "已暂缓 deferred — 等待审批 approval required" : (unmounted.isEmpty ? (targets.isEmpty ? "无外部卷 none mounted" : "无成功 none succeeded") : unmounted.joined(separator: ", ")))
         \(mountFailures.isEmpty ? "" : "   失败 Failed: " + mountFailures.joined(separator: "; "))
         3. 通知 Webhook: \(webhook.outcome)
-        4. 屏幕 Screen: \(document.sentinel.lockScreen ? (screenLocked ? "已锁定 locked" : "锁定命令未成功 — CGSession not found on this macOS") : "按设置跳过 skipped by config")\(displaysSlept ? " + 显示器睡眠 displays slept" : "")
-
+        4. 屏幕 Screen: \(plan.execute.contains(.lockScreen) ? (screenLocked ? "已锁定 locked" : "锁定命令未成功 — CGSession not found on this macOS") : "按设置跳过 skipped by config")\(displaysSlept ? " + 显示器睡眠 displays slept" : "")
+        \(deferredLine)
         计时 Timings: \(timings)
         审计 Receipt appended to ledger/lockdown.json (\(ledger.count) rows).
         """
         let acted = clipboardCleared || screenLocked || !unmounted.isEmpty || displaysSlept
+        var metrics: [String: JSONValue] = [
+            "elapsedMs": .int(elapsed),
+            "clipboardCleared": .bool(clipboardCleared),
+            "unmounted": .int(unmounted.count),
+            "mountFailures": .int(mountFailures.count),
+            "screenLocked": .bool(screenLocked),
+            "displaysSlept": .bool(displaysSlept),
+            "webhookStatus": webhook.status.map { JSONValue.int($0) } ?? .null,
+            "modelInvolved": .bool(false),
+            "steps": .int(steps.count),
+            "accepted": .bool(true),
+            "executed": .bool(acted),
+            "caller": .string(request.caller.kind.rawValue),
+            "approvalRequired": .bool(plan.needsApproval),
+            "deferredActions": .int(plan.deferred.count),
+            "emergencyShortcut": .bool(config.emergencyLocalShortcut)
+        ]
+        if let authorization {
+            metrics["approvalID"] = .string(authorization.id)
+        }
+        if let pendingApprovalID {
+            metrics["approvalTicketID"] = .string(pendingApprovalID)
+        }
+        if let approvalError {
+            metrics["approvalError"] = .string(approvalError)
+        }
         return CommandResult(
-            commandID: nil,
+            commandID: request.commandID,
             engine: .phantomSentinel,
             ok: acted,
             headline: acted
-                ? "🔒 全面静默 · lockdown in \(elapsed) ms"
-                : "🔒 静默失败 · lockdown performed no action",
-            body: acted ? body : body + "\n\nNothing was disabled: check that this node is allowed to control the clipboard and that the screen-lock helper exists on this macOS build.",
-            metrics: [
-                "elapsedMs": .int(elapsed),
-                "clipboardCleared": .bool(clipboardCleared),
-                "unmounted": .int(unmounted.count),
-                "mountFailures": .int(mountFailures.count),
-                "screenLocked": .bool(screenLocked),
-                "displaysSlept": .bool(displaysSlept),
-                "webhookStatus": webhook.status.map { JSONValue.int($0) } ?? .null,
-                "modelInvolved": .bool(false),
-                "steps": .int(steps.count)
+                ? "🔒 全面静默 · lockdown in \(elapsed) ms" + (plan.needsApproval ? " · 不可逆动作待审批 destructive steps deferred" : "")
+                : (plan.needsApproval
+                    ? "🔒 已锁定部分动作，不可逆动作待审批 · reversible steps only; destructive steps await approval"
+                    : "🔒 静默失败 · lockdown performed no action"),
+            body: acted || plan.needsApproval ? body : body + "\n\nNothing was disabled: check that this node is allowed to control the clipboard and that the screen-lock helper exists on this macOS build.",
+            metrics: metrics
+        )
+    }
+
+    /// Seconds left in the anti-repeat window. Shared by the trigger path and the
+    /// status card so the number the owner reads is the number the gate enforces.
+    static func sentinelCooldownRemaining(
+        lastLockAt: Date?,
+        cooldownSeconds: Int,
+        now: Date = Date()
+    ) -> TimeInterval {
+        guard let lastLockAt else { return 0 }
+        return max(0, TimeInterval(max(0, cooldownSeconds)) - now.timeIntervalSince(lastLockAt))
+    }
+
+    /// One refused trigger, uniform for both entry points. Writes no ledger row
+    /// and arms no debounce: a refusal must not look like an execution in the
+    /// audit trail, and it must not let a probing sender mask a real panic.
+    private func sentinelRefusal(
+        _ refusal: SentinelLockdownRefusal,
+        request: SentinelLockdownInvocation,
+        cooldownRemaining: TimeInterval
+    ) async -> CommandResult {
+        await emit(
+            .sentinel,
+            "⛔ 哨兵闭锁被拒绝 / lockdown refused · \(refusal.code)",
+            level: .warning,
+            payload: [
+                "refusal": .string(refusal.code),
+                "caller": .string(request.caller.kind.rawValue),
+                "triggerHash": .string(Digest.short(Data(request.trigger.utf8), length: 6)),
+                "cooldownRemainingMs": .int(Int((cooldownRemaining * 1000).rounded()))
             ]
+        )
+        var metrics: [String: JSONValue] = [
+            "refusal": .string(refusal.code),
+            "accepted": .bool(false),
+            "executed": .bool(false),
+            "caller": .string(request.caller.kind.rawValue),
+            "modelInvolved": .bool(false),
+            "cooldownRemainingMs": .int(Int((cooldownRemaining * 1000).rounded()))
+        ]
+        if case .cooldown(let seconds) = refusal {
+            metrics["cooldownSeconds"] = .int(seconds)
+        }
+        return CommandResult(
+            commandID: request.commandID,
+            engine: .phantomSentinel,
+            ok: false,
+            deterministic: true,
+            headline: "⛔ 锁定被拒绝 · lockdown refused (\(refusal.code))",
+            body: refusal.detail + "\n未执行任何动作，也未写入回执 / nothing was executed and no receipt was written.",
+            metrics: metrics
         )
     }
 
     /// Sentinel status without touching a model: config, mounted volumes, ledger.
     private func sentinelStatus(document: NodeSettings, commandID: String?) async -> CommandResult {
         let volumes = await sentinelUnmountTargets(configured: [])
-        let ledger = Self.readLockdowns(limit: 5)
+        let ledger = readLockdownLedger(limit: 5)
         let webhookConfigured = !document.sentinel.webhookURL.isEmpty
         let signed = webhookConfigured && !document.sentinel.webhookSecret.isEmpty
+        let cooldownRemaining = Self.sentinelCooldownRemaining(
+            lastLockAt: document.sentinel.lastLockAt,
+            cooldownSeconds: document.sentinel.cooldownSeconds
+        )
+        let gateAttached = sentinelApprovalGate != nil
+        let irreversibleConfigured = document.sentinel.clipboardClear || !document.sentinel.unmountPaths.isEmpty
+        let irreversiblePosture = document.sentinel.emergencyLocalShortcut
+            ? "本机紧急快捷 已启用 / local emergency shortcut ENABLED"
+            : (gateAttached
+                ? "需手机端一次性审批 / one-shot phone approval required"
+                : "审批通道未接入，不可逆动作一律推迟 / approval gate not wired — destructive steps deferred")
         return CommandResult(
             commandID: commandID,
             engine: .phantomSentinel,
@@ -5731,12 +6040,14 @@ public actor TenBusinessEngines: NodeEngines {
             body: """
             触发词 Triggers: \(document.sentinel.triggerPhrases.joined(separator: ", "))
             动作 Actions: clipboard \(document.sentinel.clipboardClear ? "clear" : "leave"), unmount \(document.sentinel.unmountPaths.isEmpty ? "removable volumes" : document.sentinel.unmountPaths.joined(separator: ", ")), lock \(document.sentinel.lockScreen ? "yes" : "no"), displays \(document.sentinel.sleepDisplays ? "sleep" : "leave")
+            风险分级 Gating: reversible steps run after switch + allowlist + \(document.sentinel.cooldownSeconds)s cooldown; destructive steps → \(irreversiblePosture)
+            冷却 Cooldown: \(document.sentinel.cooldownSeconds)s, remaining \(Int(cooldownRemaining.rounded()))s
             网络 Webhook: \(webhookConfigured ? (signed ? "configured + HMAC-SHA256 signing" : "configured but UNSIGNED — set webhookSecret so the receiver can reject replays") : "not configured (skipped cleanly)")
             上次 Last lock: \(document.sentinel.lastLockAt?.ppxISO8601 ?? "never")
             可卸载 volumes now: \(volumes.isEmpty ? "none mounted" : volumes.map { $0.mount }.joined(separator: ", "))
 
             最近 Recent:
-            \(ledger.isEmpty ? "—" : ledger.reversed().map { "· \($0.triggeredAt.ppxISO8601) \($0.trigger) in \($0.elapsedMs) ms (clipboard \($0.clipboardCleared ? "ok" : "no"), unmounted \($0.unmounted.count), screen \($0.screenLocked ? "locked" : "as-is"))" }.joined(separator: "\n"))
+            \(ledger.isEmpty ? "—" : ledger.reversed().map { "· \($0.triggeredAt.ppxISO8601) \($0.trigger) by \($0.caller ?? "legacy") in \($0.elapsedMs) ms (clipboard \($0.clipboardCleared ? "ok" : "no"), unmounted \($0.unmounted.count), screen \($0.screenLocked ? "locked" : "as-is")\(($0.deferredActions?.isEmpty == false) ? ", deferred \($0.deferredActions!.joined(separator: "+"))" : "")" }.joined(separator: "\n"))
             """,
             metrics: [
                 "triggerPhrases": .int(document.sentinel.triggerPhrases.count),
@@ -5747,6 +6058,12 @@ public actor TenBusinessEngines: NodeEngines {
                 "webhookSigned": .bool(signed),
                 "mountedTargets": .int(volumes.count),
                 "recentLockdowns": .int(ledger.count),
+                "cooldownSeconds": .int(document.sentinel.cooldownSeconds),
+                "cooldownRemainingSeconds": .int(Int(cooldownRemaining.rounded())),
+                "emergencyLocalShortcut": .bool(document.sentinel.emergencyLocalShortcut),
+                "approvalGateAttached": .bool(gateAttached),
+                "irreversibleConfigured": .bool(irreversibleConfigured),
+                "irreversibleRequiresApproval": .bool(irreversibleConfigured && !document.sentinel.emergencyLocalShortcut),
                 "modelInvolved": .bool(false)
             ]
         )
@@ -5875,18 +6192,16 @@ public actor TenBusinessEngines: NodeEngines {
     }
 
     /// Lockdown ledger read, also used by the console's history card.
-    static func readLockdowns(limit: Int) -> [LockdownReceipt] {
-        ENGFiles.readJSON([LockdownReceipt].self, at: AppPaths.lockdownLedgerFile)
+    private func readLockdownLedger(limit: Int) -> [LockdownReceipt] {
+        ENGFiles.readJSON([LockdownReceipt].self, at: lockdownLedgerURL)
             .map { Array($0.suffix(max(1, limit))) } ?? []
     }
 
     /// Vault ledger read for the console card.
-    static func readVaults(limit: Int) -> [TimelockEnvelope] {
-        ENGFiles.readJSON([TimelockEnvelope].self, at: Self.vaultLedgerURL)
+    private func readVaultLedger(limit: Int) -> [TimelockEnvelope] {
+        ENGFiles.readJSON([TimelockEnvelope].self, at: vaultLedgerURL)
             .map { Array($0.suffix(max(1, limit))) } ?? []
     }
-
-    static var vaultLedgerURL: URL { AppPaths.ledger.appendingPathComponent("vaults.json") }
 
     /// Writes a concat list and re-muxes losslessly. Used by the warroom slices
     /// and by the morning bulletin's bumper + body join.
@@ -6057,9 +6372,9 @@ public actor TenBusinessEngines: NodeEngines {
             earliestOpenAt: earliest,
             released: false
         )
-        var vaults = Self.readVaults(limit: 5_000)
+        var vaults = readVaultLedger(limit: 5_000)
         vaults.append(envelope)
-        _ = ENGFiles.writeJSON(Array(vaults.suffix(500)), to: Self.vaultLedgerURL)
+        _ = ENGFiles.writeJSON(Array(vaults.suffix(500)), to: vaultLedgerURL)
         let capsulePath = AppPaths.anonymise(url: capsule)
         await settings.mutate { document in
             if !document.ark.sealedArchives.contains(capsulePath) {
@@ -6106,7 +6421,7 @@ public actor TenBusinessEngines: NodeEngines {
     private func arkReveal(commandID: String?) async -> CommandResult {
         let document = await settings.current()
         let directory = prepared(AppPaths.sealed)
-        let count = Self.readVaults(limit: 5_000).count
+        let count = readVaultLedger(limit: 5_000).count
         #if canImport(AppKit)
         let shown = await MainActor.run {
             // The call has no failure path to report: `activateFileViewerSelecting`
@@ -6144,7 +6459,7 @@ public actor TenBusinessEngines: NodeEngines {
     /// The vault table, with the remaining lock on every row.
     private func arkList(commandID: String?) async -> CommandResult {
         let document = await settings.current()
-        let vaults = Self.readVaults(limit: 64)
+        let vaults = readVaultLedger(limit: 64)
         let now = Date()
         let rows = vaults.reversed().map { envelope -> String in
             let remaining = max(0, envelope.earliestOpenAt.timeIntervalSince(now))
@@ -6178,7 +6493,7 @@ public actor TenBusinessEngines: NodeEngines {
     private func arkUnseal(payload: JSONValue, commandID: String?) async -> CommandResult {
         let now = Date()
         let id = ENGPayload.string(payload, "envelope", default: ENGPayload.string(payload, "id", default: ENGPayload.string(payload, "label")))
-        var vaults = Self.readVaults(limit: 5_000)
+        var vaults = readVaultLedger(limit: 5_000)
         guard let index = vaults.firstIndex(where: { $0.id == id || $0.label == id }) else {
             return CommandResult(
                 commandID: commandID,
@@ -6261,7 +6576,7 @@ public actor TenBusinessEngines: NodeEngines {
             return CommandResult.failure(.chronoArk, "Could not write the recovered file.", commandID: commandID)
         }
         vaults[index].released = true
-        _ = ENGFiles.writeJSON(Array(vaults.suffix(500)), to: Self.vaultLedgerURL)
+        _ = ENGFiles.writeJSON(Array(vaults.suffix(500)), to: vaultLedgerURL)
         // A recovered envelope no longer needs a succession offer sitting in outbox.
         try? AppPaths.fileManager.removeItem(at: AppPaths.outbox.appendingPathComponent("ark-\(envelope.id).json"))
 
@@ -6356,7 +6671,7 @@ public actor TenBusinessEngines: NodeEngines {
                 metrics: ["armed": .bool(false)]
             )
         }
-        let vaults = Self.readVaults(limit: 5_000)
+        let vaults = readVaultLedger(limit: 5_000)
         let outstanding = vaults.filter { !$0.released }
         guard now >= deadline else {
             let remaining = deadline.timeIntervalSince(now)
@@ -6681,7 +6996,7 @@ public actor TenBusinessEngines: NodeEngines {
                 metrics: ["signatureValid": .bool(true), "expired": .bool(true)]
             )
         }
-        var entries = Self.readPaywallLedger()
+        var entries = readPaywallLedger()
         let replayKey = "nonce:" + TextKit.fingerprint(nonce, length: 24)
         if entries.contains(where: { $0.id == replayKey }) {
             return CommandResult(
@@ -6702,7 +7017,7 @@ public actor TenBusinessEngines: NodeEngines {
             note: "verified ticket for channel \(channel.isEmpty ? "(default)" : channel)",
             at: Date()
         ))
-        Self.writePaywallLedger(entries)
+        writePaywallLedger(entries)
         var alreadyAdmitted = false
         await settings.mutate { document in
             if document.paywall.verifiedMembers.contains(member) {
@@ -6777,7 +7092,7 @@ public actor TenBusinessEngines: NodeEngines {
         await settings.mutate { document in
             document.paywall.lastDropAt = dropAt
         }
-        var entries = Self.readPaywallLedger()
+        var entries = readPaywallLedger()
         entries.append(PaywallEntry(
             id: "drop:" + TextKit.fingerprint("\(inputText)|\(batch.joined(separator: ","))|\(dropAt.timeIntervalSince1970)", length: 20),
             kind: "drop",
@@ -6787,7 +7102,7 @@ public actor TenBusinessEngines: NodeEngines {
             note: "\(artifacts.count) fingerprinted copy(ies)",
             at: dropAt
         ))
-        Self.writePaywallLedger(entries)
+        writePaywallLedger(entries)
         return CommandResult(
             commandID: commandID,
             engine: .creatorPaywallHub,
@@ -6828,7 +7143,7 @@ public actor TenBusinessEngines: NodeEngines {
                 metrics: ["verifiedMembers": .int(document.paywall.verifiedMembers.count)]
             )
         }
-        var entries = Self.readPaywallLedger()
+        var entries = readPaywallLedger()
         let key = "claim:" + TextKit.fingerprint("\(packet)|\(member)", length: 24)
         if let existing = entries.first(where: { $0.id == key }) {
             return CommandResult(
@@ -6869,7 +7184,7 @@ public actor TenBusinessEngines: NodeEngines {
             note: "deterministic split of a \(ceiling)-point cap",
             at: Date()
         ))
-        Self.writePaywallLedger(entries)
+        writePaywallLedger(entries)
         return CommandResult(
             commandID: commandID,
             engine: .creatorPaywallHub,
@@ -6888,7 +7203,7 @@ public actor TenBusinessEngines: NodeEngines {
     /// Membership, budget and drop history in one card.
     private func paywallStatus(commandID: String?) async -> CommandResult {
         let document = await settings.current()
-        let entries = Self.readPaywallLedger()
+        let entries = readPaywallLedger()
         let claims = entries.filter { $0.kind == "claim" }
         let drops = entries.filter { $0.kind == "drop" }
         let admits = entries.filter { $0.kind == "admit" }
@@ -6974,12 +7289,12 @@ public actor TenBusinessEngines: NodeEngines {
         return TextKit.base64URLDecode(trimmed)
     }
 
-    private static func readPaywallLedger() -> [PaywallEntry] {
-        ENGFiles.readJSON([PaywallEntry].self, at: AppPaths.ledger.appendingPathComponent("paywall.json")) ?? []
+    private func readPaywallLedger() -> [PaywallEntry] {
+        ENGFiles.readJSON([PaywallEntry].self, at: paywallLedgerURL) ?? []
     }
 
-    private static func writePaywallLedger(_ entries: [PaywallEntry]) {
-        _ = ENGFiles.writeJSON(Array(entries.suffix(2_000)), to: AppPaths.ledger.appendingPathComponent("paywall.json"))
+    private func writePaywallLedger(_ entries: [PaywallEntry]) {
+        _ = ENGFiles.writeJSON(Array(entries.suffix(2_000)), to: paywallLedgerURL)
     }
 
     /// One ledger row: an admission, a fingerprinted drop, or a red-packet claim.
