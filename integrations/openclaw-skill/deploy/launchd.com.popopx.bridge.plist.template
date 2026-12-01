@@ -11,7 +11,7 @@
     @ALLOW_LOCKDOWN@  0 or 1; install.sh REFUSES to write this file when the value would be 1
 
   The console token is deliberately absent. It is generated per node launch and the node never
-  prints it (integrations/CONTRACT.md §2 · 第 2 节): the menu-bar copy action or, under --headless,
+  prints it (integrations/CONTRACT.md §2 · 第 2 节): the menu-bar copy action or, in headless mode,
   the 0600 file ~/Library/Application Support/PopopxMacNode/console-token is the handoff. A literal
   here would be a stale bearer secret in a file that every process in the session can read. Hand it
   to the GUI domain instead, once per login and after rendering:
