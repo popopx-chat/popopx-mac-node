@@ -3083,6 +3083,14 @@ public actor NodeConsole: NodeConsoleFacade {
         return offer
     }
 
+    public func generatePairing() async -> PairingGeneration? {
+        guard let offer = await rotatePairing() else { return nil }
+        // The SVG comes from the bridge after the mint, so it always encodes the
+        // offer in *this* answer. A nil SVG still ships the offer; the page then
+        // paints the PNG route, which carries the same sealed bytes.
+        return PairingGeneration(offer: offer, svg: await signaling.pairingSVG())
+    }
+
     public func pairingQR(pixelSize: Int) async -> QRAsset? {
         await signaling.qrAsset(pixelSize: pixelSize)
     }

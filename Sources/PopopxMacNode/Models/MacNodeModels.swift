@@ -1443,6 +1443,21 @@ public struct QRAsset: Sendable, Equatable {
     }
 }
 
+/// One answer to the console's 「生成一次性配对二维码」: a freshly minted offer
+/// plus the same sealed payload already rendered as a standalone SVG, so the
+/// page needs no second round trip to paint the code. `svg` is nil when the
+/// SVG emitter refused (an empty payload has no modules); the page then falls
+/// back to `/api/pairing/qr.png`, which carries the same bytes.
+public struct PairingGeneration: Codable, Sendable, Equatable {
+    public var offer: PairingOffer
+    public var svg: String?
+
+    public init(offer: PairingOffer, svg: String? = nil) {
+        self.offer = offer
+        self.svg = svg
+    }
+}
+
 public enum DaemonState: String, Codable, Sendable {
     case stopped
     case starting
@@ -1532,6 +1547,10 @@ public struct BridgeStatus: Codable, Sendable, Equatable {
 public struct PairedDevice: Codable, Sendable, Equatable, Identifiable {
     public var id: String { publicKey }
     public var publicKey: String
+    /// A short display fingerprint of `publicKey` (`TextKit.fingerprint`), so
+    /// two phones' long keys can be told apart in the device list. nil on rows
+    /// persisted before the field existed; the page derives the same value.
+    public var fingerprint: String?
     public var label: String
     public var deviceModel: String?
     public var pairedAt: Date
@@ -1540,6 +1559,7 @@ public struct PairedDevice: Codable, Sendable, Equatable, Identifiable {
 
     public init(
         publicKey: String,
+        fingerprint: String? = nil,
         label: String,
         deviceModel: String? = nil,
         pairedAt: Date,
@@ -1547,6 +1567,7 @@ public struct PairedDevice: Codable, Sendable, Equatable, Identifiable {
         revoked: Bool = false
     ) {
         self.publicKey = publicKey
+        self.fingerprint = fingerprint
         self.label = label
         self.deviceModel = deviceModel
         self.pairedAt = pairedAt
@@ -4106,6 +4127,9 @@ public protocol NodeSignaling: Sendable {
     func currentOffer() async -> PairingOffer?
     func rotateOffer() async -> PairingOffer?
     func qrAsset(pixelSize: Int) async -> QRAsset?
+    /// The current offer's sealed payload as a standalone SVG (vector QR).
+    /// nil when there is no offer or the envelope could not be rendered.
+    func pairingSVG() async -> String?
     func pairedDevices() async -> [PairedDevice]
     func revokeDevice(publicKey: String) async
     func incomingCommands() -> AsyncStream<NodeCommand>
@@ -4138,6 +4162,10 @@ public protocol NodeConsoleFacade: Sendable {
     func cancelInstall() async
     func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async
     func rotatePairing() async -> PairingOffer?
+    /// One click on 「生成一次性配对二维码」: retires the standing offer, mints a
+    /// fresh one and renders its SVG in the same call. nil when the daemon link
+    /// could not be produced; a nil `svg` still carries a usable offer.
+    func generatePairing() async -> PairingGeneration?
     func pairingQR(pixelSize: Int) async -> QRAsset?
     func revokePairing(publicKey: String) async
     func updateSettings(_ settings: NodeSettings) async -> NodeSettings
@@ -4250,6 +4278,10 @@ public protocol NodeConsoleFacade: Sendable {
 public extension NodeConsoleFacade {
     /// Convenience overload: the console always asks for a 512 px QR.
     func pairingQR() async -> QRAsset? { await pairingQR(pixelSize: 512) }
+
+    /// A facade without a signing bridge cannot mint; nil becomes the same 409
+    /// `noPairingOffer` the rotate route raises. `NodeConsole` overrides it.
+    func generatePairing() async -> PairingGeneration? { nil }
 
     /// A facade without a privacy bridge says so rather than inventing an answer.
     /// The bind-path fakes in the test target ride this; `NodeConsole` overrides both.
@@ -4483,6 +4515,11 @@ public enum ConsoleRoute {
     public static let pairingRotate = "/api/pairing/rotate"
     public static let pairingQR = "/api/pairing/qr.png"
     public static let pairingRevoke = "/api/pairing/revoke"
+    /// Console-only: one click mints a fresh one-time offer *and* renders its
+    /// QR as an SVG in the same answer, so a second/third phone can pair while
+    /// devices are already bound. A plain POST because it spends daemon state
+    /// and retires the standing offer — a navigation must never trigger it.
+    public static let pairingGenerate = "/api/pairing/generate"
     public static let settings = "/api/settings"
     public static let engineToggle = "/api/engine/toggle"
     public static let engineInvoke = "/api/engine/invoke"
@@ -4615,7 +4652,7 @@ public enum ConsoleRoute {
 
     public static let all: [String] = [
         index, snapshot, events, installStart, installCancel,
-        pairingRotate, pairingQR, pairingRevoke, settings,
+        pairingRotate, pairingQR, pairingRevoke, pairingGenerate, settings,
         engineToggle, engineInvoke, commandInject, health, privacyAuthorize, privacyDecision,
         hubCredential, discoveryCapabilities, discoveryScan,
         updateCheck, updateDecision, discoverRefresh,

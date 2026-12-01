@@ -627,6 +627,47 @@ enum SBSigning {
     static func bodyFields(_ body: Data) -> [String: Any]? {
         SBJSON.dictionary(SBJSON.object(from: body))
     }
+
+    /// Why a mint refused, as a code rather than a sentence: a test can pin
+    /// *which* check fired without matching localized text.
+    enum OfferMintFailure: String, Error, Equatable {
+        case body
+        case signing
+        case selfCheck
+    }
+
+    /// The whole mint as a pure function: no cache, no persistence, no
+    /// publication. `MacNodePopopxBridge.mintOffer` wraps it with the side
+    /// effects; everything about *what a valid offer is* lives here.
+    static func makeOffer(link: String, identity: Identity, issuedAt: Date) -> Result<PairingOffer, OfferMintFailure> {
+        let expiresAt = issuedAt.addingTimeInterval(NodeWire.pairingOfferLifetime)
+        guard let body = offerBody(
+            nodeId: identity.nodeId,
+            publicKey: identity.publicKeyBase64URL,
+            link: link,
+            issuedAt: issuedAt,
+            expiresAt: expiresAt
+        ) else {
+            return .failure(.body)
+        }
+        guard let rawSignature = identity.signature(for: body) else {
+            return .failure(.signing)
+        }
+        let signature = TextKit.base64URL(rawSignature)
+        guard verify(publicKeyBase64URL: identity.publicKeyBase64URL, signatureBase64URL: signature, body: body) else {
+            return .failure(.selfCheck)
+        }
+        let offer = PairingOffer(
+            code: pairingCode(body: body, signature: signature),
+            invitationURI: link,
+            nodePublicKey: identity.publicKeyBase64URL,
+            issuedAt: issuedAt,
+            expiresAt: expiresAt,
+            oneTime: true,
+            used: false
+        )
+        return .success(offer)
+    }
 }
 
 // MARK: - Command parsing
@@ -719,7 +760,9 @@ enum SBCommandCodec {
 
 // MARK: - QR rendering
 
-/// CoreImage QR renderer for the pairing payload.
+/// CoreImage QR renderer for the pairing payload. Two outputs share one
+/// validation and one rasterisation: a PNG asset and a standalone SVG, so the
+/// console can paint either without a second generator.
 enum SBQRCode {
     /// Carries a reason so the bridge can fill `lastError` instead of silently
     /// handing back a blank square.
@@ -729,44 +772,103 @@ enum SBQRCode {
         let pixelSize: Int
     }
 
+    struct SVGOutput {
+        let svg: String?
+        let reason: String?
+        let modules: Int
+    }
+
+    /// Quiet zone on each side of the SVG, in modules. ISO/IEC 18004 asks for
+    /// four; the raster generator's own extent already carries one, which the
+    /// SVG does not rely on.
+    static let svgQuietZoneModules = 4
+    /// The SVG is resolution-independent (`viewBox` in modules), but a raster
+    /// consumer still needs an intrinsic size.
+    static let svgIntrinsicPixels = 512
+
+    /// Validation + CI generation shared by both emitters: the native bitmap
+    /// (one pixel per module), its module count, or the reason it was refused.
+    struct NativeQR {
+        let image: CGImage?
+        let modules: Int
+        let reason: String?
+    }
+
+    static func nativeModules(_ payload: String) -> NativeQR {
+        guard !payload.isEmpty else {
+            return NativeQR(image: nil, modules: 0, reason: "配对载荷为空 / pairing payload is empty")
+        }
+        guard let data = payload.data(using: .utf8) else {
+            return NativeQR(image: nil, modules: 0, reason: "配对载荷不是 UTF-8 / pairing payload is not UTF-8")
+        }
+        guard data.count <= SBChatWire.qrMaximumBytes else {
+            return NativeQR(
+                image: nil,
+                modules: 0,
+                reason: "配对载荷 \(data.count) 字节，超过二维码上限 \(SBChatWire.qrMaximumBytes) / payload exceeds the QR byte limit"
+            )
+        }
+        guard let filter = CIFilter(name: "CIQRCodeGenerator") else {
+            return NativeQR(image: nil, modules: 0, reason: "CIQRCodeGenerator 不可用 / CoreImage filter unavailable")
+        }
+        filter.setValue(data, forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let generated = filter.outputImage else {
+            return NativeQR(image: nil, modules: 0, reason: "二维码生成失败 / generator returned no image")
+        }
+        let extent = generated.extent
+        let modules = Int(extent.width.rounded())
+        guard modules > 0 else {
+            return NativeQR(image: nil, modules: 0, reason: "二维码网格为零 / degenerate QR grid")
+        }
+        guard Int(extent.height.rounded()) == modules else {
+            return NativeQR(image: nil, modules: modules, reason: "二维码网格不是正方形 / QR grid is not square")
+        }
+        let renderer = CIContext()
+        guard let native = renderer.createCGImage(generated, from: extent) else {
+            return NativeQR(image: nil, modules: modules, reason: "无法光栅化二维码 / could not rasterise the QR")
+        }
+        return NativeQR(image: native, modules: modules, reason: nil)
+    }
+
+    /// One `Bool` per module, row-major from the top-left, dark = true. The
+    /// grid is sampled at 1:1 into a gray context with interpolation off, so
+    /// each pixel *is* one module — no thresholding of upscaled edges.
+    static func moduleGrid(_ image: CGImage, modules: Int) -> [Bool]? {
+        guard let context = CGContext(
+            data: nil,
+            width: modules,
+            height: modules,
+            bitsPerComponent: 8,
+            bytesPerRow: modules,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        )
+        else { return nil }
+        context.interpolationQuality = .none
+        context.setFillColor(gray: 1.0, alpha: 1.0)
+        context.fill(CGRect(x: 0, y: 0, width: modules, height: modules))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: modules, height: modules))
+        guard let base = context.data else { return nil }
+        let bytes = base.bindMemory(to: UInt8.self, capacity: modules * modules)
+        var grid = [Bool](repeating: false, count: modules * modules)
+        for index in 0..<(modules * modules) {
+            grid[index] = bytes[index] < 128
+        }
+        return grid
+    }
+
     /// The filter is rasterised at native module resolution (one pixel per
     /// module), then upscaled by an **integer** factor into the requested canvas
     /// with `interpolationQuality = .none`. Letting `CIContext` do the scaling
     /// would smooth the module edges and cost scan reliability.
     static func render(_ payload: String, pixelSize: Int) -> Output {
         let target = min(max(pixelSize, 128), 4_096)
-        guard !payload.isEmpty else {
-            return Output(png: nil, reason: "配对载荷为空 / pairing payload is empty", pixelSize: target)
+        let minted = nativeModules(payload)
+        guard let native = minted.image else {
+            return Output(png: nil, reason: minted.reason ?? "二维码生成失败 / QR generation failed", pixelSize: target)
         }
-        guard let data = payload.data(using: .utf8) else {
-            return Output(png: nil, reason: "配对载荷不是 UTF-8 / pairing payload is not UTF-8", pixelSize: target)
-        }
-        guard data.count <= SBChatWire.qrMaximumBytes else {
-            return Output(
-                png: nil,
-                reason: "配对载荷 \(data.count) 字节，超过二维码上限 \(SBChatWire.qrMaximumBytes) / payload exceeds the QR byte limit",
-                pixelSize: target
-            )
-        }
-        guard let filter = CIFilter(name: "CIQRCodeGenerator") else {
-            return Output(png: nil, reason: "CIQRCodeGenerator 不可用 / CoreImage filter unavailable", pixelSize: target)
-        }
-        filter.setValue(data, forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let generated = filter.outputImage else {
-            return Output(png: nil, reason: "二维码生成失败 / generator returned no image", pixelSize: target)
-        }
-        let extent = generated.extent
-        let modules = Int(extent.width.rounded())
-        guard modules > 0 else {
-            return Output(png: nil, reason: "二维码网格为零 / degenerate QR grid", pixelSize: target)
-        }
-        let renderer = CIContext()
-        guard let native = renderer.createCGImage(generated, from: extent) else {
-            return Output(png: nil, reason: "无法光栅化二维码 / could not rasterise the QR", pixelSize: target)
-        }
-        let factor = max(1, target / modules)
-        let scaledSide = modules * factor
+        let modules = minted.modules
         // A QR only needs black on white, and `CGImageAlphaInfo.none` is a *valid*
         // bitmap format for a gray space only — asking for an RGB context without an
         // alpha channel makes `CGContext(...)` return NULL, which is exactly the
@@ -786,6 +888,8 @@ enum SBQRCode {
         canvas.interpolationQuality = .none
         canvas.setFillColor(gray: 1.0, alpha: 1.0)
         canvas.fill(CGRect(x: 0, y: 0, width: target, height: target))
+        let factor = max(1, target / modules)
+        let scaledSide = modules * factor
         let offset = max(0, (target - scaledSide) / 2)
         canvas.draw(native, in: CGRect(x: offset, y: offset, width: scaledSide, height: scaledSide))
         guard let composed = canvas.makeImage() else {
@@ -796,6 +900,46 @@ enum SBQRCode {
             return Output(png: nil, reason: "PNG 编码失败 / PNG encoding failed", pixelSize: target)
         }
         return Output(png: png, reason: nil, pixelSize: target)
+    }
+
+    /// The same modules as a standalone SVG: one frame path of horizontal
+    /// unit-height runs. Every character in the output is either a fixed
+    /// literal or a decimal from the grid loop, so a payload can never inject
+    /// markup.
+    static func svg(_ payload: String) -> SVGOutput {
+        let minted = nativeModules(payload)
+        guard let native = minted.image else {
+            return SVGOutput(svg: nil, reason: minted.reason ?? "二维码生成失败 / QR generation failed", modules: minted.modules)
+        }
+        let modules = minted.modules
+        guard let grid = moduleGrid(native, modules: modules) else {
+            return SVGOutput(svg: nil, reason: "无法读取二维码网格 / could not sample the QR modules", modules: modules)
+        }
+        let quiet = svgQuietZoneModules
+        let side = modules + 2 * quiet
+        var runs: [String] = []
+        for row in 0..<modules {
+            var column = 0
+            while column < modules {
+                guard grid[row * modules + column] else {
+                    column += 1
+                    continue
+                }
+                let start = column
+                while column < modules, grid[row * modules + column] { column += 1 }
+                let length = column - start
+                runs.append("M\(start + quiet) \(row + quiet)h\(length)v1h-\(length)z")
+            }
+        }
+        var svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 \(side) \(side)\""
+        svg += " width=\"\(svgIntrinsicPixels)\" height=\"\(svgIntrinsicPixels)\""
+        svg += " role=\"img\" aria-label=\"Pairing QR code\" shape-rendering=\"crispEdges\">"
+        svg += "<rect width=\"\(side)\" height=\"\(side)\" fill=\"#ffffff\"/>"
+        if !runs.isEmpty {
+            svg += "<path fill=\"#000000\" d=\"\(runs.joined())\"/>"
+        }
+        svg += "</svg>"
+        return SVGOutput(svg: svg, reason: nil, modules: modules)
     }
 }
 
@@ -816,6 +960,7 @@ struct SBPairedDevice: Codable {
     var modelDevice: PairedDevice {
         PairedDevice(
             publicKey: publicKey,
+            fingerprint: TextKit.fingerprint(publicKey, length: 16),
             label: label,
             deviceModel: deviceModel,
             pairedAt: pairedAt,
@@ -830,6 +975,31 @@ struct SBDeviceDocument: Codable {
     var revision: Int
     var updatedAt: Date
     var devices: [SBPairedDevice]
+}
+
+/// The whitelist rules, as pure functions over the stored rows. Extracted from
+/// the bridge actor so "revoke one phone, the others stay authorized" can be
+/// exercised without a daemon socket or the process-global `AppPaths` root.
+enum SBDeviceWhitelist {
+    static func active(_ devices: [SBPairedDevice]) -> [SBPairedDevice] {
+        devices.filter { !$0.revoked }
+    }
+
+    /// The row a revoke click targets, matched on the full key (constant-time
+    /// compare, like every other credential comparison in the node).
+    static func index(of publicKey: String, in devices: [SBPairedDevice]) -> Int? {
+        devices.firstIndex { Digest.matches($0.publicKey, publicKey) }
+    }
+
+    /// Answers "is this key authorized *right now*". Surrounding whitespace is
+    /// tolerated because the probe may come off a chat message; everything else
+    /// must match exactly. A revoked row authorizes nothing, and an empty probe
+    /// authorizes nothing.
+    static func authorizes(_ devices: [SBPairedDevice], publicKey: String) -> Bool {
+        let probe = publicKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !probe.isEmpty else { return false }
+        return active(devices).contains { Digest.matches($0.publicKey, probe) }
+    }
 }
 
 /// One undelivered result in `outbox/`.
@@ -1267,34 +1437,7 @@ public actor MacNodePopopxBridge: NodeSignaling {
             publish("\(lastError ?? "")", level: .warning, channel: .pairing)
             return nil
         }
-        // The QR carries the *envelope* of the signed credential, never the
-        // credential: a screenshot, a forwarded link or a chat-app preview must not
-        // name a relay. The envelope still embeds nodeId + node key + link, so iOS
-        // can prove the QR came from this node once it opens it.
-        var sealed = (try? OpaquePairingCodec.pairingLink(offer.code))
-            .flatMap { $0.utf8.count <= SBChatWire.qrPayloadBudget ? $0 : nil }
-        if sealed == nil {
-            // The credential is either too large to seal or its envelope scans past
-            // what a phone camera resolves at arm's length. Degrade to the *sealed*
-            // short link — opaque either way — and say so instead of emitting a QR
-            // that silently fails to scan.
-            if SBChatWire.isSafeLink(offer.invitationURI) {
-                sealed = (try? OpaquePairingCodec.link(for: offer.invitationURI))
-                    .flatMap { $0.utf8.count <= SBChatWire.qrPayloadBudget ? $0 : nil }
-                publish(
-                    "签名码 \(offer.code.utf8.count) 字节超出二维码预算，改封装短邀请链 / the signed code does not fit the QR budget, so the sealed short link is encoded instead",
-                    level: .warning,
-                    channel: .pairing
-                )
-            }
-        }
-        guard let payload = sealed else {
-            lastError = SBChatWire.sanitized(
-                "配对载荷 \(offer.code.utf8.count) 字节，封装后超过二维码预算 \(SBChatWire.qrPayloadBudget) / the sealed pairing payload is over the QR budget"
-            )
-            publish("\(lastError ?? "")", level: .error, channel: .pairing)
-            return nil
-        }
+        guard let payload = sealedQRPayload(for: offer) else { return nil }
         let render = SBQRCode.render(payload, pixelSize: pixelSize)
         guard let png = render.png else {
             lastError = SBChatWire.sanitized(render.reason ?? "二维码渲染失败 / QR render failed")
@@ -1310,6 +1453,50 @@ public actor MacNodePopopxBridge: NodeSignaling {
         return QRAsset(png: png, pixelSize: render.pixelSize, generatedAt: Date())
     }
 
+    /// The same sealed envelope the PNG asset carries, as a standalone SVG.
+    /// Silent by design: the one-click generate path has just published the
+    /// mint, and the PNG endpoint remains the fallback that reports failures.
+    public func pairingSVG() async -> String? {
+        await bootstrap()
+        guard let offer = cachedOffer, offer.isValid else { return nil }
+        guard let payload = sealedQRPayload(for: offer, announceDegrade: false) else { return nil }
+        return SBQRCode.svg(payload).svg
+    }
+
+    /// The QR carries the *envelope* of the signed credential, never the
+    /// credential: a screenshot, a forwarded link or a chat-app preview must not
+    /// name a relay. The envelope still embeds nodeId + node key + link, so iOS
+    /// can prove the QR came from this node once it opens it.
+    private func sealedQRPayload(for offer: PairingOffer, announceDegrade: Bool = true) -> String? {
+        var sealed = (try? OpaquePairingCodec.pairingLink(offer.code))
+            .flatMap { $0.utf8.count <= SBChatWire.qrPayloadBudget ? $0 : nil }
+        if sealed == nil {
+            // The credential is either too large to seal or its envelope scans past
+            // what a phone camera resolves at arm's length. Degrade to the *sealed*
+            // short link — opaque either way — and say so instead of emitting a QR
+            // that silently fails to scan.
+            if SBChatWire.isSafeLink(offer.invitationURI) {
+                sealed = (try? OpaquePairingCodec.link(for: offer.invitationURI))
+                    .flatMap { $0.utf8.count <= SBChatWire.qrPayloadBudget ? $0 : nil }
+                if announceDegrade {
+                    publish(
+                        "签名码 \(offer.code.utf8.count) 字节超出二维码预算，改封装短邀请链 / the signed code does not fit the QR budget, so the sealed short link is encoded instead",
+                        level: .warning,
+                        channel: .pairing
+                    )
+                }
+            }
+        }
+        guard let payload = sealed else {
+            lastError = SBChatWire.sanitized(
+                "配对载荷 \(offer.code.utf8.count) 字节，封装后超过二维码预算 \(SBChatWire.qrPayloadBudget) / the sealed pairing payload is over the QR budget"
+            )
+            publish("\(lastError ?? "")", level: .error, channel: .pairing)
+            return nil
+        }
+        return payload
+    }
+
     public func pairedDevices() async -> [PairedDevice] {
         await bootstrap()
         // Revoked rows stay on disk for the audit trail but are not surfaced here,
@@ -1322,14 +1509,12 @@ public actor MacNodePopopxBridge: NodeSignaling {
     /// press even while its SMP connection is still open.
     public func isPairedDevice(publicKey: String) async -> Bool {
         await bootstrap()
-        let probe = publicKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !probe.isEmpty else { return false }
-        return activeDevices().contains { Digest.matches($0.publicKey, probe) }
+        return SBDeviceWhitelist.authorizes(devices, publicKey: publicKey)
     }
 
     public func revokeDevice(publicKey: String) async {
         await bootstrap()
-        guard let index = devices.firstIndex(where: { Digest.matches($0.publicKey, publicKey) }) else {
+        guard let index = SBDeviceWhitelist.index(of: publicKey, in: devices) else {
             publish("未找到要撤销的设备 / no paired device with that key", level: .warning, channel: .pairing)
             return
         }
@@ -2392,7 +2577,7 @@ public actor MacNodePopopxBridge: NodeSignaling {
     // MARK: - Device registry
 
     private func activeDevices() -> [SBPairedDevice] {
-        devices.filter { !$0.revoked }
+        SBDeviceWhitelist.active(devices)
     }
 
     private func activeDevice(for contactId: String) -> SBPairedDevice? {
@@ -2493,37 +2678,21 @@ public actor MacNodePopopxBridge: NodeSignaling {
     // MARK: - Offers
 
     private func mintOffer(link: String, identity: SBSigning.Identity, issuedAt: Date) -> PairingOffer? {
-        let expiresAt = issuedAt.addingTimeInterval(NodeWire.pairingOfferLifetime)
-        guard let body = SBSigning.offerBody(
-            nodeId: identity.nodeId,
-            publicKey: identity.publicKeyBase64URL,
-            link: link,
-            issuedAt: issuedAt,
-            expiresAt: expiresAt
-        ) else {
+        let offer: PairingOffer
+        switch SBSigning.makeOffer(link: link, identity: identity, issuedAt: issuedAt) {
+        case .failure(.body):
             lastError = SBChatWire.sanitized("无法构造配对 body / could not build the pairing body")
             return nil
-        }
-        guard let rawSignature = identity.signature(for: body) else {
+        case .failure(.signing):
             lastError = "Ed25519 签名失败 / signing failed"
             return nil
-        }
-        let signature = TextKit.base64URL(rawSignature)
-        guard SBSigning.verify(publicKeyBase64URL: identity.publicKeyBase64URL, signatureBase64URL: signature, body: body) else {
+        case .failure(.selfCheck):
             lastError = SBChatWire.sanitized("签名自检失败，拒绝发布配对码 / signature self-check failed, refusing to publish")
             publish("\(lastError ?? "")", level: .error, channel: .pairing)
             return nil
+        case .success(let minted):
+            offer = minted
         }
-        let code = SBSigning.pairingCode(body: body, signature: signature)
-        let offer = PairingOffer(
-            code: code,
-            invitationURI: link,
-            nodePublicKey: identity.publicKeyBase64URL,
-            issuedAt: issuedAt,
-            expiresAt: expiresAt,
-            oneTime: true,
-            used: false
-        )
         cachedOffer = offer
         persistOffer(offer)
         publish(
@@ -2531,9 +2700,9 @@ public actor MacNodePopopxBridge: NodeSignaling {
             level: .success,
             channel: .pairing,
             payload: [
-                "offer": .string(Self.codeFingerprint(code)),
+                "offer": .string(Self.codeFingerprint(offer.code)),
                 "node": .string(identity.nodeId),
-                "expiresAt": .string(expiresAt.ppxISO8601),
+                "expiresAt": .string(offer.expiresAt.ppxISO8601),
                 "linkLength": .int(link.count)
             ]
         )

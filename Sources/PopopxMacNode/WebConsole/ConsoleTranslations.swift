@@ -214,6 +214,15 @@ pairedAt	Emparelhado em
 lastSeen	Visto por último
 neverSeen	nunca visto
 copyPubkey	Copiar chave
+generateQR	Gerar / atualizar QR de emparelhamento
+copyPairLink	Copiar link de emparelhamento
+generateFailed	Não foi possível gerar o QR de emparelhamento
+pairHint	Gerar de novo aposenta o código anterior; basta escanear o novo QR em um segundo ou terceiro telefone — os dispositivos já emparelhados não são afetados.
+deviceFingerprint	Impressão da chave
+statusCol	Estado
+devOnline	conectado
+devOffline	desconectado
+revokeConfirm	Clique novamente para confirmar
 bridgeTitle	Ponte de sinalização SMP
 daemonStopped	Daemon parado
 daemonStarting	Daemon iniciando
@@ -1254,6 +1263,15 @@ pairedAt	페어링 시각
 lastSeen	마지막 확인
 neverSeen	확인된 적 없음
 copyPubkey	키 복사
+generateQR	페어링 QR 생성 / 새로 고침
+copyPairLink	페어링 링크 복사
+generateFailed	페어링 QR을 생성하지 못했습니다
+pairHint	다시 생성하면 이전 코드는 폐기됩니다. 새 QR을 두 번째, 세 번째 휴대폰으로 스캔하면 되며 이미 페어링된 기기는 영향을 받지 않습니다.
+deviceFingerprint	키 지문
+statusCol	상태
+devOnline	온라인
+devOffline	오프라인
+revokeConfirm	다시 클릭하여 확인
 bridgeTitle	SMP 시그널링 브리지
 daemonStopped	데몬 중지됨
 daemonStarting	데몬 시작 중
@@ -2294,6 +2312,15 @@ pairedAt	وقت الاقتران
 lastSeen	آخر ظهور
 neverSeen	لم يظهر قط
 copyPubkey	نسخ المفتاح
+generateQR	إنشاء / تحديث رمز QR للاقتران
+copyPairLink	نسخ رابط الاقتران
+generateFailed	تعذر إنشاء رمز QR للاقتران
+pairHint	إعادة الإنشاء تُبطل الرمز السابق؛ امسح رمز QR الجديد بهاتف ثانٍ أو ثالث — الأجهزة المقترنة سابقا لا تتأثر.
+deviceFingerprint	بصمة المفتاح
+statusCol	الحالة
+devOnline	متصل
+devOffline	غير متصل
+revokeConfirm	انقر مرة أخرى للتأكيد
 bridgeTitle	جسر إشارة SMP
 daemonStopped	الخادم متوقف
 daemonStarting	الخادم يبدأ

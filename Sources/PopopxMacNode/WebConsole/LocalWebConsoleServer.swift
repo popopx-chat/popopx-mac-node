@@ -553,6 +553,10 @@ code,kbd,samp,.mono,.code,pre.raw,.term__body,.engine__ref,#cmd,#cmdout,[dir="lt
 .btn--tiny{padding:3px 7px;font-size:var(--fs-xs);font-weight:500;border-radius:var(--r-s);color:var(--mute);border:1px solid var(--hair);background:none}
 .btn[disabled],.btn.is-disabled{opacity:.45;pointer-events:none}
 .btn-row{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center}
+/* ---- pairing ---------------------------------------------------------- */
+.pair-actions{margin:2px 0 14px}
+/* The armed click of a two-step revoke: same button, danger colour, no dialog. */
+.btn.is-armed,.btn.is-armed:hover{border-color:rgba(255,107,120,.55);color:var(--bad);background:rgba(255,107,120,.12)}
 /* ---- forms ------------------------------------------------------------ */
 .field{display:flex;flex-direction:column;gap:var(--s1);min-width:0}
 .field__label{font-size:var(--fs-xs);color:var(--dim)}
@@ -1002,16 +1006,20 @@ footer.app__foot{margin-top:var(--s5);padding-top:var(--s3);border-top:1px solid
 
 <section class="step" id="step-2" hidden>
   <div class="grid grid--split">
-    <div class="panel pair-root" id="pair-root">
-      <div class="panel__head">
-        <h2 style="font-size:clamp(15px,1.15vw,18px)" data-i18n="qrTitle"></h2>
-        <span class="tag" id="pair-badge" data-i18n="loadingShort"></span>
-      </div>
-      <p class="panel__sub" data-i18n="qrSub"></p>
-      <div id="pair-body"></div>
-    </div>
-
     <div class="stack">
+      <div class="panel pair-root" id="pair-root">
+        <div class="panel__head">
+          <h2 style="font-size:clamp(15px,1.15vw,18px)" data-i18n="qrTitle"></h2>
+          <span class="tag" id="pair-badge" data-i18n="loadingShort"></span>
+        </div>
+        <p class="panel__sub" data-i18n="qrSub"></p>
+        <div class="btn-row pair-actions">
+          <button class="btn btn--primary" id="pair-generate" onclick="PPX.generatePairing()"><span data-i18n="generateQR"></span></button>
+          <button class="btn btn--ghost" id="pair-copy-link" onclick="PPX.copyPairLink()" data-i18n="copyPairLink"></button>
+        </div>
+        <div id="pair-body"></div>
+      </div>
+
       <section class="panel">
         <div class="panel__head">
           <h3 data-i18n="devices"></h3>
@@ -1019,6 +1027,9 @@ footer.app__foot{margin-top:var(--s5);padding-top:var(--s3);border-top:1px solid
         </div>
         <div id="devices"></div>
       </section>
+    </div>
+
+    <div class="stack">
       <section class="panel">
         <div class="panel__head"><h3 data-i18n="bridgeTitle"></h3><span class="tag" id="daemon-tag">—</span></div>
         <div class="grid grid--stats" id="bridge"></div>
@@ -1816,6 +1827,9 @@ var ROUTE = {
   pairingRotate: "/api/pairing/rotate",
   pairingQR: "/api/pairing/qr.png",
   pairingRevoke: "/api/pairing/revoke",
+  // One click, one fresh offer plus its SVG: a second/third phone pairs while
+  // devices are already bound, and the page paints without a second request.
+  pairingGenerate: "/api/pairing/generate",
   settings: "/api/settings",
   engineToggle: "/api/engine/toggle",
   engineInvoke: "/api/engine/invoke",
@@ -2096,6 +2110,15 @@ var I18N = {
   lastSeen: { zh: "最后在线", en: "Last seen" },
   neverSeen: { zh: "尚未通信", en: "never seen" },
   copyPubkey: { zh: "复制公钥", en: "Copy key" },
+  generateQR: { zh: "生成 / 刷新配对二维码", en: "Generate / refresh QR" },
+  copyPairLink: { zh: "复制一次性配对链接", en: "Copy pairing link" },
+  generateFailed: { zh: "无法生成配对二维码", en: "Could not generate the pairing QR" },
+  pairHint: { zh: "再次生成会作废旧码；把新二维码给第二台、第三台手机扫描即可，已配对设备不受影响。", en: "Generating again retires the old code; scan the new QR on a second or third phone — devices already paired are unaffected." },
+  deviceFingerprint: { zh: "密钥指纹", en: "Key fingerprint" },
+  statusCol: { zh: "状态", en: "Status" },
+  devOnline: { zh: "在线", en: "online" },
+  devOffline: { zh: "离线", en: "offline" },
+  revokeConfirm: { zh: "再次点击确认撤销", en: "Click again to confirm" },
   bridgeTitle: { zh: "SMP 信令网关", en: "SMP signalling bridge" },
   daemonStopped: { zh: "守护进程已停止", en: "Daemon stopped" },
   daemonStarting: { zh: "守护进程启动中", en: "Daemon starting" },
@@ -3124,6 +3147,8 @@ var S = {
   modelTimer: null,
   modelWasRunning: false,
   qrNonce: 0,
+  qrSVG: null,
+  pendingRevoke: null,
   engineKeys: "",
   engineRows: {},
   gauge: null,
@@ -3986,7 +4011,10 @@ function renderPairing() {
   var offer = snap.pairing;
   var devices = liveDevices(snap);
   var badge = el("pair-badge");
-  if (devices.length) {
+  /* A code the owner explicitly asked for outranks the bound-device pane:
+     minting a second phone's QR must not require revoking the first phone. */
+  var showQR = Boolean(offer) && PAIR_VIEW.name === "qr";
+  if (devices.length && !showQR) {
     if (!root.classList.contains("is-done")) {
       root.classList.add("is-done");
     }
@@ -3994,16 +4022,18 @@ function renderPairing() {
     badge.className = "tag tag--ok";
     badge.textContent = t("paired");
     if (offer && offer.nodePublicKey) { S.copyable.pubkey = String(offer.nodePublicKey); }
+    if (offer && offer.pairingLink) { S.copyable.link = String(offer.pairingLink); }
     if (PAIR_VIEW.name !== "done") {
       clear(slot);
       renderPairingDiag(offer);
       var first = devices[0];
+      var firstKey = first.fingerprint ? String(first.fingerprint) : String(first.publicKey || "").slice(0, 22);
       slot.appendChild(h("div", { cls: "pair-success" }, [
         h("div", { cls: "pair-success__title" }, [svgIcon("done", 20), h("span", { text: t("tunnel") })]),
         h("p", { cls: "dim", text: t("tunnelSub") }),
-        h("div", { cls: "chip mono" }, String(first.label || t("unknown")) + " · " + String(first.publicKey || "").slice(0, 22) + "…"),
+        h("div", { cls: "chip mono" }, String(first.label || t("unknown")) + " · " + firstKey),
+        h("p", { cls: "field__note", text: t("pairHint") }),
         h("div", { cls: "btn-row" }, [
-          h("button", { cls: "btn", text: t("rotate"), onclick: "PPX.rotatePairing()" }),
           offer && offer.nodePublicKey ? h("button", { cls: "btn btn--ghost", text: t("copyPubkey"), onclick: "PPX.copyThis('pubkey')" }) : null
         ])
       ]));
@@ -4011,7 +4041,7 @@ function renderPairing() {
     }
     return;
   }
-  S.hadTunnel = false;
+  S.hadTunnel = devices.length > 0;
   root.classList.remove("is-done");
   if (!offer) {
     badge.className = "tag tag--off";
@@ -4021,14 +4051,12 @@ function renderPairing() {
       PAIR_VIEW.name = "none";
       PAIR_VIEW.code = "";
       renderPairingDiag(null);
-      slot.appendChild(h("div", { cls: "stack" }, [
-        emptyState("noPairing"),
-        h("button", { cls: "btn", text: t("rotate"), onclick: "PPX.rotatePairing()" })
-      ]));
+      slot.appendChild(emptyState("noPairing"));
     }
     return;
   }
   S.copyable.pubkey = String(offer.nodePublicKey || "");
+  if (offer.pairingLink) { S.copyable.link = String(offer.pairingLink); }
   var expired = new Date(offer.expiresAt).getTime() < nodeNow();
   badge.className = "tag " + (offer.used ? "tag--accent" : expired ? "tag--bad" : "tag--ok");
   badge.textContent = offer.used ? t("used") : expired ? t("expired") : t("oneTime");
@@ -4057,7 +4085,7 @@ function renderPairing() {
         text: t("expiry") + " · " + stampOf(dateOf(offer.issuedAt)) + " → " + stampOf(dateOf(offer.expiresAt)) +
           " · " + (offer.oneTime ? t("oneTime") : "")
       }),
-      h("button", { cls: "btn btn--primary", text: t("rotate"), onclick: "PPX.rotatePairing()" })
+      devices.length ? h("p", { cls: "field__note", text: t("pairHint") }) : null
     ]));
     renderPairingDiag(offer);
     loadQR(code);
@@ -4089,14 +4117,21 @@ function renderPairingDiag(offer) {
 function loadQR(code) {
   var image = el("qr-img");
   if (!image) { return; }
-  var params = new URLSearchParams();
-  if (TOKEN) { params.set("t", TOKEN); }
-  params.set("size", "512");
-  params.set("v", hashKey(code));
   image.addEventListener("load", function () {
     var state = el("qr-state");
     if (state) { state.textContent = t("qr"); }
   });
+  /* The generate endpoint already answered with the SVG for this exact offer,
+     so paint those bytes directly; the PNG route stays the fallback for a page
+     that reloaded (or a build whose SVG emitter refused). */
+  if (S.qrSVG && S.qrSVG.code === code && S.qrSVG.svg) {
+    image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(S.qrSVG.svg);
+    return;
+  }
+  var params = new URLSearchParams();
+  if (TOKEN) { params.set("t", TOKEN); }
+  params.set("size", "512");
+  params.set("v", hashKey(code));
   image.src = ROUTE.pairingQR + "?" + params.toString();
 }
 function renderQRFallback() {
@@ -4142,7 +4177,7 @@ function renderDevices() {
   if (!devices.length) { slot.appendChild(emptyState("devicesEmpty")); return; }
   var table = h("table", { cls: "table table--rows" });
   var head = document.createElement("tr");
-  ["devices", "pairedAt", "lastSeen", "revoke"].forEach(function (key) { head.appendChild(h("th", { text: t(key) })); });
+  ["devices", "deviceFingerprint", "pairedAt", "statusCol", "revoke"].forEach(function (key) { head.appendChild(h("th", { text: t(key) })); });
   var thead = document.createElement("thead");
   thead.appendChild(head);
   table.appendChild(thead);
@@ -4151,14 +4186,27 @@ function renderDevices() {
     var row = document.createElement("tr");
     row.appendChild(h("td", {}, [
       h("div", { cls: "cell-strong", text: String(device.label || t("unknown")) }),
-      h("div", { cls: "mono mute", text: String(device.publicKey || "").slice(0, 26) + "…" }),
       device.deviceModel ? h("div", { cls: "mute", text: String(device.deviceModel) }) : null
     ]));
+    var fingerprint = device.fingerprint ? String(device.fingerprint) : String(device.publicKey || "").slice(0, 16);
+    row.appendChild(h("td", { cls: "mono mute", title: String(device.publicKey || ""), text: fingerprint }));
     row.appendChild(h("td", { text: stampOf(dateOf(device.pairedAt)) + " · " + relTime(dateOf(device.pairedAt)) }));
-    row.appendChild(h("td", { text: device.lastSeenAt ? relTime(dateOf(device.lastSeenAt)) : t("neverSeen") }));
+    /* "online" is derived, not latched: a device that has not written to the
+       node within two minutes is shown offline even if its tunnel still exists. */
+    var lastSeen = device.lastSeenAt ? new Date(device.lastSeenAt).getTime() : 0;
+    var online = !device.revoked && lastSeen > 0 && (nodeNow() - lastSeen) <= 120000;
+    row.appendChild(h("td", {}, h("span", {
+      cls: "tag " + (device.revoked ? "tag--bad" : online ? "tag--ok" : "tag--off"),
+      text: device.revoked ? t("revokedRow") : online ? t("devOnline") : t("devOffline")
+    })));
     row.appendChild(h("td", {}, device.revoked
-      ? h("span", { cls: "tag tag--bad", text: t("revokedRow") })
-      : h("button", { cls: "btn btn--mini", text: t("revoke"), "data-key": String(device.publicKey || ""), onclick: "PPX.revokeDevice(this)" })));
+      ? h("span", { cls: "mute", text: "—" })
+      : h("button", {
+          cls: "btn btn--mini" + (S.pendingRevoke === device.publicKey ? " is-armed" : ""),
+          text: S.pendingRevoke === device.publicKey ? t("revokeConfirm") : t("revoke"),
+          "data-key": String(device.publicKey || ""),
+          onclick: "PPX.revokeDevice(this)"
+        })));
     body.appendChild(row);
   });
   table.appendChild(body);
@@ -7894,19 +7942,45 @@ function doInstallCancel() {
     fail("deployCancelFailed", error);
   });
 }
-function doRotate() {
-  api(ROUTE.pairingRotate, { method: "POST" }).then(function (offer) {
-    PAIR_VIEW.name = "";
+function doGenerate() {
+  var button = el("pair-generate");
+  if (button) { button.classList.add("is-disabled"); }
+  api(ROUTE.pairingGenerate, { method: "POST" }).then(function (generation) {
+    if (button) { button.classList.remove("is-disabled"); }
+    var offer = generation && generation.offer ? generation.offer : null;
+    /* Keep the SVG only for the code it was rendered from; a later snapshot or
+       a reloaded page falls back to the PNG route for anything else. */
+    S.qrSVG = offer && generation.svg ? { code: String(offer.code || ""), svg: String(generation.svg) } : null;
+    PAIR_VIEW.name = "qr";
     PAIR_VIEW.code = "";
     S.qrNonce = (S.qrNonce || 0) + 1;
     var mask = offer && offer.pairingMask ? String(offer.pairingMask) : "…";
-    toast("ok", t("rotate") + " · " + mask);
+    toast("ok", t("generateQR") + " · " + mask);
     return refreshSnapshot(true);
-  }).catch(function (error) { fail("rotateFailed", error); });
+  }).catch(function (error) {
+    if (button) { button.classList.remove("is-disabled"); }
+    fail("generateFailed", error);
+  });
 }
+function doCopyPairLink() { copyText(S.copyable.link || ""); }
+/* Two-step revoke: the first click arms one row for five seconds, the second
+   click on that same row revokes it. No dialog — a browser confirm() blocks the
+   page loop, and the armed state is visible where the click landed. */
 function doRevoke(button) {
-  var publicKey = button.getAttribute("data-key") || "";
+  var publicKey = String(button.getAttribute("data-key") || "");
   if (!publicKey) { return; }
+  if (S.pendingRevoke !== publicKey) {
+    S.pendingRevoke = publicKey;
+    renderDevices();
+    window.setTimeout(function () {
+      if (S.pendingRevoke === publicKey) {
+        S.pendingRevoke = null;
+        renderDevices();
+      }
+    }, 5000);
+    return;
+  }
+  S.pendingRevoke = null;
   button.classList.add("is-disabled");
   api(ROUTE.pairingRevoke, { method: "POST", json: { publicKey: publicKey } }).then(function () {
     toast("ok", t("revokeDone"));
@@ -8216,10 +8290,14 @@ var PPX = {
     var body = el("log");
     if (body) { body.scrollTop = body.scrollHeight; }
   },
-  rotatePairing: doRotate,
+  generatePairing: doGenerate,
+  copyPairLink: doCopyPairLink,
   revokeDevice: doRevoke,
   qrRetry: function () {
-    PAIR_VIEW.name = "";
+    /* Stay in the QR view even when devices are bound: an explicit "reload the
+       QR" click must not fall back to the tunnel pane. */
+    PAIR_VIEW.name = "qr";
+    PAIR_VIEW.code = "";
     S.qrNonce = (S.qrNonce || 0) + 1;
     if (S.snap) { renderPairing(); }
   },
@@ -8889,6 +8967,15 @@ public actor LocalWebConsoleServer {
                 throw WEBConsoleError.noPairingOffer
             }
             return try json(offer)
+
+        case ConsoleRoute.pairingGenerate:
+            // One click: rotate + render. The answer carries the offer and its SVG
+            // together, so the page paints the fresh code without a second request
+            // and can mint another phone's QR while devices are already bound.
+            guard let generation = await facade.generatePairing() else {
+                throw WEBConsoleError.noPairingOffer
+            }
+            return try json(generation)
 
         case ConsoleRoute.pairingQR:
             let size = Self.clampedPixelSize(request.queryValue("size"))

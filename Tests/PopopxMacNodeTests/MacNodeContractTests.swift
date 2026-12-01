@@ -270,10 +270,11 @@ final class MacNodeContractTests: XCTestCase {
         // the two governance routes (`/api/devices/control`, `/api/policy/control`,
         // both POST-only and console-only), and the lease and hardware cards' two
         // routes (`/api/agent/lease`, `/api/hardware/bench`, both POST-only and
-        // console-only).
+        // console-only), and the pairing card's one-click generate route
+        // (`/api/pairing/generate`, POST-only and console-only).
         // The tool surface under `/v1/tools/` and the discovery prefix are matched by
         // prefix, not literal, so only their literal endpoints are counted here.
-        XCTAssertEqual(routes.count, 38)
+        XCTAssertEqual(routes.count, 39)
         for route in routes {
             XCTAssertTrue(route.hasPrefix("/"), route)
             XCTAssertFalse(route.contains(".."), route)

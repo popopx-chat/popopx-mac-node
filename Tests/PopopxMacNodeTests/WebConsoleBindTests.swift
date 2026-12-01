@@ -838,3 +838,150 @@ extension WebConsoleBindTests {
                       "the page's poll must carry the Discover card")
     }
 }
+
+// MARK: - The one-click generate and per-device revoke routes
+
+private final class PairingRouteBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var minted = 0
+    private var revoked: [String] = []
+
+    func nextMint() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        minted += 1
+        return minted
+    }
+
+    func note(_ key: String) {
+        lock.lock(); revoked.append(key); lock.unlock()
+    }
+
+    var mintCount: Int { lock.lock(); defer { lock.unlock() }; return minted }
+    var revokedKeys: [String] { lock.lock(); defer { lock.unlock() }; return revoked }
+}
+
+private struct GeneratePairingFacade: NodeConsoleFacade {
+    let box: PairingRouteBox
+    let devices: [PairedDevice]
+
+    func snapshot() async -> ConsoleSnapshot {
+        var snap = PrivacyConsoleFacade.stubSnapshot()
+        snap.pairedDevices = devices
+        return snap
+    }
+    func events() -> AsyncStream<ConsoleEvent> { AsyncStream { $0.finish() } }
+    func startInstall() async {}
+    func cancelInstall() async {}
+    func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {}
+    func rotatePairing() async -> PairingOffer? { nil }
+    func generatePairing() async -> PairingGeneration? {
+        let index = box.nextMint()
+        let issued = Date(timeIntervalSince1970: 1_766_500_000 + TimeInterval(index * 61))
+        let body = Data("{\"link\":\"popopx:/i#gen/\(index)\",\"v\":6}".utf8)
+        let offer = PairingOffer(
+            code: "\(NodeWire.pairingCodePrefix)-\(TextKit.base64URL(body)).\(String(repeating: "B", count: 86))",
+            invitationURI: "popopx:/i#gen/\(index)",
+            nodePublicKey: "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+            issuedAt: issued,
+            expiresAt: issued.addingTimeInterval(NodeWire.pairingOfferLifetime)
+        )
+        return PairingGeneration(
+            offer: offer,
+            svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" data-gen=\"\(index)\"></svg>"
+        )
+    }
+    func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
+    func revokePairing(publicKey: String) async { box.note(publicKey) }
+    func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
+    func submitWireCommand(_ text: String) async -> CommandResult {
+        fatalError("the pairing routes do not run commands")
+    }
+    func invokeEngine(_ kind: EngineKind, action: String, payload: [String: JSONValue]) async -> CommandResult {
+        fatalError("the pairing routes do not run engines")
+    }
+    func openInFinder(path: String) async {}
+}
+
+extension WebConsoleBindTests {
+    private func pairingDevices(at now: Date) -> [PairedDevice] {
+        [
+            PairedDevice(
+                publicKey: "PPXKEY-alice-0001", fingerprint: TextKit.fingerprint("PPXKEY-alice-0001", length: 16),
+                label: "Alice iPhone", deviceModel: "iPhone 17", pairedAt: now, lastSeenAt: now
+            ),
+            PairedDevice(
+                publicKey: "PPXKEY-bob-0002", fingerprint: TextKit.fingerprint("PPXKEY-bob-0002", length: 16),
+                label: "Bob Pixel", deviceModel: "Pixel 10", pairedAt: now, lastSeenAt: nil
+            )
+        ]
+    }
+
+    private func json(_ body: String?) throws -> [String: Any]? {
+        guard let body else { return nil }
+        return try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+    }
+
+    func test_generateRouteAnswersTwoDistinctOffersWithTheirSVG() async throws {
+        let box = PairingRouteBox()
+        let port: UInt16 = 19024
+        let server = LocalWebConsoleServer(
+            facade: GeneratePairingFacade(box: box, devices: pairingDevices(at: Date())), port: port
+        )
+        try await server.start()
+        let token = await server.token
+        let first = post(port: port, path: ConsoleRoute.pairingGenerate, body: "{}", token: token)
+        let second = post(port: port, path: ConsoleRoute.pairingGenerate, body: "{}", token: token)
+        let got = request(port: port, method: "GET", path: ConsoleRoute.pairingGenerate, token: token)
+        let anonymous = post(port: port, path: ConsoleRoute.pairingGenerate, body: "{}", token: nil)
+        await server.stop()
+
+        XCTAssertEqual(first?.status, 200, "the generate route did not answer: \(first?.body ?? "nil")")
+        XCTAssertEqual(second?.status, 200)
+        XCTAssertEqual(got?.status, 405, "retiring the standing offer must never be a navigation")
+        XCTAssertEqual(anonymous?.status, 401, "an unauthenticated loopback call is not the operator")
+        XCTAssertEqual(box.mintCount, 2, "each click must reach the node exactly once")
+
+        let firstRoot = try XCTUnwrap(try json(first?.body), first?.body ?? "nil")
+        let secondRoot = try XCTUnwrap(try json(second?.body))
+        let firstOffer = try XCTUnwrap(firstRoot["offer"] as? [String: Any], "reply has no offer")
+        let secondOffer = try XCTUnwrap(secondRoot["offer"] as? [String: Any])
+        XCTAssertNotEqual(firstOffer["code"] as? String, secondOffer["code"] as? String,
+                          "two clicks must mint two credentials")
+        XCTAssertEqual(firstRoot["svg"] as? String, "<svg xmlns=\"http://www.w3.org/2000/svg\" data-gen=\"1\"></svg>",
+                       "the SVG rides in the same answer, or the page needs a second request")
+        XCTAssertEqual(secondRoot["svg"] as? String, "<svg xmlns=\"http://www.w3.org/2000/svg\" data-gen=\"2\"></svg>")
+        // The console encoder still derives the public envelope on the way out.
+        let link = try XCTUnwrap(firstOffer["pairingLink"] as? String, "the offer has no envelope")
+        let code = try XCTUnwrap(firstOffer["code"] as? String)
+        XCTAssertTrue(link.hasPrefix(OpaquePairingCodec.linkPrefix))
+        XCTAssertEqual(try OpaquePairingCodec.openPairing(link), code)
+    }
+
+    func test_revokeRouteForwardsTheKeyAndSnapshotCarriesTheFingerprint() async throws {
+        let box = PairingRouteBox()
+        let port: UInt16 = 19025
+        let now = Date(timeIntervalSince1970: 1_766_500_100)
+        let devices = pairingDevices(at: now)
+        let server = LocalWebConsoleServer(facade: GeneratePairingFacade(box: box, devices: devices), port: port)
+        try await server.start()
+        let token = await server.token
+        let revoked = post(port: port, path: ConsoleRoute.pairingRevoke,
+                           body: "{\"publicKey\":\" PPXKEY-bob-0002 \"}", token: token)
+        let missing = post(port: port, path: ConsoleRoute.pairingRevoke, body: "{}", token: token)
+        let anonymous = post(port: port, path: ConsoleRoute.pairingRevoke,
+                             body: "{\"publicKey\":\"PPXKEY-bob-0002\"}", token: nil)
+        let snapshot = request(port: port, method: "GET", path: ConsoleRoute.snapshot, token: token)
+        await server.stop()
+
+        XCTAssertEqual(revoked?.status, 200, revoked?.body ?? "nil")
+        XCTAssertEqual(box.revokedKeys, ["PPXKEY-bob-0002"], "the route must trim and forward exactly one key")
+        XCTAssertEqual(missing?.status, 400, "an empty key dies before the node")
+        XCTAssertEqual(anonymous?.status, 401, "a revoke without the bearer never reaches the node")
+        XCTAssertEqual(box.revokedKeys, ["PPXKEY-bob-0002"], "refused calls must not reach the node")
+        let alice = try XCTUnwrap(devices.first?.fingerprint)
+        XCTAssertTrue(snapshot?.body.contains("\"fingerprint\":\"\(alice)\"") == true,
+                      "the device list paints the fingerprint, so the poll must carry it")
+        XCTAssertTrue(snapshot?.body.contains("PPXKEY-alice-0001") == true,
+                      "the other paired device stays in the list")
+    }
+}
