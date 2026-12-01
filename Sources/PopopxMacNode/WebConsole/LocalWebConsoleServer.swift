@@ -85,7 +85,7 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
     var clientMessage: String {
         switch self {
         case .unauthorized:
-            return "Missing or wrong console token. Open the URL the app printed, or send the \(NodeWire.consoleTokenHeader) header."
+            return "Missing or expired console session. Open the console from the app's menu bar, or send the \(NodeWire.consoleTokenHeader) header."
         case .notFound(let path):
             return "No console route at \(path)"
         case .addressNotLoopback(let detail):
@@ -1792,13 +1792,20 @@ footer.app__foot{margin-top:var(--s5);padding-top:var(--s3);border-top:1px solid
      textContent or createElement. innerHTML is used exactly once, on a
      hard-coded, non-constant SVG path table. There is no string template
      that interpolates remote data into markup anywhere in this file.
-   * All network calls go through api()/apiText(), which attach the
-     X-PPX-Token header and throw APIError on non-2xx.
+   * All network calls go through api()/apiText() and throw APIError on
+     non-2xx. Authentication is the HttpOnly session cookie minted from a
+     one-time exchange code; an X-PPX-Token header is only attached when the
+     page was opened with an explicit tokenised URL.
    ===================================================================== */
 
 var TOKEN = (function () {
   var m = new URLSearchParams(window.location.search).get("t");
-  return m ? String(m) : "";
+  if (!m) { return ""; }
+  /* A pasted tokenised URL is the only way a token reaches this variable. Once
+     read, strip it from the address bar so it cannot land in history or a
+     copied URL; every request below falls back to the HttpOnly session cookie. */
+  try { history.replaceState(null, "", window.location.pathname); } catch (ignored) { }
+  return String(m);
 })();
 
 var ROUTE = {
@@ -3221,7 +3228,7 @@ APIError.prototype = Object.create(Error.prototype);
 function api(path, options) {
   var opts = options || {};
   var init = { method: opts.method || "GET", headers: {}, cache: "no-store" };
-  init.headers["X-PPX-Token"] = TOKEN;
+  if (TOKEN) { init.headers["X-PPX-Token"] = TOKEN; }
   if (opts.accept === "png") { init.headers["Accept"] = "image/png"; }
   else if (opts.raw) { init.headers["Accept"] = "application/json"; }
   else { init.headers["Accept"] = "application/json"; }
@@ -3398,13 +3405,10 @@ function setConn(state) {
 
 function openSSE() {
   if (S.es) { try { S.es.close(); } catch (ignored) { } S.es = null; }
-  if (!TOKEN) {
-    setConn("offline");
-    toast("err", "token");
-    return;
-  }
   setConn(CONN.lastOk ? "connecting" : "connecting");
-  var source = new EventSource(ROUTE.events + "?t=" + encodeURIComponent(TOKEN));
+  /* The session cookie authenticates the stream in the normal case; a token is
+     only appended when this page was opened with an explicit tokenised URL. */
+  var source = new EventSource(ROUTE.events + (TOKEN ? "?t=" + encodeURIComponent(TOKEN) : ""));
   S.es = source;
   source.onopen = function () {
     S.esBackoff = 1000;
@@ -4086,7 +4090,7 @@ function loadQR(code) {
   var image = el("qr-img");
   if (!image) { return; }
   var params = new URLSearchParams();
-  params.set("t", TOKEN);
+  if (TOKEN) { params.set("t", TOKEN); }
   params.set("size", "512");
   params.set("v", hashKey(code));
   image.addEventListener("load", function () {
@@ -8411,6 +8415,24 @@ public actor LocalWebConsoleServer {
     private let encoder = NodeJSON.encoder(displayingOpaqueLinks: true)
     private let decoder = NodeJSON.decoder()
 
+    // MARK: Browser session
+
+    /// The HttpOnly cookie a redeemed browser session rides on. The durable
+    /// bearer never enters a URL: `browserURL()` mints a one-time exchange code
+    /// (`?c=…`) that the browser redeems once for this cookie, so history,
+    /// bookmarks and any header-echoing log see nothing reusable.
+    public static let sessionCookieName = "ppx_console_session"
+    static let exchangeQueryName = "c"
+    /// Five minutes to hand the code to the browser; single-use regardless.
+    static let exchangeLifetime: TimeInterval = 300
+    static let sessionLifetime: TimeInterval = 12 * 3_600
+
+    /// sha256(code) → expiry. Codes are stored hashed so the map itself is not
+    /// a bearer-token list.
+    private var exchangeCodes: [String: Date] = [:]
+    /// sha256(cookie secret) → expiry.
+    private var sessions: [String: Date] = [:]
+
     // MARK: Life and death
 
     public init(facade: any NodeConsoleFacade,
@@ -8494,10 +8516,10 @@ public actor LocalWebConsoleServer {
         readyWaiter = nil
     }
 
-    /// Hands the tokenised URL to the default browser. Kept out of `start()` so
-    /// the console can be started head-first in tests and CI.
+    /// Hands the browser a one-time exchange URL. Kept out of `start()` so the
+    /// console can be started head-first in tests and CI.
     public func openInBrowser() async {
-        let target = url
+        let target = browserURL()
         #if canImport(AppKit)
         await MainActor.run {
             // `open` answers with a Bool that means "the browser accepted the
@@ -8505,32 +8527,89 @@ public actor LocalWebConsoleServer {
             _ = NSWorkspace.shared.open(target)
         }
         #else
-        _ = target
+            _ = target
         #endif
     }
 
-    /// The console URL, token included.
-    ///
-    /// The token rides in the query because a top-level navigation cannot attach
-    /// an `X-PPX-Token` header, and `GET /` has to answer with something. That is
-    /// acceptable only under three properties this type guarantees: the socket is
-    /// loopback-bound by construction (`requiredInterfaceType = .loopback`,
-    /// `acceptLocalOnly`, an explicit `127.0.0.1` required local endpoint and the
-    /// `audit()` check below); the URL is never published anywhere except to the
-    /// owner's own browser by the app itself, and dies with the process; and the
-    /// page loads no third-party resource at all while sending
-    /// `Referrer-Policy: no-referrer`, so the token cannot travel onward even if
-    /// the owner pastes the URL somewhere. It is also the only place the browser
-    /// will put it for us: the QR is an `<img>`, and an `<img>` cannot set
-    /// headers.
+    /// Mints a single-use exchange URL: `/?c=<code>`. The code dies on first
+    /// redemption (or after five minutes) and is traded for an HttpOnly
+    /// `SameSite=Strict` session cookie, so neither the URL, the browser
+    /// history nor a `Location` header ever carries something reusable.
+    public func browserURL() -> URL {
+        let now = Date()
+        exchangeCodes = exchangeCodes.filter { $0.value > now }
+        let code = TextKit.randomToken()
+        exchangeCodes[Digest.sha256Hex(code)] = now.addingTimeInterval(Self.exchangeLifetime)
+        return consoleURL(query: [URLQueryItem(name: Self.exchangeQueryName, value: code)])
+    }
+
+    /// The console URL a human may display or log: scheme, loopback host, port
+    /// and path — nothing that authenticates.
     public var url: URL {
+        consoleURL(query: [])
+    }
+
+    /// The bearer-carrying URL, kept only for explicit operator handoff (the
+    /// menu's "copy console URL" action and the CLI integrations that expect
+    /// `?t=<token>`). Never displayed, never logged, never sent to a browser by
+    /// this server itself.
+    public var tokenisedURL: URL {
+        consoleURL(query: [URLQueryItem(name: NodeWire.consoleTokenQuery, value: token)])
+    }
+
+    private func consoleURL(query: [URLQueryItem]) -> URL {
         var components = URLComponents()
         components.scheme = "http"
         components.host = host
         components.port = Int(boundPort ?? requestedPort)
         components.path = ConsoleRoute.index
-        components.queryItems = [URLQueryItem(name: NodeWire.consoleTokenQuery, value: token)]
+        if !query.isEmpty {
+            components.queryItems = query
+        }
         return components.url ?? URL(string: "http://\(host):\(requestedPort)/")!
+    }
+
+    /// Redeems one exchange code and mints the session cookie that replaces it.
+    /// Unknown, already-used and expired codes are all indistinguishable, so a
+    /// caller cannot probe which codes exist.
+    private func redeemExchangeCode(_ code: String) -> String? {
+        let now = Date()
+        exchangeCodes = exchangeCodes.filter { $0.value > now }
+        let key = Digest.sha256Hex(code)
+        guard let expiry = exchangeCodes.removeValue(forKey: key), expiry > now else { return nil }
+        return issueSessionCookie(now: now)
+    }
+
+    private func issueSessionCookie(now: Date) -> String {
+        sessions = sessions.filter { $0.value > now }
+        let secret = TextKit.randomToken()
+        sessions[Digest.sha256Hex(secret)] = now.addingTimeInterval(Self.sessionLifetime)
+        return "\(Self.sessionCookieName)=\(secret); Path=/; HttpOnly; SameSite=Strict; Max-Age=\(Int(Self.sessionLifetime))"
+    }
+
+    /// `Cookie: a=1; b=2` → the value of `name`, or `nil`.
+    static func cookieValue(named name: String, in header: String) -> String? {
+        for piece in header.split(separator: ";") {
+            let trimmed = piece.trimmingCharacters(in: .whitespaces)
+            guard let eq = trimmed.firstIndex(of: "=") else { continue }
+            if trimmed[..<eq] == name[...] {
+                return String(trimmed[trimmed.index(after: eq)...])
+            }
+        }
+        return nil
+    }
+
+    private func hasLiveSession(_ request: WEBHTTPRequest) -> Bool {
+        guard let secret = Self.cookieValue(named: Self.sessionCookieName,
+                                            in: request.header("Cookie") ?? ""),
+              !secret.isEmpty else { return false }
+        let key = Digest.sha256Hex(secret)
+        guard let expiry = sessions[key] else { return false }
+        if expiry <= Date() {
+            sessions[key] = nil
+            return false
+        }
+        return true
     }
 
     /// `true` once `start()` has returned without throwing.
@@ -8717,39 +8796,46 @@ public actor LocalWebConsoleServer {
             guard Self.allows(request.method, for: path) else {
                 throw WEBConsoleError.unsupportedMethod(request.method)
             }
-            let presented = (request.header(NodeWire.consoleTokenHeader) ?? "")
-                + (request.queryValue(NodeWire.consoleTokenQuery) ?? "")
-            if presented.isEmpty {
-                // A bare navigation is pointed at the tokenised form instead of
-                // getting a 401 wall. Safe by construction, not by taste: this
-                // address only exists on 127.0.0.1, only the app itself ever
-                // hands it out (to the owner's own browser), the token dies with
-                // the process, `no-referrer` stops it travelling onward and the
-                // page fetches nothing remote. See `url`.
-                let banner = Data("redirecting to the tokenised console".utf8)
+            // One-time exchange: trade `?c=` for an HttpOnly cookie and redirect
+            // to the clean path. The redirect's `Location` carries no credential,
+            // which is the whole point — a token in `Location` lands in history.
+            if let code = request.queryValue(Self.exchangeQueryName), !code.isEmpty {
+                guard let cookie = redeemExchangeCode(code) else {
+                    throw WEBConsoleError.unauthorized
+                }
+                let banner = Data("console session established".utf8)
                 return WEBHTTPResponse(status: 302,
                                        reason: "Found",
                                        typeHeader: "text/plain; charset=utf-8",
                                        headers: Self.securityHeaders
                                            + [("Cache-Control", "no-store")]
                                            + [("Content-Length", String(banner.count))]
-                                           + [("Location", "\(ConsoleRoute.index)?\(NodeWire.consoleTokenQuery)=\(token)")],
+                                           + [("Location", ConsoleRoute.index)]
+                                           + [("Set-Cookie", cookie)],
                                        body: banner)
             }
             guard authorized(request) else {
+                // No redirect to a tokenised URL and no banner naming one: a bare
+                // navigation simply gets the wall. The owner opens the console
+                // from the menu bar, which mints an exchange code instead.
                 throw WEBConsoleError.unauthorized
             }
+            // A page loaded with a bearer (a pasted `?t=` URL or an explicit
+            // header) also receives a session cookie, so its subresources can
+            // drop the query credential and the token can leave the address bar.
             return response(Data(WEBConsoleHTML.document.utf8),
                             type: "text/html; charset=utf-8",
-                            status: 200)
+                            status: 200,
+                            extraHeaders: [("Set-Cookie", issueSessionCookie(now: Date()))])
         }
 
         guard path.hasPrefix("/api/") || path.hasPrefix(ConsoleRoute.toolPrefix)
             || path.hasPrefix(ConsoleRoute.discoveryPrefix) else {
             throw WEBConsoleError.notFound(path)
         }
-        // Every API route, without exception, needs the bearer. This is the only
-        // gate: no cookie, no session, no "localhost is special".
+        // Every API route, without exception, passes `authorized()`: the bearer
+        // token, or an HttpOnly session cookie minted from a one-time exchange
+        // code. Same gate for page, API and SSE — no "localhost is special".
         guard authorized(request) else {
             throw WEBConsoleError.unauthorized
         }
@@ -9439,7 +9525,11 @@ public actor LocalWebConsoleServer {
         // loopback server is still a server, and a local process that can time
         // 32 bytes should not be able to read them one at a time.
         if Digest.matches(request.header(NodeWire.consoleTokenHeader) ?? "", token) { return true }
-        return Digest.matches(request.queryValue(NodeWire.consoleTokenQuery) ?? "", token)
+        if Digest.matches(request.queryValue(NodeWire.consoleTokenQuery) ?? "", token) { return true }
+        // The browser's path: an HttpOnly session cookie minted by exchanging a
+        // one-time code. Same single gate for page, API, SSE and images — the
+        // comment below still holds, a cookie is not "localhost is special".
+        return hasLiveSession(request)
     }
 
     // MARK: - Response builders
@@ -9457,11 +9547,13 @@ public actor LocalWebConsoleServer {
     private func response(_ body: Data,
                           type: String,
                           status: Int,
-                          length: Int? = nil) -> WEBHTTPResponse {
+                          length: Int? = nil,
+                          extraHeaders: [(String, String)] = []) -> WEBHTTPResponse {
         let payload = body
         var pairs = Self.securityHeaders
         pairs.append(("Cache-Control", "no-store"))
         pairs.append(("Content-Length", String(length ?? payload.count)))
+        pairs.append(contentsOf: extraHeaders)
         return WEBHTTPResponse(status: status,
                                reason: Self.reason(for: status),
                                typeHeader: type,

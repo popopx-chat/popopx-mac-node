@@ -947,6 +947,15 @@ public actor MacNodePopopxBridge: NodeSignaling {
     private var running = false
     private var socket: URLSessionWebSocketTask?
     private var websocketConnected = false
+    /// When the control channel last produced evidence of life: the handshake,
+    /// any inbound frame, or a pong to one of our probes. `status()` derives the
+    /// public `websocketConnected` from this against `liveness.timeout`, so a
+    /// channel stranded by sleep cannot keep claiming "alive" — a boolean set at
+    /// connect time never decays, a timestamp does.
+    private var lastHeartbeatAt: Date?
+    private var lastProbeAt = Date.distantPast
+    private var probeInFlight = false
+    private let liveness = BridgeLiveness.standard
     private var receiveTask: Task<Void, Never>?
     private var supervisorTask: Task<Void, Never>?
     private var eventTask: Task<Void, Never>?
@@ -1112,6 +1121,8 @@ public actor MacNodePopopxBridge: NodeSignaling {
         await terminateDaemon()
 
         websocketConnected = false
+        lastHeartbeatAt = nil
+        probeInFlight = false
         daemonState = .stopped
         startedAt = nil
         externallyOwnedSession = false
@@ -1125,11 +1136,14 @@ public actor MacNodePopopxBridge: NodeSignaling {
     public func status() async -> BridgeStatus {
         await bootstrap()
         let uptime = startedAt.map { max(0, Int(Date().timeIntervalSince($0))) } ?? 0
+        let heartbeat = lastHeartbeatAt
+        // Report what is true at read time, not what was true at connect time.
+        let alive = liveness.isAlive(websocketConnected: websocketConnected, lastHeartbeatAt: heartbeat, at: Date())
         return BridgeStatus(
             daemon: daemonState,
             binaryPath: binaryPath.map { AppPaths.anonymise($0) },
             controlPort: controlPort,
-            websocketConnected: websocketConnected,
+            websocketConnected: alive,
             pairedDevices: activeDevices().count,
             acceptedCommands: acceptedCommands,
             // The frozen `BridgeStatus` has no field of its own for drops caused by
@@ -1140,6 +1154,7 @@ public actor MacNodePopopxBridge: NodeSignaling {
             outboxDepth: outboxCount(),
             uptimeSeconds: uptime,
             lastError: lastError,
+            lastHeartbeatAt: heartbeat,
             sampledAt: Date()
         )
     }
@@ -1622,6 +1637,8 @@ public actor MacNodePopopxBridge: NodeSignaling {
         daemonGeneration = 0
         daemonProcess = nil
         websocketConnected = false
+        lastHeartbeatAt = nil
+        probeInFlight = false
         closeSocket()
 
         let tail = SBChatWire.sanitized(stderrRing.tailText)
@@ -1733,9 +1750,46 @@ public actor MacNodePopopxBridge: NodeSignaling {
                           Date() >= nextConnectAttempt {
                     await openSocket()
                 }
+                if websocketConnected {
+                    await maintainLiveness()
+                }
             }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
+    }
+
+    /// Proof of life, not a latch. The daemon is a Haskell `Network.WebSockets`
+    /// server, which answers Protocol-level PINGs itself — so a periodic ping
+    /// refreshes `lastHeartbeatAt` without touching the command wire. Silence
+    /// past the timeout means the OS has not surfaced a dead socket (typically
+    /// after sleep): tear it down now so the supervisor's next tick reconnects.
+    private func maintainLiveness() async {
+        guard websocketConnected, let current = socket else { return }
+        let now = Date()
+        if !liveness.isAlive(websocketConnected: true, lastHeartbeatAt: lastHeartbeatAt, at: now) {
+            await handleSocketFailure(
+                reason: "心跳超时 \(Int(liveness.timeout)) 秒 / heartbeat timed out"
+            )
+            return
+        }
+        guard !probeInFlight, now.timeIntervalSince(lastProbeAt) >= liveness.probeInterval else { return }
+        probeInFlight = true
+        lastProbeAt = now
+        current.sendPing { [weak self] error in
+            Task { await self?.noteProbe(error: error) }
+        }
+    }
+
+    private func noteProbe(error: Error?) async {
+        probeInFlight = false
+        guard websocketConnected else { return }
+        if let error {
+            await handleSocketFailure(
+                reason: "心跳探测失败 / heartbeat probe failed: \(SBChatWire.sanitized(error.localizedDescription))"
+            )
+            return
+        }
+        lastHeartbeatAt = Date()
     }
 
     // MARK: - Socket
@@ -1772,6 +1826,11 @@ public actor MacNodePopopxBridge: NodeSignaling {
 
         socket = task
         websocketConnected = true
+        // The completed handshake is the first evidence of life; the supervisor
+        // probes again from the very next tick.
+        lastHeartbeatAt = Date()
+        lastProbeAt = Date.distantPast
+        probeInFlight = false
         reconnectAttempt = 0
         nextConnectAttempt = Date.distantPast
         if daemonProcess == nil {
@@ -1817,6 +1876,9 @@ public actor MacNodePopopxBridge: NodeSignaling {
         while !Task.isCancelled {
             do {
                 let message = try await current.receive()
+                // Any inbound frame — a reply, a pushed event — is proof the
+                // channel still carries traffic.
+                lastHeartbeatAt = Date()
                 switch message {
                 case .data(let data):
                     ingest(String(decoding: data, as: UTF8.self))
@@ -1834,8 +1896,14 @@ public actor MacNodePopopxBridge: NodeSignaling {
 
     private func handleSocketFailure(reason: String) async {
         guard running else { return }
+        // A probe failure may race the receive loop's own error; whichever lands
+        // second finds the channel already torn down and must not double-count.
+        guard websocketConnected || socket != nil else { return }
         let wasConnected = websocketConnected
         websocketConnected = false
+        lastHeartbeatAt = nil
+        lastProbeAt = Date.distantPast
+        probeInFlight = false
         receiveTask = nil
         closeSocket()
         failAllPending("控制信道中断 / control socket dropped: \(reason)")
@@ -1897,7 +1965,10 @@ public actor MacNodePopopxBridge: NodeSignaling {
 
     /// Sends one command line and waits for the frame carrying the same `corrId`.
     private func perform(_ line: String, timeout: TimeInterval = SBChatWire.commandTimeout) async -> SBReply {
-        guard running, websocketConnected, let current = socket else {
+        // A heartbeat older than the timeout means the socket is dead even if its
+        // boolean is still latched; fail fast here and let the supervisor reconnect.
+        guard running, websocketConnected, let current = socket,
+              liveness.isAlive(websocketConnected: true, lastHeartbeatAt: lastHeartbeatAt, at: Date()) else {
             return .transport("控制信道未连接 / control socket is not connected")
         }
         correlationCounter += 1
@@ -2471,14 +2542,30 @@ public actor MacNodePopopxBridge: NodeSignaling {
 
     /// A cached offer is only trusted when it is *ours*: verify the signature first,
     /// then the claims (`exp`, node id, key, embedded link).
+    ///
+    /// Failing verification is expected, not an incident: the node key rotates,
+    /// offers expire while the app is closed, and every restart would otherwise
+    /// raise a warning for state the next mint replaces anyway. The stale file is
+    /// discarded silently; the owner is only warned when the discard itself fails
+    /// and the bad cache would survive into the next launch.
     private func loadOffer() {
         guard let stored = SBStore.read(PairingOffer.self, at: AppPaths.offerFile) else { return }
         guard verify(stored) else {
             cachedOffer = nil
-            lastError = SBChatWire.sanitized(
-                "缓存的配对码验签失败（密钥已换或被篡改），已丢弃 / cached pairing offer failed verification and was dropped"
+            do {
+                try fileManager.removeItem(at: AppPaths.offerFile)
+            } catch {
+                lastError = SBChatWire.sanitized(
+                    "无法清理过期配对缓存 / could not remove the stale pairing cache: \(error.localizedDescription)"
+                )
+                publish("\(lastError ?? "")", level: .warning, channel: .pairing)
+                return
+            }
+            publish(
+                "已静默移交过期配对缓存 / discarded a stale pairing cache",
+                level: .debug,
+                channel: .pairing
             )
-            publish("\(lastError ?? "")", level: .warning, channel: .pairing)
             return
         }
         cachedOffer = stored

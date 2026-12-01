@@ -237,7 +237,10 @@ final class WebConsoleBindTests: XCTestCase {
         client.hangUp()
         await server.stop()
 
-        XCTAssertEqual(statuses, [302, 302, 302], "a keep-alive socket stopped being answered")
+        // A bare navigation is answered with the 401 wall, not a redirect to a
+        // tokenised URL — and the wall is still answered on every request of the
+        // keep-alive socket.
+        XCTAssertEqual(statuses, [401, 401, 401], "a keep-alive socket stopped being answered")
         XCTAssertEqual(framed, [true, true, true], "a body without Content-Length cannot be framed")
     }
 
@@ -295,6 +298,112 @@ final class WebConsoleBindTests: XCTestCase {
                       "a stream that delivered one frame is not yet a stream that stays open")
         XCTAssertEqual(watching, 1, "the stream that delivered frames was not counted as a viewer")
         XCTAssertEqual(released, 0, "a viewer that hung up left its channel behind, and the socket cap counts from there")
+    }
+
+    func test_barePageNavigationLeaksNoTokenInAnyRedirect() async throws {
+        // The defect this pins: an unauthenticated `GET /` used to answer
+        // `302 Location: /?t=<token>`, putting the durable bearer into the
+        // browser's history and every proxy or log that echoed the header.
+        let server = LocalWebConsoleServer(facade: NoTrafficFacade(), port: 19005)
+        try await server.start()
+        let token = await server.token
+        let displayURL = await server.url.absoluteString
+        let client = try WireClient(port: 19005)
+        try client.send("GET / HTTP/1.1\r\nHost: 127.0.0.1:19005\r\nConnection: close\r\n\r\n")
+        let reply = client.respond()
+        client.hangUp()
+        await server.stop()
+
+        XCTAssertEqual(reply?.status, 401, "a bare navigation must hit the wall, not a redirect")
+        XCTAssertNil(reply?.headers["location"], "a Location header is exactly how the token used to leak")
+        let headersAndBody = (reply.map { Array($0.headers.values).joined(separator: "\n") + "\n" + $0.body }) ?? ""
+        XCTAssertFalse(headersAndBody.contains(token), "the bearer token reached a response header or body")
+        XCTAssertFalse(displayURL.contains(token), "the displayed console URL still embeds the token")
+        XCTAssertFalse(displayURL.contains("?t="), "the displayed console URL still advertises a token parameter")
+    }
+
+    func test_exchangeCodeTradesOnceForASessionCookie() async throws {
+        // The replacement flow: `browserURL()` mints a one-time `?c=` code, the
+        // browser redeems it for an HttpOnly cookie, and everything subsequent —
+        // page, API, stream — authenticates with that cookie.
+        // `/api/health` reads the snapshot, so this one uses the facade that has one.
+        let server = LocalWebConsoleServer(facade: PrivacyConsoleFacade(box: DecisionBox()), port: 19011)
+        try await server.start()
+        let token = await server.token
+        let exchange = await server.browserURL()
+        let code = try XCTUnwrap(
+            URLComponents(url: exchange, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == LocalWebConsoleServer.exchangeQueryName }?.value
+        )
+        XCTAssertFalse(exchange.absoluteString.contains(token), "the exchange URL must not carry the bearer")
+
+        let client = try WireClient(port: 19011)
+        try client.send("GET /?c=\(code) HTTP/1.1\r\nHost: 127.0.0.1:19011\r\nConnection: keep-alive\r\n\r\n")
+        let redirect = try XCTUnwrap(client.respond(), "the exchange route never answered")
+        XCTAssertEqual(redirect.status, 302, "a valid exchange code is a redirect to the clean page")
+        XCTAssertEqual(redirect.headers["location"], "/", "the redirect target must not carry a credential")
+        let setCookie = try XCTUnwrap(redirect.headers["set-cookie"], "the exchange must mint a session")
+        XCTAssertTrue(setCookie.contains("\(LocalWebConsoleServer.sessionCookieName)="),
+                      "the wrong cookie name would never be sent back: \(setCookie)")
+        XCTAssertTrue(setCookie.contains("HttpOnly"), "a session cookie JavaScript can read is a token again")
+        XCTAssertTrue(setCookie.contains("SameSite=Strict"), "another site must not ride the session")
+
+        let cookie = String(setCookie.split(separator: ";").first ?? "")
+        try client.send("GET / HTTP/1.1\r\nHost: 127.0.0.1:19011\r\nCookie: \(cookie)\r\nConnection: keep-alive\r\n\r\n")
+        let page = try XCTUnwrap(client.respond())
+        XCTAssertEqual(page.status, 200, "the session cookie must open the page")
+        XCTAssertTrue(page.headers["content-type"]?.contains("text/html") == true,
+                      "the page that opened is not the console document")
+        try client.send("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:19011\r\nCookie: \(cookie)\r\nConnection: close\r\n\r\n")
+        let health = try XCTUnwrap(client.respond())
+        client.hangUp()
+        await server.stop()
+
+        XCTAssertEqual(health.status, 200, "the same session must carry the API, or the page cannot render")
+    }
+
+    func test_exchangeCodeIsSingleUse() async throws {
+        let server = LocalWebConsoleServer(facade: NoTrafficFacade(), port: 19012)
+        try await server.start()
+        let exchange = await server.browserURL()
+        let code = try XCTUnwrap(
+            URLComponents(url: exchange, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == LocalWebConsoleServer.exchangeQueryName }?.value
+        )
+        let first = try WireClient(port: 19012)
+        try first.send("GET /?c=\(code) HTTP/1.1\r\nHost: 127.0.0.1:19012\r\nConnection: close\r\n\r\n")
+        let redeemed = first.respond()
+        first.hangUp()
+        let replay = try WireClient(port: 19012)
+        try replay.send("GET /?c=\(code) HTTP/1.1\r\nHost: 127.0.0.1:19012\r\nConnection: close\r\n\r\n")
+        let second = replay.respond()
+        replay.hangUp()
+        await server.stop()
+
+        XCTAssertEqual(redeemed?.status, 302, "the first redemption is the flow")
+        XCTAssertEqual(second?.status, 401, "a redeemed exchange code must be dead on the wire")
+        XCTAssertNil(second?.headers["set-cookie"], "a replay must not mint a second session")
+    }
+
+    func test_bearerPageLoadStillWorksAndMintsASession() async throws {
+        // The explicit handoff path — a pasted `?t=` URL or an integration's
+        // header — keeps working, and leaves the browser holding a cookie so the
+        // page's own fetches need no token.
+        let server = LocalWebConsoleServer(facade: NoTrafficFacade(), port: 19013)
+        try await server.start()
+        let token = await server.token
+        let tokenised = await server.tokenisedURL.absoluteString
+        XCTAssertTrue(tokenised.contains("?t=\(token)"),
+                      "the explicit handoff URL must still carry the token, got \(tokenised)")
+        let client = try WireClient(port: 19013)
+        try client.send("GET /?t=\(token) HTTP/1.1\r\nHost: 127.0.0.1:19013\r\nConnection: close\r\n\r\n")
+        let page = client.respond()
+        client.hangUp()
+        await server.stop()
+
+        XCTAssertEqual(page?.status, 200, "the tokenised handoff must keep working")
+        XCTAssertTrue(page?.headers["set-cookie"]?.contains("HttpOnly") == true,
+                      "a tokenised load must leave a session cookie behind, got \(page?.headers ?? [:])")
     }
 }
 

@@ -1453,6 +1453,32 @@ public enum DaemonState: String, Codable, Sendable {
     public var isLive: Bool { self == .running || self == .degraded }
 }
 
+/// Derives "is the control channel alive" from evidence that keeps moving
+/// rather than from a flag latched at connect time. A socket stranded by sleep
+/// keeps its `websocketConnected` boolean `true` forever; a timestamp that
+/// stops advancing cannot lie.
+public struct BridgeLiveness: Sendable, Equatable {
+    /// How long the channel may go without any inbound frame or pong before it
+    /// is declared dead.
+    public var timeout: TimeInterval
+    /// How often the bridge pings the daemon to manufacture that evidence. The
+    /// Haskell server answers Protocol-level PINGs itself, so a healthy socket
+    /// always refreshes the timestamp without touching the command wire.
+    public var probeInterval: TimeInterval
+
+    public init(timeout: TimeInterval = 30, probeInterval: TimeInterval = 10) {
+        self.timeout = timeout
+        self.probeInterval = probeInterval
+    }
+
+    public static let standard = BridgeLiveness()
+
+    public func isAlive(websocketConnected: Bool, lastHeartbeatAt: Date?, at now: Date) -> Bool {
+        guard websocketConnected, let last = lastHeartbeatAt else { return false }
+        return now.timeIntervalSince(last) <= timeout
+    }
+}
+
 public struct BridgeStatus: Codable, Sendable, Equatable {
     public var daemon: DaemonState
     public var binaryPath: String?
@@ -1465,6 +1491,10 @@ public struct BridgeStatus: Codable, Sendable, Equatable {
     public var outboxDepth: Int
     public var uptimeSeconds: Int
     public var lastError: String?
+    /// When the control channel last produced evidence of life (an inbound
+    /// frame or a pong). `websocketConnected` is derived from this against
+    /// `BridgeLiveness.timeout`, so a stalled channel reads as disconnected.
+    public var lastHeartbeatAt: Date?
     public var sampledAt: Date
 
     public init(
@@ -1479,6 +1509,7 @@ public struct BridgeStatus: Codable, Sendable, Equatable {
         outboxDepth: Int = 0,
         uptimeSeconds: Int = 0,
         lastError: String? = nil,
+        lastHeartbeatAt: Date? = nil,
         sampledAt: Date = Date()
     ) {
         self.daemon = daemon
@@ -1492,6 +1523,7 @@ public struct BridgeStatus: Codable, Sendable, Equatable {
         self.outboxDepth = outboxDepth
         self.uptimeSeconds = uptimeSeconds
         self.lastError = lastError
+        self.lastHeartbeatAt = lastHeartbeatAt
         self.sampledAt = sampledAt
     }
 }

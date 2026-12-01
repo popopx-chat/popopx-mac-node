@@ -205,6 +205,39 @@ final class GovernanceTests: XCTestCase {
         XCTAssertFalse(text.contains("label"), "the summary has no label field at all")
     }
 
+    func testSummaryFrameIsStableUntilTheDirectoryActuallyChanges() async {
+        // D2: the console tick polls every 20 s and the old frame stamped a fresh
+        // `generatedAt` on every read, so the byte-level dedup never matched and a
+        // card arrived every poll. The frame — timestamp included — must only move
+        // when the content moves, which is also what makes the content fingerprint
+        // a valid dedup key.
+        let clock = ManualAssistantClock(Date(timeIntervalSince1970: 1_800_000_000))
+        let registry = DeviceCapabilityRegistry(
+            gate: OneShotApprovalGate(signer: signer),
+            clock: clock,
+            loadFromDisk: false
+        )
+        _ = await registry.apply(DeviceRegistryComposer.compose(fiveSourceFacts()))
+
+        let first = await registry.summaryFrame()
+        clock.advance(NodeWire.heartbeatInterval)
+        let second = await registry.summaryFrame()
+        XCTAssertEqual(first, second, "an unchanged directory must hand out an identical frame")
+        XCTAssertEqual(first.contentFingerprint, second.contentFingerprint)
+
+        _ = await registry.setPermission(
+            deviceID: "home.assistant",
+            capability: DeviceCapabilities.homeControl,
+            permission: .deny
+        )
+        let third = await registry.summaryFrame()
+        XCTAssertNotEqual(third.contentFingerprint, first.contentFingerprint,
+                          "the fingerprint must move when a permission does")
+        XCTAssertNotEqual(third, first, "a changed directory is a new frame")
+        XCTAssertEqual(third.generatedAt, PrivacyStamp.iso(clock.now),
+                      "the stamp names the moment the content changed, not the previous read")
+    }
+
     // MARK: - Resource policy
 
     private func makePolicyWorkspace() throws -> (root: URL, inside: String, outside: String) {

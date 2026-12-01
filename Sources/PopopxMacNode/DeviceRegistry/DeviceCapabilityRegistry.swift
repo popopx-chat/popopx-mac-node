@@ -30,6 +30,12 @@ public actor DeviceCapabilityRegistry {
     /// Approval id → the device|capability pair it was minted for, so revocation
     /// cancels exactly that pair and not another bridge sharing the capability id.
     private var captureApprovals: [String: String] = [:]
+    /// The content fingerprint of the last summary frame handed out, and when that
+    /// content last changed. `generatedAt` is pinned to the change rather than to
+    /// the read, so a directory that did not change stamps the same frame again
+    /// and a 20-second poll cannot manufacture a new card.
+    private var lastSummaryFingerprint: String?
+    private var lastSummaryChangedAt: Date?
 
     public init(
         gate: OneShotApprovalGate,
@@ -237,22 +243,33 @@ public actor DeviceCapabilityRegistry {
     }
 
     /// The frame the paired phone may receive: ids, status and policy only.
+    ///
+    /// The stamp is held, not re-sampled: `generatedAt` names the moment the
+    /// directory content last changed, so two polls over an unchanged set produce
+    /// the same frame byte for byte.
     public func summaryFrame() -> DeviceRegistrySummaryFrame {
-        DeviceRegistrySummaryFrame(
-            generatedAt: PrivacyStamp.iso(clock.now),
-            devices: order.compactMap { descriptors[$0] }.map(effective).map { descriptor in
-                var permissions: [String: String] = [:]
-                for entry in descriptor.capabilities {
-                    permissions[entry.id] = entry.permissions.rawValue
-                }
-                return DeviceRegistrySummaryFrame.DeviceSummary(
-                    deviceID: descriptor.deviceID,
-                    deviceType: descriptor.deviceType,
-                    connection: descriptor.connection.status,
-                    capabilities: descriptor.capabilities.map { $0.id },
-                    permissions: permissions
-                )
+        let summaries = order.compactMap { descriptors[$0] }.map(effective).map { descriptor in
+            var permissions: [String: String] = [:]
+            for entry in descriptor.capabilities {
+                permissions[entry.id] = entry.permissions.rawValue
             }
+            return DeviceRegistrySummaryFrame.DeviceSummary(
+                deviceID: descriptor.deviceID,
+                deviceType: descriptor.deviceType,
+                connection: descriptor.connection.status,
+                capabilities: descriptor.capabilities.map { $0.id },
+                permissions: permissions
+            )
+        }
+        let fingerprint = DeviceRegistrySummaryFrame.contentFingerprint(devices: summaries)
+        let now = clock.now
+        if fingerprint != lastSummaryFingerprint {
+            lastSummaryFingerprint = fingerprint
+            lastSummaryChangedAt = now
+        }
+        return DeviceRegistrySummaryFrame(
+            generatedAt: PrivacyStamp.iso(lastSummaryChangedAt ?? now),
+            devices: summaries
         )
     }
 

@@ -267,6 +267,26 @@ public struct DeviceRegistrySummaryFrame: Codable, Sendable, Equatable {
             case permissions
         }
     }
+
+    /// The frame minus its timestamp. Two frames whose devices, capabilities,
+    /// connection states and permissions agree are the same directory however far
+    /// apart they were stamped, so this — not the encoded frame — is the key a
+    /// publisher compares before pushing another card.
+    public var contentFingerprint: String {
+        Self.contentFingerprint(devices: devices)
+    }
+
+    public static func contentFingerprint(devices: [DeviceSummary]) -> String {
+        let lines = devices.map { device in
+            let permissions = device.permissions
+                .sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value)" }
+                .joined(separator: ",")
+            return "\(device.deviceID)|\(device.deviceType)|\(device.connection)|"
+                + "\(device.capabilities.joined(separator: ","))|\(permissions)"
+        }
+        return Digest.sha256Hex(lines.joined(separator: "\n"))
+    }
 }
 
 /// What a successful sensor authorization is. Only the registry mints one, and

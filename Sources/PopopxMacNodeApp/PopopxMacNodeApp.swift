@@ -1519,8 +1519,13 @@ public actor NodeConsole: NodeConsoleFacade {
         guard publish else { return }
         let frame = await registry.summaryFrame()
         let encoded = Self.encodedJSON(frame)
-        guard encoded != lastCapabilitySummary else { return }
-        lastCapabilitySummary = encoded
+        // The dedup key is the content fingerprint — ids, connections and
+        // permissions — not the encoded frame, because the frame also carries a
+        // timestamp and a byte comparison against it can never hit. An unchanged
+        // directory must not re-push a discover card every poll.
+        let fingerprint = frame.contentFingerprint
+        guard fingerprint != lastCapabilitySummary else { return }
+        lastCapabilitySummary = fingerprint
         let result = CommandResult(
             engine: .shadowCos,
             ok: true,
@@ -4529,14 +4534,22 @@ final class NodeModel: ObservableObject {
     // MARK: Menu actions
 
     func openConsole() {
-        guard !consoleURL.isEmpty, let url = URL(string: consoleURL) else { return }
-        NSWorkspace.shared.open(url)
+        // The server mints a one-time exchange URL and the browser trades it for
+        // an HttpOnly session cookie; no token ever enters the address bar.
+        guard let server else { return }
+        Task { await server.openInBrowser() }
     }
 
     func copyConsoleURL() {
-        guard !consoleURL.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(consoleURL, forType: .string)
+        // An explicit copy is an operator handoff (CLI integrations expect
+        // `?t=`), so this is the one place the bearer URL may leave the app —
+        // and it leaves through the clipboard, chosen by the owner, not a log.
+        guard let server else { return }
+        Task {
+            let url = await server.tokenisedURL.absoluteString
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(url, forType: .string)
+        }
     }
 
     func setEngine(_ kind: EngineKind, enabled: Bool) {
@@ -5633,7 +5646,7 @@ struct MenuBarContent: View {
             .keyboardShortcut(",", modifiers: [.command, .shift])
 
             HStack(spacing: 6) {
-                Button(label("复制配对地址", "Copy Console URL")) { model.copyConsoleURL() }
+                Button(label("复制控制台地址（含令牌）", "Copy Console URL (with token)")) { model.copyConsoleURL() }
                     .disabled(model.consoleURL.isEmpty)
                 Button(label("立即重新扫描", "Rescan Now")) { model.refreshNow() }
                 Button(label("生成新的配对二维码", "New Pairing QR")) { model.rotatePairingNow() }

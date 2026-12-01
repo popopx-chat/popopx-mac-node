@@ -158,6 +158,40 @@ final class MacNodeContractTests: XCTestCase {
         )
     }
 
+    // MARK: Derived liveness
+
+    /// D4: `/api/snapshot` must derive `websocketConnected` from the heartbeat
+    /// timestamp. A socket stranded by sleep keeps its connect-time boolean but
+    /// stops producing evidence; the timeout is what turns that silence into
+    /// "disconnected" and the supervisor's next tick into a reconnect.
+    func testLivenessExpiresWhenTheHeartbeatStops() {
+        let liveness = BridgeLiveness(timeout: 30, probeInterval: 10)
+        let last = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertTrue(liveness.isAlive(websocketConnected: true, lastHeartbeatAt: last, at: last))
+        XCTAssertTrue(liveness.isAlive(websocketConnected: true, lastHeartbeatAt: last,
+                                       at: last.addingTimeInterval(30)),
+                      "the timeout boundary instant is still inside the window")
+        XCTAssertFalse(liveness.isAlive(websocketConnected: true, lastHeartbeatAt: last,
+                                        at: last.addingTimeInterval(31)),
+                       "silence past the timeout is disconnected even while the flag says connected")
+        XCTAssertFalse(liveness.isAlive(websocketConnected: false, lastHeartbeatAt: last, at: last),
+                       "a closed channel is not alive no matter how fresh its last heartbeat")
+        XCTAssertFalse(liveness.isAlive(websocketConnected: true, lastHeartbeatAt: nil, at: last),
+                       "a channel that never produced evidence is not alive")
+    }
+
+    func testBridgeStatusCarriesTheHeartbeatTimestampOnItsWire() throws {
+        let sampled = Date(timeIntervalSince1970: 1_800_000_123)
+        let status = BridgeStatus(daemon: .running, websocketConnected: true,
+                                  lastHeartbeatAt: sampled, sampledAt: sampled)
+        let encoder = NodeJSON.encoder()
+        let data = try encoder.encode(status)
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(text.contains("lastHeartbeatAt"), "the console needs the timestamp to derive liveness: \(text)")
+        let decoded = try NodeJSON.decoder().decode(BridgeStatus.self, from: data)
+        XCTAssertEqual(decoded.lastHeartbeatAt, sampled)
+    }
+
     // MARK: Engine identity
 
     /// These strings travel to the iOS client and into settings.json on disk.
