@@ -193,7 +193,7 @@ test("the citations point at lines that really are there", () => {
     }
   }
   assert.ok(
-    en.citations.some((citation) => citation.endsWith("MacNodeModels.swift:106-139")),
+    en.citations.some((citation) => citation.endsWith("MacNodeModels.swift:126-159")),
     "the grammar must be cited to the Swift parser"
   );
   assert.ok(

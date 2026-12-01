@@ -38,7 +38,7 @@ console.log(outcome.line, outcome.result?.ok);
 
 | 输入 | 结果 |
 | --- | --- |
-| `http://127.0.0.1:18920/?t=<token>` | 直接从节点打印的那个 URL 里取主机、端口和 Token |
+| `http://127.0.0.1:18920/?t=<token>` | 主机、端口和 Token 取自交接串：菜单栏复制动作、`--headless` 写出的 console-token 文件（`0600`），或 `PPX_CONSOLE_TOKEN` |
 | `<token>` | 裸 Token，主机与端口取自 `PPX_CONSOLE_HOST` / `PPX_CONSOLE_PORT` |
 
 环境变量那条支路是为 systemd 和 launchd 单元准备的：它们不能把 Token 写进命令行。输入为空且

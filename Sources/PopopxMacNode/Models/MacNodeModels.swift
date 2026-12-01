@@ -3412,6 +3412,11 @@ public enum AppPaths {
     public static var pairedDevicesFile: URL { pairing.appendingPathComponent("devices.json") }
     public static var nodeKeyFile: URL { pairing.appendingPathComponent("node.key") }
     public static var offerFile: URL { pairing.appendingPathComponent("offer.json") }
+    /// The per-launch console bearer, written 0600 by `--headless` for operators
+    /// who have no menu bar to copy it from. Never printed to stdout or a log;
+    /// the value is valid only while the process that minted it is running, and
+    /// a clean exit removes the file.
+    public static var consoleTokenFile: URL { root.appendingPathComponent("console-token") }
     public static var lockdownLedgerFile: URL { ledger.appendingPathComponent("lockdown.json") }
     public static var meshLedgerFile: URL { ledger.appendingPathComponent("mesh.json") }
     /// The controlled ledger of POPOPX-created bookings: `bookingRefId` → what this

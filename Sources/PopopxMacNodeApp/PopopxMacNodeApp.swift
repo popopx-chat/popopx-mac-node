@@ -89,6 +89,7 @@ enum PopopxMacNodeMain {
 
     Data directory: ~/Library/Application Support/PopopxMacNode
     Console:        http://127.0.0.1:\(NodeWire.consolePort) (loopback only, per-launch token)
+    Headless token: ~/Library/Application Support/PopopxMacNode/console-token (0600, never printed)
     """
 
     /// Never throws and never returns normally: the build script treats a
@@ -4472,6 +4473,25 @@ final class NodeModel: ObservableObject {
         let url = await stack.server.url.absoluteString
         consoleURL = url
         await stack.console.start(consoleURL: url)
+        if headless {
+            // No menu bar means no clipboard handoff, and the token must never
+            // reach stdout: a 0600 file is the only channel left. A write that
+            // fails is reported without the secret.
+            let token = await stack.server.token
+            if ConsoleCredentialFile.write(token, to: AppPaths.consoleTokenFile) {
+                await ConsoleEventHub.shared.publish(
+                    .system,
+                    "控制台令牌已写入 \(AppPaths.anonymise(url: AppPaths.consoleTokenFile))（0600）/ console token file written (0600)",
+                    level: .notice
+                )
+            } else {
+                await ConsoleEventHub.shared.publish(
+                    .system,
+                    "无法写入控制台令牌文件 / could not write the console token file",
+                    level: .warning
+                )
+            }
+        }
         isRunning = true
         loginItemEnabled = Self.loginItemRegistered
 
@@ -4490,9 +4510,12 @@ final class NodeModel: ObservableObject {
     /// Blocks until SIGINT/SIGTERM, so `--headless` works under launchd or tmux.
     func runHeadless() async {
         installSignalHandlers()
+        // The console URL is deliberately credential-free; the bearer lives in
+        // the 0600 file below so nothing readable here can be replayed.
         print("""
         \(NodeVersion.current.description)
         console: \(consoleURL)
+        token:   \(AppPaths.anonymise(url: AppPaths.consoleTokenFile)) (0600, per-launch, removed on clean exit)
         data:    \(AppPaths.anonymise(url: AppPaths.root))
         (press Ctrl-C to stop)
         """)
@@ -4504,6 +4527,9 @@ final class NodeModel: ObservableObject {
     func shutdown() async {
         refreshTask?.cancel()
         refreshTask = nil
+        if headless {
+            ConsoleCredentialFile.remove(at: AppPaths.consoleTokenFile)
+        }
         await server?.stop()
         await console?.stop()
         isRunning = false
@@ -4820,6 +4846,10 @@ final class NodeModel: ObservableObject {
         for sig in [SIGINT, SIGTERM] {
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
             source.setEventHandler { [weak self] in
+                // Remove the headless credential file synchronously: `exit(0)`
+                // below can win the race against the async teardown, and the
+                // file is the one artefact worth cleaning before we go.
+                ConsoleCredentialFile.remove(at: AppPaths.consoleTokenFile)
                 Task { await self?.shutdown() }
                 exit(0)
             }

@@ -385,6 +385,28 @@ final class WebConsoleBindTests: XCTestCase {
         XCTAssertNil(second?.headers["set-cookie"], "a replay must not mint a second session")
     }
 
+    func testHeadlessTokenFileIsOwnerOnlyAndRemovable() throws {
+        // Headless nodes have no menu bar to copy the token from, and the token
+        // must never reach stdout — so the handoff file is the whole channel,
+        // and its permissions are part of the contract.
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("ppx-console-token-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("console-token")
+
+        XCTAssertTrue(ConsoleCredentialFile.write("tok-abc_123", to: file),
+                      "the headless handoff must write into a fresh directory")
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600,
+                       "a group- or world-readable console token is the leak this file exists to avoid")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "tok-abc_123\n")
+
+        ConsoleCredentialFile.remove(at: file)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path),
+                       "a clean exit must remove the handoff file")
+        ConsoleCredentialFile.remove(at: file) // removing an absent file is not an error
+    }
+
     func test_bearerPageLoadStillWorksAndMintsASession() async throws {
         // The explicit handoff path — a pasted `?t=` URL or an integration's
         // header — keeps working, and leaves the browser holding a cookie so the

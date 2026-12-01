@@ -11,9 +11,10 @@
 #
 # Two refusals come before any write, and both are contract rules rather than preferences:
 #
-#   1. no PPX_CONSOLE_TOKEN -> stop. The token is the handoff, it is generated per node launch and
-#      it is never persisted (integrations/CONTRACT.md §2 · 第 2 节). This script never prints it,
-#      never stores it, and never puts it in a rendered unit.
+#   1. no PPX_CONSOLE_TOKEN -> stop. The token is the handoff and is generated per node launch; the
+#      node never prints it (the menu-bar copy action or the --headless 0600 console-token file is
+#      the source, integrations/CONTRACT.md §2 · 第 2 节). This script never prints it, never
+#      stores it, and never puts it in a rendered unit.
 #   2. a unit that would grant the phantom_sentinel lockdown path -> stop. See CONTRACT §7 · 第 7 节:
 #      that branch clears the pasteboard, unmounts volumes, sleeps displays and suspends the session
 #      with no confirmation and no undo. Deploying it unattended is not this installer's call to make.
@@ -111,7 +112,7 @@ done
 # --- 1 · the handoff must exist, and must stay out of every file this script writes --------------
 
 if [ -z "${PPX_CONSOLE_TOKEN:-}" ]; then
-    die "PPX_CONSOLE_TOKEN is not set. Start the node, copy the console URL or the token it printed (the menu bar's copy action puts it on the pasteboard), export PPX_CONSOLE_TOKEN in this shell, then run this script again. It is not written to any file and it is never printed here."
+    die "PPX_CONSOLE_TOKEN is not set. Start the node, then take the token from the menu bar's copy action (pasteboard) or, under --headless, from the 0600 file ~/Library/Application Support/PopopxMacNode/console-token; export PPX_CONSOLE_TOKEN in this shell, then run this script again. It is not written to any file by this script and it is never printed here."
 fi
 
 case "$TARGET" in
@@ -305,9 +306,9 @@ printf '\n'
 info "next steps, in order:"
 info "  1. hand the token to the session (it is not in any file this script wrote, and is not printed here):"
 if [ "$TARGET" = "systemd" ]; then
-    info "       systemctl --user set-environment PPX_CONSOLE_TOKEN='<token>'   # paste the value the node printed"
+    info "       systemctl --user set-environment PPX_CONSOLE_TOKEN='<token>'   # paste the value from the node's console-token file or the menu-bar copy action"
 else
-    info "       launchctl setenv PPX_CONSOLE_TOKEN '<token>'                   # paste the value the node printed"
+    info "       launchctl setenv PPX_CONSOLE_TOKEN '<token>'                   # paste the value from the node's console-token file or the menu-bar copy action"
 fi
 if [ "$RENDER_ONLY" -eq 1 ]; then
     info "  2. load it and verify, without assuming either succeeded:"

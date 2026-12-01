@@ -30,17 +30,24 @@
 
 ## 2 · 鉴权
 
-控制台 token 是 24 字节 `SecRandomCopyBytes`，base64url 无填充，每次启动生成一次，
-并且**刻意永不落盘**——见 `LocalWebConsoleServer.swift:3224-3226,3249` 与
-`MacNodeModels.swift:3064-3071`。它可放在 `X-PPX-Token` 请求头或 `t` 查询参数里，比较方式为
-时序安全比较（`LocalWebConsoleServer.swift:3704-3711`；`MacNodeModels.swift:92,95,3098-3103`），
-缺失或错误一律 `401` 并附带一句人话说明（`LocalWebConsoleServer.swift:83`）。
+控制台 token 是 24 字节 `SecRandomCopyBytes`，base64url 无填充，每次启动生成一次
+（`MacNodeModels.swift:4698`；`LocalWebConsoleServer.swift:8444`）。它可放在 `X-PPX-Token` 请求头或
+`t` 查询参数里（`MacNodeModels.swift:93,96`），比较方式为时序安全比较
+（`LocalWebConsoleServer.swift:9522-9532`；`MacNodeModels.swift:4727`），缺失或错误一律 `401`
+并附带一句人话说明（`LocalWebConsoleServer.swift:85-88`）。
 
-本套插件使用的交接方式（方案甲）：操作者粘贴带 token 的控制台 URL，或设置
-`PPX_CONSOLE_TOKEN`。该 URL 由 `--headless` 打印，也可由菜单栏"复制配对地址"写入剪贴板
-（`Sources/PopopxMacNodeApp/PopopxMacNodeApp.swift:486-493,537-541`）。
-由于 token 随进程消亡，**节点每次重启都会让所有插件配置失效**；`consoleClient` 把这件事表达成
-一个明确的类型化错误（`tokenRejected`），而不是无声重试循环。
+裸 `GET /` 绝不重定向到携带凭据的 URL：没有会话就是 `401`；页面通道是一条一次性 `?c=` 交换码
+（5 分钟 TTL、仅可使用一次），兑换成 HttpOnly `SameSite=Strict` 会话 Cookie
+（`LocalWebConsoleServer.swift:8420-8428,8575-8588,8795-8829`）。`t` 查询形式保留给没有 Cookie 罐的
+API 与 SSE 客户端；每条 API 路由都经过同一道闸（`LocalWebConsoleServer.swift:8836-8841`）。
+
+本套插件使用的交接方式（方案甲）：操作者粘贴带 token 的控制台 URL，或设置 `PPX_CONSOLE_TOKEN`。
+**节点从不打印 token。** 菜单栏"复制控制台地址（含令牌）"把带 token 的 URL 写入剪贴板
+（`Sources/PopopxMacNodeApp/PopopxMacNodeApp.swift:5679`）；`--headless` 模式下 token 以 `0600`
+权限写入 `~/Library/Application Support/PopopxMacNode/console-token`，每次启动一个文件，干净退出时删除
+（`MacNodeModels.swift:3419`；`Sources/PopopxMacNode/WebConsole/ConsoleCredentialFile.swift:1-43`），
+这是唯一落盘的副本。由于 token 随进程消亡，**节点每次重启都会让所有插件配置失效**；`consoleClient`
+把这件事表达成一个明确的类型化错误（`tokenRejected`），而不是无声重试循环。
 
 ## 3 · 指令语法
 

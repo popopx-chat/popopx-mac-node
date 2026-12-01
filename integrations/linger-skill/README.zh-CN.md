@@ -23,7 +23,7 @@ const answer = await run({
   service: "shadow_cos",
   action: "daily",
   payload: { tone: "terse" },
-  handoff: "http://127.0.0.1:18920/?t=paste-the-value-the-node-printed"
+  handoff: "http://127.0.0.1:18920/?t=paste-the-console-token"
 });
 
 if (answer.ok) {
@@ -71,10 +71,13 @@ npm test
 
 ## 配置交接
 
-控制台 token 是 24 字节随机值，每次启动生成一次，并且刻意永不落盘
-（`Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3224-3226`）。它可以放在 `X-PPX-Token`
-请求头或 `t` 查询参数里（`:3701-3708`）。请从 `--headless` 打印的内容或菜单栏"复制配对地址"取它；技能不把
-token 写盘、不出现在日志行里，只记录 `tokenFingerprint`（长度加末四位）。
+控制台 token 是 24 字节随机值，每次启动生成一次
+（`Sources/PopopxMacNode/Models/MacNodeModels.swift:4698`）。它可以放在 `X-PPX-Token` 请求头或 `t`
+查询参数里（`Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:9522-9532`）；节点从不打印
+token。请从菜单栏的复制动作取带 token 的 URL，或读取 `--headless` 写出的 token 文件
+`~/Library/Application Support/PopopxMacNode/console-token`（`0600`、每次启动重写、干净退出时删除，
+`Sources/PopopxMacNode/WebConsole/ConsoleCredentialFile.swift:1-43`）。技能自身从不把 token 写盘、
+不出现在日志行里，只记录 `tokenFingerprint`（长度加末四位）。
 
 有两个推论，而它们都是节点的性质而非这个适配器的毛病：
 
@@ -84,7 +87,7 @@ token 写盘、不出现在日志行里，只记录 `tokenFingerprint`（长度�
 ```sh
 cp config/popopx-bridge.example.json popopx-bridge.json
 export PPX_SKILL_CONFIG="$PWD/popopx-bridge.json"
-export PPX_CONSOLE_TOKEN="paste-the-value-the-node-printed"
+export PPX_CONSOLE_TOKEN="$(cat "$HOME/Library/Application Support/PopopxMacNode/console-token")"
 ```
 
 示例配置只有四个键：`handoff`、`timeoutMs`、`allowLockdown`、`logRefusals`。出现未知键就是 `badConfig`
@@ -189,12 +192,12 @@ code 是 `lockdownDenied` 与 `secretRequired`；每一次拒绝都带规范行�
 
 ## 对着活节点的手工验收
 
-先启动节点，复制它打印的控制台 URL，然后在本包目录下逐条执行。每一步都写明正确答案长什么样，因此失败是
-关于节点的一个事实，而不是一个谜。
+先启动节点，从菜单栏复制控制台 URL（或读取 `--headless` 写出的 token 文件），然后在本包目录下逐条执行。
+每一步都写明正确答案长什么样，因此失败是关于节点的一个事实，而不是一个谜。
 
 ```sh
 # 0 · the handoff you copied, kept in the environment rather than in a file
-export PPX_CONSOLE_URL="http://127.0.0.1:18920/?t=paste-the-value-the-node-printed"
+export PPX_CONSOLE_URL="http://127.0.0.1:18920/?t=paste-the-console-token"
 
 # 1 · read the console directly, with the token in the header
 node --input-type=module -e 'const u=new URL(process.env.PPX_CONSOLE_URL);const r=await fetch(u.origin+"/api/health",{headers:{"X-PPX-Token":u.searchParams.get("t")}});console.log(r.status,await r.text())'
@@ -274,7 +277,7 @@ node --input-type=module -e 'const {NodeBridge}=await import("@popopx/node-bridg
 | executable route and its `{ kind, action, payload }` body | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3638-3645,3878-3882` |
 | diagnostic-only `/api/command` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3647-3654` |
 | loopback bind, fixed port, no WebSocket | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3244,3256,3292-3298` |
-| token: 24 random bytes, never persisted, `X-PPX-Token` or `?t=` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3224-3226,3704-3711` |
+| token: 24 random bytes per launch, `X-PPX-Token` or `?t=`, never printed | `Sources/PopopxMacNode/Models/MacNodeModels.swift:4698`; `Sources/PopopxMacNodeApp/PopopxMacNodeApp.swift:4511-4521` |
 | body truncated at 1 800 characters | `Sources/PopopxMacNode/Models/MacNodeModels.swift:1196-1200` |
 | lock triggers compared lowercased | `Sources/PopopxMacNode/Models/MacNodeModels.swift:99` |
 | the paired-device refusal wording | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2159-2170` |

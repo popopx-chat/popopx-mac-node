@@ -53,18 +53,19 @@ Every tool call ends as one line, assembled and validated in the kernel before t
 ::popopx_sys::NODE_CMD::chrono_ark::seal::{"note":"ledger"}
 ```
 
-That grammar is the node's, in `Sources/PopopxMacNode/Models/MacNodeModels.swift:106-139`: four segments
-after the prefix, the payload budgeted in grapheme clusters against the same 1024 the node enforces, the
-service id folded through the aliases the engine accepts. The plugin never sends a line it did not parse
-first, and it never sends an empty `action`.
+That grammar is the node's, in `Sources/PopopxMacNode/Models/MacNodeModels.swift:126-159`: three segments
+after the prefix, the payload budgeted against the same 1024 the node enforces, the service id folded
+through the aliases the engine accepts. The plugin never sends a line it did not parse first, and it never
+sends an empty `action`.
 
 ## The handoff
 
 The plugin takes the token from `config.handoff`, then `PPX_BRIDGE_HANDOFF`, then `PPX_CONSOLE_TOKEN`. A
-handoff is either the tokenised console URL the node printed or the bare token; `resolveTarget` in the
-kernel rejects a non-loopback host, an `https` console and an empty token before any request. The token is
-never written to a file, never printed, and never appears in a rendered unit. `src/log.ts` registers it as a
-secret before the first line is written, so even a handoff mistake leaves nothing readable behind.
+handoff is either the tokenised console URL (from the menu-bar copy action, or from the `--headless`
+console-token file below) or the bare token; `resolveTarget` in the kernel rejects a non-loopback host,
+an `https` console and an empty token before any request. The plugin itself never writes the token to a
+file, never prints it, and never puts it in a rendered unit. `src/log.ts` registers it as a secret
+before the first line is written, so even a handoff mistake leaves nothing readable behind.
 
 | Config key | Default | Meaning |
 | --- | --- | --- |
@@ -78,7 +79,8 @@ secret before the first line is written, so even a handoff mistake leaves nothin
 ## Tools the host is offered
 
 Each tool is named `popopx_` plus the service id, requires `action`, and takes an optional `payload` object
-sent verbatim to `POST /api/engine/invoke`:
+sent verbatim to `POST /api/engine/invoke`. The node's own entry point and single `dispatch` switch grade
+every call (`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2199-2328`):
 
 | Tool | Canonical actions | Refused |
 | --- | --- | --- |
@@ -114,10 +116,10 @@ because each engine reports for itself.
 ## The lockdown, and why the refusal is disclosed
 
 `phantom_sentinel lockdown` clears the pasteboard
-(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5814-5822`), unmounts volumes
-(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:6130-6145`), puts the display to sleep
+(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5815-5819`), unmounts volumes
+(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:6130-6133`), puts the display to sleep
 (`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5861-5864`) and suspends the login session
-(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5865-5872`) — but only through one funnel: engine
+(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5866-5869`) — but only through one funnel: engine
 switch, paired-device whitelist and a 30 s cooldown, with the destructive half deferred behind a one-shot
 HMAC approval on the owner's phone (`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5706-5808`).
 It is gated by the settings revision on the command path
@@ -145,7 +147,7 @@ make. Read the contract, section 7, first.
 ## Deploying as a user service
 
 ```sh
-export PPX_CONSOLE_TOKEN=<the token the node printed>
+export PPX_CONSOLE_TOKEN="$(cat "$HOME/Library/Application Support/PopopxMacNode/console-token")"
 sh deploy/install.sh --target auto --host /absolute/path/to/host --instance default
 ```
 

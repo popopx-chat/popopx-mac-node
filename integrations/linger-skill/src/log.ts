@@ -2,7 +2,7 @@
  * One-line JSON logging for the Linger skill, with the console token kept out of every record.
  *
  * Two rules come from `integrations/CONTRACT.md` and both are enforced here rather than by
- * convention: §2 says the token is a bearer secret that is never persisted, so no record may carry
+ * convention: §2 says the token is a bearer secret the node never prints, so no record may carry
  * it — the identity of a token in a log line is `ConsoleClient.tokenFingerprint`, which is length
  * plus the last four characters and is safe to print. §7 says every refusal has to be visible to the
  * operator, so `refusal()` writes even when the rest of the logging is silenced.

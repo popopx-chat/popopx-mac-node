@@ -6,7 +6,7 @@ inputs:
   service: "EngineKind raw value or alias, e.g. `shadow_cos`, `warroom`, `paywall`."
   action: "Any spelling the node routes, e.g. `daily`. The canonical name is what goes on the wire."
   payload: "A JSON object, or the raw JSON text of one. Omitted means `{}`."
-  handoff: "The tokenised console URL the node printed, or a bare token. Empty means read `PPX_CONSOLE_TOKEN`."
+  handoff: "The tokenised console URL from the menu-bar copy action or the --headless console-token file, or a bare token. Empty means read `PPX_CONSOLE_TOKEN`."
 services:
   - id: shadow_cos
     actions: [briefing, negotiation_prompt]
@@ -118,8 +118,10 @@ not loopback is refused as `nonLoopbackTarget`, because the token is a bearer se
 is clear HTTP. / 控制台只监听一个回环端口且无回退：`http://127.0.0.1:18920`。非回环目标会以
 `nonLoopbackTarget` 拒绝——token 是持有即生效的秘密，而传输是明文 HTTP。
 
-The token is 24 random bytes, minted once per launch and never persisted. Two consequences a host must
-expect: / token 是 24 字节随机值，每次启动生成一次，永不落盘。宿主必须接受两个推论：
+The token is 24 random bytes, minted once per launch and never printed; the node writes it only to the
+`0600` `--headless` console-token file. Two consequences a host must expect: / token 是 24 字节随机值，
+每次启动生成一次，永不打印；节点只在 `--headless` 下把它写入 `0600` 的 console-token 文件。宿主必须接受
+两个推论：
 
 1. a node restart invalidates every saved plugin configuration, and the failure is one typed
    `tokenRejected` rather than a retry loop / 节点重启会让所有已保存的插件配置失效，
@@ -217,7 +219,7 @@ code 同时出现在返回值和日志行里。
 | executable route and its `{ kind, action, payload }` body | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3638-3645,3878-3882` |
 | diagnostic-only `/api/command` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3647-3654` |
 | loopback bind, fixed port, no WebSocket | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3244,3256,3292-3298` |
-| token: 24 random bytes, never persisted, `X-PPX-Token` or `?t=` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3224-3226,3704-3711` |
+| token: 24 random bytes per launch, `X-PPX-Token` or `?t=`, never printed | `Sources/PopopxMacNode/Models/MacNodeModels.swift:4698`; `Sources/PopopxMacNodeApp/PopopxMacNodeApp.swift:4511-4521` |
 | body truncated at 1 800 characters | `Sources/PopopxMacNode/Models/MacNodeModels.swift:1196-1200` |
 | lock triggers compared lowercased | `Sources/PopopxMacNode/Models/MacNodeModels.swift:99` |
 | the paired-device refusal wording | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2159-2170` |

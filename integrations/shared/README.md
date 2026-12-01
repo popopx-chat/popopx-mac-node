@@ -39,7 +39,7 @@ console.log(outcome.line, outcome.result?.ok);
 
 | Input | Result |
 | --- | --- |
-| `http://127.0.0.1:18920/?t=<token>` | host, port and token read from the URL the node printed |
+| `http://127.0.0.1:18920/?t=<token>` | host, port and token from the handoff: the menu-bar copy action, the `--headless` console-token file (`0600`), or `PPX_CONSOLE_TOKEN` |
 | `<token>` | the bare token, with host and port taken from `PPX_CONSOLE_HOST` / `PPX_CONSOLE_PORT` |
 
 The env fallback exists for the systemd and launchd units, which must not repeat the token in a

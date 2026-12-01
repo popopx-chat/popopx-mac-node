@@ -59,15 +59,15 @@
       "acceptedAs": [
         "X-PPX-Token header",
         "?t= query parameter",
-        "the tokenised console URL the node prints at launch"
+        "the tokenised console URL from the menu-bar copy action or the --headless console-token file"
       ],
-      "lifetime": "Generated per node launch and deliberately never persisted, so a node restart invalidates this value and every plugin configuration that holds it.",
+      "lifetime": "Generated per node launch; the node never prints it, so a node restart invalidates this value and every plugin configuration that holds it.",
       "failureCode": "tokenRejected",
       "neverWrittenTo": [
         "this manifest",
         "a log line",
         "a rendered launchd or systemd unit",
-        "a credential file"
+        "a credential file it creates"
       ]
     },
     {

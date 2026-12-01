@@ -91,7 +91,7 @@ export function resolveTarget(input: string, env: NodeJS.ProcessEnv = process.en
   if (raw === "" && tokenFromEnv === "") {
     throw new BridgeError(
       "tokenRejected",
-      "no console token: paste the URL the node printed, or set PPX_CONSOLE_TOKEN"
+      "no console token: paste the tokenised console URL, read the --headless console-token file, or set PPX_CONSOLE_TOKEN"
     );
   }
 

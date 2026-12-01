@@ -10,12 +10,13 @@
     @OPENCLAW_BIN@    absolute path of the host executable that loads the plugin
     @ALLOW_LOCKDOWN@  0 or 1; install.sh REFUSES to write this file when the value would be 1
 
-  The console token is deliberately absent. It is generated per node launch and never persisted
-  (integrations/CONTRACT.md §2 · 第 2 节), so a literal here would be a stale bearer secret in a
-  file that every process in the session can read. Hand it to the GUI domain instead, once per login
-  and after rendering:
+  The console token is deliberately absent. It is generated per node launch and the node never
+  prints it (integrations/CONTRACT.md §2 · 第 2 节): the menu-bar copy action or, under --headless,
+  the 0600 file ~/Library/Application Support/PopopxMacNode/console-token is the handoff. A literal
+  here would be a stale bearer secret in a file that every process in the session can read. Hand it
+  to the GUI domain instead, once per login and after rendering:
 
-      launchctl setenv PPX_CONSOLE_TOKEN '<paste the token the node printed>'
+      launchctl setenv PPX_CONSOLE_TOKEN '<paste the value from the node's console-token file>'
 
   The same rule covers PPX_BRIDGE_SECRET: session environment only, never this file.
 -->

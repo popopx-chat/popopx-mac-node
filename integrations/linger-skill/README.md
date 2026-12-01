@@ -26,7 +26,7 @@ const answer = await run({
   service: "shadow_cos",
   action: "daily",
   payload: { tone: "terse" },
-  handoff: "http://127.0.0.1:18920/?t=paste-the-value-the-node-printed"
+  handoff: "http://127.0.0.1:18920/?t=paste-the-console-token"
 });
 
 if (answer.ok) {
@@ -76,11 +76,15 @@ npm test
 
 ## Configure the handoff
 
-The console token is 24 random bytes minted once per launch and deliberately never persisted
-(`Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3224-3226`). It is accepted as the
-`X-PPX-Token` header or the `t` query parameter (`:3701-3708`). Copy it from what `--headless` prints or
-from the menu bar's copy-console-URL action; the skill never writes it to disk and never puts it in a
-log line, only `tokenFingerprint` (length plus last four characters).
+The console token is 24 random bytes minted once per launch
+(`Sources/PopopxMacNode/Models/MacNodeModels.swift:4698`). It is accepted as the `X-PPX-Token` header
+or the `t` query parameter (`Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:9522-9532`);
+the node never prints it. Copy the tokenised URL from the menu bar's copy action, or read the
+`--headless` token file `~/Library/Application Support/PopopxMacNode/console-token` (`0600`, one per
+launch, removed on a clean exit,
+`Sources/PopopxMacNode/WebConsole/ConsoleCredentialFile.swift:1-43`). The skill itself never writes
+the token to disk and never puts it in a log line, only `tokenFingerprint` (length plus last four
+characters).
 
 Two consequences follow, and both are features of the node rather than of this adapter:
 
@@ -92,7 +96,7 @@ Two consequences follow, and both are features of the node rather than of this a
 ```sh
 cp config/popopx-bridge.example.json popopx-bridge.json
 export PPX_SKILL_CONFIG="$PWD/popopx-bridge.json"
-export PPX_CONSOLE_TOKEN="paste-the-value-the-node-printed"
+export PPX_CONSOLE_TOKEN="$(cat "$HOME/Library/Application Support/PopopxMacNode/console-token")"
 ```
 
 The example config holds four keys and nothing else: `handoff`, `timeoutMs`, `allowLockdown`,
@@ -211,12 +215,13 @@ legitimate *service* aliases, while `lockdown`, `lock`, `lock_all`, `sentinel` a
 
 ## Manual run against a live node
 
-Start the node, copy the console URL it prints, then run these from the package directory. Each step
-names what a correct answer looks like, so a failure is a fact about the node rather than a mystery.
+Start the node and copy the console URL from the menu bar (or read the `--headless` token file), then
+run these from the package directory. Each step names what a correct answer looks like, so a failure
+is a fact about the node rather than a mystery.
 
 ```sh
 # 0 · the handoff you copied, kept in the environment rather than in a file
-export PPX_CONSOLE_URL="http://127.0.0.1:18920/?t=paste-the-value-the-node-printed"
+export PPX_CONSOLE_URL="http://127.0.0.1:18920/?t=paste-the-console-token"
 
 # 1 · read the console directly, with the token in the header
 node --input-type=module -e 'const u=new URL(process.env.PPX_CONSOLE_URL);const r=await fetch(u.origin+"/api/health",{headers:{"X-PPX-Token":u.searchParams.get("t")}});console.log(r.status,await r.text())'
@@ -299,7 +304,7 @@ not a bug.
 | executable route and its `{ kind, action, payload }` body | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3638-3645,3878-3882` |
 | diagnostic-only `/api/command` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3647-3654` |
 | loopback bind, fixed port, no WebSocket | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3244,3256,3292-3298` |
-| token: 24 random bytes, never persisted, `X-PPX-Token` or `?t=` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3224-3226,3704-3711` |
+| token: 24 random bytes per launch, `X-PPX-Token` or `?t=`, never printed | `Sources/PopopxMacNode/Models/MacNodeModels.swift:4698`; `Sources/PopopxMacNodeApp/PopopxMacNodeApp.swift:4511-4521` |
 | body truncated at 1 800 characters | `Sources/PopopxMacNode/Models/MacNodeModels.swift:1196-1200` |
 | lock triggers compared lowercased | `Sources/PopopxMacNode/Models/MacNodeModels.swift:99` |
 | the paired-device refusal wording | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2159-2170` |

@@ -36,17 +36,28 @@ conversation. Request/response plus SSE is the pair this contract uses.
 ## 2 · Authentication
 
 The console token is 24 `SecRandomCopyBytes` bytes, base64url without padding, generated once per
-launch and **deliberately never persisted** — `LocalWebConsoleServer.swift:3224-3226,3249` and
-`MacNodeModels.swift:3064-3071`. It is accepted in the `X-PPX-Token` header or the `t` query
-parameter, compared in a timing-safe way (`LocalWebConsoleServer.swift:3704-3711`;
-`MacNodeModels.swift:92,95,3098-3103`), and a missing or wrong value is `401` with a plain-language
-body (`LocalWebConsoleServer.swift:83`).
+launch (`MacNodeModels.swift:4698`; `LocalWebConsoleServer.swift:8444`). It is accepted in the
+`X-PPX-Token` header or the `t` query parameter (`MacNodeModels.swift:93,96`), compared in a
+timing-safe way (`LocalWebConsoleServer.swift:9522-9532`; `MacNodeModels.swift:4727`), and a
+missing or wrong value is `401` with a plain-language body (`LocalWebConsoleServer.swift:85-88`).
+
+A bare `GET /` never redirects to a URL carrying a credential: without a session it answers `401`,
+and the page path is a one-time `?c=` exchange code (five-minute TTL, single use) traded for an
+HttpOnly `SameSite=Strict` session cookie
+(`LocalWebConsoleServer.swift:8420-8428,8575-8588,8795-8829`). The `t` query form remains for API
+and SSE clients that have no cookie jar; every API route passes the same gate
+(`LocalWebConsoleServer.swift:8836-8841`).
 
 Handoff used by these plugins (choice 甲): the operator pastes the tokenised console URL, or sets
-`PPX_CONSOLE_TOKEN`. The URL is printed by `--headless` and offered by the menu-bar "Copy console
-URL" action, which writes it to the pasteboard (`Sources/PopopxMacNodeApp/PopopxMacNodeApp.swift:486-493,537-541`).
-Because the token dies with the process, **a node restart invalidates every plugin configuration**;
-`consoleClient` surfaces that as one typed error (`tokenRejected`) rather than a retry loop.
+`PPX_CONSOLE_TOKEN`. **The node never prints the token.** The menu-bar "Copy Console URL (with
+token)" action writes the tokenised URL to the pasteboard
+(`Sources/PopopxMacNodeApp/PopopxMacNodeApp.swift:5679`); under `--headless` the token is written to
+`~/Library/Application Support/PopopxMacNode/console-token` with `0600` permissions, one file per
+launch, removed on a clean exit (`MacNodeModels.swift:3419`;
+`Sources/PopopxMacNode/WebConsole/ConsoleCredentialFile.swift:1-43`), and that file is the only copy
+that touches disk. Because the token dies with the process, **a node restart invalidates every
+plugin configuration**; `consoleClient` surfaces that as one typed error (`tokenRejected`) rather
+than a retry loop.
 
 ## 3 · Command grammar
 

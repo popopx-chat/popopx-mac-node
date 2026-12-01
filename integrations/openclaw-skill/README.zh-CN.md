@@ -51,16 +51,17 @@ cd ../openclaw-skill && npm install && npm run build && npm test
 ::popopx_sys::NODE_CMD::chrono_ark::seal::{"note":"ledger"}
 ```
 
-那套文法属于节点，见 `Sources/PopopxMacNode/Models/MacNodeModels.swift:106-139`：前缀之后恰好四段，payload 按
-字素簇计数、受节点自己那条 1024 预算约束，service id 则走引擎接受的那套别名折叠。插件从不发送一行自己没解析过
-的文本，也从不发送空的 `action`。
+那套文法属于节点，见 `Sources/PopopxMacNode/Models/MacNodeModels.swift:126-159`：前缀之后恰好三段，payload 受
+节点自己那条 1024 预算约束，service id 则走引擎接受的那套别名折叠。插件从不发送一行自己没解析过的文本，也从不
+发送空的 `action`。
 
 ## 交接串
 
-插件依次从 `config.handoff`、`PPX_BRIDGE_HANDOFF`、`PPX_CONSOLE_TOKEN` 取 Token。交接串要么是节点打印出来的那个
-带 Token 的控制台 URL，要么就是裸 Token；内核里的 `resolveTarget` 会在任何请求之前拒绝非回环主机、`https` 的控制台
-和空 Token。Token 不落盘、不打印，也永远不会出现在渲染出来的单元里。`src/log.ts` 在写下第一行日志之前就把 Token
-登记为密钥，因此即便交接串写错了，日志里也不会留下可读的东西。
+插件依次从 `config.handoff`、`PPX_BRIDGE_HANDOFF`、`PPX_CONSOLE_TOKEN` 取 Token。交接串要么是菜单栏复制动作
+给出的（或下文 `--headless` console-token 文件里的）带 Token 的控制台 URL，要么就是裸 Token；内核里的
+`resolveTarget` 会在任何请求之前拒绝非回环主机、`https` 的控制台和空 Token。插件自身不把 Token 写盘、不打印，
+也永远不会出现在渲染出来的单元里。`src/log.ts` 在写下第一行日志之前就把 Token 登记为密钥，因此即便交接串写错了，
+日志里也不会留下可读的东西。
 
 | 配置项 | 默认值 | 含义 |
 | --- | --- | --- |
@@ -74,7 +75,8 @@ cd ../openclaw-skill && npm install && npm run build && npm test
 ## 宿主拿到的十个工具
 
 每个工具名是 `popopx_` 加上 service id，必填 `action`，可选 `payload` 对象，后者原样进入
-`POST /api/engine/invoke`：
+`POST /api/engine/invoke`。节点自身的入口与唯一的 `dispatch` 开关会为每次调用分级
+（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2199-2328`）：
 
 | 工具 | 规范动作 | 被拒 |
 | --- | --- | --- |
@@ -109,10 +111,10 @@ creator_paywall_hub  claim  grant  status  verify
 ## 锁定，以及为什么把拒绝写出来
 
 `phantom_sentinel lockdown` 会清空剪贴板
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5814-5822`）、卸载卷
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:6130-6145`）、让显示器休眠
+（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5815-5819`）、卸载卷
+（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:6130-6133`）、让显示器休眠
 （`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5861-5864`）、挂起登录会话
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5865-5872`）——但只走一个漏斗：引擎开关、配对
+（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5866-5869`）——但只走一个漏斗：引擎开关、配对
 白名单与 30 秒冷却，破坏性的一半推迟到机主手机端的一次性 HMAC 审批之后
 （`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5706-5808`）。它在命令行路径上受设置版本号约束
 （`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2117-2137`），并且是引擎 `switch` 的分支之一
@@ -136,7 +138,7 @@ creator_paywall_hub  claim  grant  status  verify
 ## 部署成用户级服务
 
 ```sh
-export PPX_CONSOLE_TOKEN=<the token the node printed>
+export PPX_CONSOLE_TOKEN="$(cat "$HOME/Library/Application Support/PopopxMacNode/console-token")"
 sh deploy/install.sh --target auto --host /absolute/path/to/host --instance default
 ```
 

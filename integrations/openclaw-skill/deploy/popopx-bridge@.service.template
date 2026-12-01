@@ -9,9 +9,10 @@
 #
 # %i is a real specifier: the instance name, so one operator can run several bridges side by side.
 #
-# The console token is deliberately absent. It is generated per node launch and never persisted
-# (integrations/CONTRACT.md §2 · 第 2 节), so a copy in a unit file would be both a secret on disk
-# and wrong after the next restart. Hand it to the user manager instead, once per login:
+# The console token is deliberately absent. It is generated per node launch and the node never
+# prints it (integrations/CONTRACT.md §2 · 第 2 节): the menu-bar copy action or the --headless 0600
+# console-token file is the source, and a copy in a unit file would be both a secret on disk and
+# wrong after the next restart. Hand it to the user manager instead, once per login:
 #
 #     systemctl --user set-environment PPX_CONSOLE_TOKEN='<token>'
 #
