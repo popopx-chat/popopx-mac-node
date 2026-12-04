@@ -96,10 +96,10 @@ bash Scripts/build_dmg.sh   # local ad-hoc Universal DMG + sha256
 #            dist/POPOPX-Mac-Node-Universal.dmg.sha256
 
 # repackage without recompiling:
-bash Scripts/build_dmg.sh --skip-build --output dist --version 1.0.2 --build 4
+bash Scripts/build_dmg.sh --skip-build --output dist --version 1.0.3 --build 5
 
 # distributable build: Developer ID + Apple notarization + stapling
-bash Scripts/build-release.sh --output dist --version 1.0.2 --build 4
+bash Scripts/build-release.sh --output dist --version 1.0.3 --build 5
 # outputs ->  dist/POPOPX-Mac-Node-Universal.dmg
 #            dist/POPOPX-Mac-Node-Universal.zip
 #            dist/SHA256SUMS.txt

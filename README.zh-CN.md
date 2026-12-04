@@ -89,10 +89,10 @@ bash Scripts/build_dmg.sh   # 本机 Ad-hoc Universal DMG + sha256
 #          dist/POPOPX-Mac-Node-Universal.dmg.sha256
 
 # 只重打包、不重编译：
-bash Scripts/build_dmg.sh --skip-build --output dist --version 1.0.2 --build 4
+bash Scripts/build_dmg.sh --skip-build --output dist --version 1.0.3 --build 5
 
 # 可分发构建：Developer ID 签名 + Apple 公证 + 装订
-bash Scripts/build-release.sh --output dist --version 1.0.2 --build 4
+bash Scripts/build-release.sh --output dist --version 1.0.3 --build 5
 # 产物 ->  dist/POPOPX-Mac-Node-Universal.dmg
 #          dist/POPOPX-Mac-Node-Universal.zip
 #          dist/SHA256SUMS.txt
