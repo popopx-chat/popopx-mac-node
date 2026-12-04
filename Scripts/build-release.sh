@@ -831,12 +831,35 @@ package_step() {
         die "the Applications symlink did not materialize in ${root}"
     fi
 
-    dim "\$ hdiutil create -volname \"${VOL_NAME}\" -srcfolder <staging> -ov -format UDZO -o ${ARTIFACT_BASENAME}"
     # -o appends .dmg when the name has no extension, so only the stem is passed
     # and the final path is asserted afterwards. -type and -format are mutually
     # exclusive; only -format is used. The output directory must already exist.
-    hdiutil create -volname "$VOL_NAME" -srcfolder "$root" -ov -format UDZO -quiet \
-        -o "${OUTPUT_DIR}/${ARTIFACT_BASENAME}" || die "hdiutil create failed"
+    #
+    # No -quiet: it silences hdiutil's error text too (measured locally: a failed
+    # create with -quiet prints nothing at all), which is exactly what a failed
+    # release needs to report. Output goes to a log replayed only on failure.
+    # Virtualized macOS runners intermittently fail inside DiskImages ("Resource
+    # busy", "Device not configured") although the same staging folder packs on
+    # the next attempt (actions/runner-images#7522, #12323), so retry boundedly.
+    local dmg_out="${OUTPUT_DIR}/${ARTIFACT_BASENAME}"
+    local hdiutil_log="${WORK}/hdiutil-create.log"
+    local attempt=1
+    local max_attempts=3
+    while :; do
+        rm -f -- "$dmg_out" "${dmg_out}.dmg"
+        dim "\$ hdiutil create -volname \"${VOL_NAME}\" -srcfolder <staging> -ov -format UDZO -o ${ARTIFACT_BASENAME} (attempt ${attempt}/${max_attempts})"
+        if hdiutil create -volname "$VOL_NAME" -srcfolder "$root" -ov -format UDZO \
+            -o "$dmg_out" >"$hdiutil_log" 2>&1; then
+            break
+        fi
+        warn "hdiutil create failed on attempt ${attempt}/${max_attempts}:"
+        sed 's/^/         | /' "$hdiutil_log" >&2 || true
+        if (( attempt >= max_attempts )); then
+            die "hdiutil create failed ${max_attempts} times in a row (DiskImages did not recover)"
+        fi
+        attempt=$((attempt + 1))
+        sleep 5
+    done
     DMG_PATH="${OUTPUT_DIR}/${ARTIFACT_BASENAME}.dmg"
     if [[ ! -f "$DMG_PATH" ]]; then
         die "hdiutil did not produce the expected image: ${DMG_PATH}"
