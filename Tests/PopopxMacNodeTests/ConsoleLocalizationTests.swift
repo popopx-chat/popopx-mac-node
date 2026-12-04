@@ -55,7 +55,7 @@ final class ConsoleLocalizationTests: XCTestCase {
         "Ed25519", "FTS5", "GGUF", "MLX", "Ollama", "Keychain", "LaunchAgent", "MCP",
         "CalDAV", "MQTT", "Home Assistant", "God's Eye View", "Chrono Ark",
         "Inkling 2 Mini", "LTX-2.5", "popopx-chat", "::popopx_sys::NODE_CMD::",
-        "Node.js", "WebSocket", "SQLite", "SMP", "popopx.im",
+        "Node.js", "WebSocket", "SQLite", "SMP", "popopx.chat",
     ]
 
     func testEachNewCatalogCoversEveryBaseKey() {

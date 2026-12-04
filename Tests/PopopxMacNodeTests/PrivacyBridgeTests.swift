@@ -189,14 +189,14 @@ final class PrivacyBridgeTests: XCTestCase {
             end: date("2026-02-02T06:30:00Z"),
             timeZoneIdentifier: shanghai,
             summary: "Kickoff",
-            location: "https://call.popopx.im/j/abcdef",
-            url: "https://call.popopx.im/j/abcdef",
+            location: "https://call.popopx.chat/j/abcdef",
+            url: "https://call.popopx.chat/j/abcdef",
             bookingReference: "bk_9Fj2-xQ10"
         )
         let lines = ICalendar.document(events: [event]).components(separatedBy: ICalendar.crlf)
         XCTAssertTrue(lines.contains("X-POPOPX-BOOKING-REF:bk_9Fj2-xQ10"))
-        XCTAssertTrue(lines.contains("LOCATION:https://call.popopx.im/j/abcdef"))
-        XCTAssertTrue(lines.contains("URL:https://call.popopx.im/j/abcdef"))
+        XCTAssertTrue(lines.contains("LOCATION:https://call.popopx.chat/j/abcdef"))
+        XCTAssertTrue(lines.contains("URL:https://call.popopx.chat/j/abcdef"))
         XCTAssertTrue(lines.contains("UID:booking-7@popopx"))
         XCTAssertTrue(lines.contains { $0.hasPrefix("DTSTAMP:") && $0.hasSuffix("Z") })
     }

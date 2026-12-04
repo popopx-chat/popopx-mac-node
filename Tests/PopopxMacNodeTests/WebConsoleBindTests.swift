@@ -656,7 +656,7 @@ extension WebConsoleBindTests {
         let body = Data(#"{"link":"popopx:/i#a/b","node":"ppxnode-1","v":6}"#.utf8)
         let offer = PairingOffer(
             code: "\(NodeWire.pairingCodePrefix)-\(TextKit.base64URL(body)).\(String(repeating: "A", count: 86))",
-            invitationURI: "popopx:/invitation#/?v=6-8&smp=smp://smp8.popopx.im:443/abcdef",
+            invitationURI: "popopx:/invitation#/?v=6-8&smp=smp://smp8.popopx.chat:443/abcdef",
             nodePublicKey: "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
             issuedAt: issued,
             expiresAt: issued.addingTimeInterval(900)

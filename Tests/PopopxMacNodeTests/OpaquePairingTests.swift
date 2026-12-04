@@ -33,8 +33,10 @@ final class OpaquePairingTests: XCTestCase {
         let link: String
     }
 
-    /// Copied verbatim from `popopx-service-suite/gateway/app/opaque_invite_vectors.json`
-    /// at commit `a6c1632` (sha256 `bcc0661205ecdba5de857ceb45f19cda6312feadc3ed7c6ec661af9edabfea26`).
+    /// Copied verbatim from the `popopx-service-suite` working tree
+    /// (`gateway/app/opaque_invite_vectors.json`), whose sample relay hosts were
+    /// replaced with RFC 2606 `example.invalid` names and both envelopes re-sealed
+    /// under the same key; upstream commit `a6c1632` predates that scrub.
     /// To regenerate after the suite changes: read that file, or run
     /// `swiftc -O -o /tmp/oracle official_tools/swift_opaque_invite_oracle.swift && /tmp/oracle gateway/app/opaque_invite_vectors.json`.
     /// `testPublishedVectorsFromFileWhenTheSuiteRepoIsPresent` re-checks these
@@ -43,16 +45,16 @@ final class OpaquePairingTests: XCTestCase {
         Vector(
             name: "contact",
             nonceHex: "000102030405060708090a0b",
-            plaintext: "https://smp1.popopx.im/a#contact-key-7f3c9d2e",
-            code: "AAECAwQFBgcICQoLexDnGT5IpFl-wACcrRaMD-VAL_Neu_mxEVFBSiy_ntA1jeFWJQUOK2KN-Brkjm6cyTDMBLG6otbYN40_yA",
-            link: "https://popopx.chat/i/v1/AAECAwQFBgcICQoLexDnGT5IpFl-wACcrRaMD-VAL_Neu_mxEVFBSiy_ntA1jeFWJQUOK2KN-Brkjm6cyTDMBLG6otbYN40_yA"
+            plaintext: "https://smp1.example.invalid/a#contact-key-7f3c9d2e",
+            code: "AAECAwQFBgcICQoLexDnGT5IpFl-wACcrQObHudAO7gZv7imU15HQHe_3sd3iPBOa0ZFc2TNsR_n5sLQxtA2xaQgUMfTnKfCaarbnpB9Wg",
+            link: "https://popopx.chat/i/v1/AAECAwQFBgcICQoLexDnGT5IpFl-wACcrQObHudAO7gZv7imU15HQHe_3sd3iPBOa0ZFc2TNsR_n5sLQxtA2xaQgUMfTnKfCaarbnpB9Wg"
         ),
         Vector(
             name: "channel",
             nonceHex: "0c0d0e0f1011121314151617",
-            plaintext: "popopx://channel/smp8.popopx.im/green-room#key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&pub=ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
-            code: "DA0ODxAREhMUFRYXVJ7hF63rsa2m286inXXWr22y2IaJXqr8lpdlGFgdUpN9B3kYlSCkZ33ihVEe_8yT00K1YMzCcMTw61_JNVt1pWGhl84dXlszrmsVrL8TsxN5Dd-iy8hHBzDS_O4dUQvSXCh7vhUuMkq0A30GfAHUoaWG6_YR73N5YmVK4FpCm_GNxAZX1lwqaHI2hQATkoR5Ppb0x9VPwQLtnQ",
-            link: "https://popopx.chat/i/v1/DA0ODxAREhMUFRYXVJ7hF63rsa2m286inXXWr22y2IaJXqr8lpdlGFgdUpN9B3kYlSCkZ33ihVEe_8yT00K1YMzCcMTw61_JNVt1pWGhl84dXlszrmsVrL8TsxN5Dd-iy8hHBzDS_O4dUQvSXCh7vhUuMkq0A30GfAHUoaWG6_YR73N5YmVK4FpCm_GNxAZX1lwqaHI2hQATkoR5Ppb0x9VPwQLtnQ"
+            plaintext: "popopx://channel/smp8.example.invalid/green-room#key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&pub=ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+            code: "DA0ODxAREhMUFRYXVJ7hF63rsa2m286inXXWr22y2IaJXr_rh5VlDBNaVtJsFHAUnyKxenfqyBcJ6Z6_sWyTWIbSd8PUyWHbInZegmnSieUpW0hGiWI4q78PgxluIOy86_hhJDmtoukMe16jOR1nlVE2HUW0KWscQyTPjon9zdUZ4kgEfWQA73ZWwvP54WRBn2RXUy5BifaIDHZ6MI4aJ0rEV7Vsr93ray3yBw",
+            link: "https://popopx.chat/i/v1/DA0ODxAREhMUFRYXVJ7hF63rsa2m286inXXWr22y2IaJXr_rh5VlDBNaVtJsFHAUnyKxenfqyBcJ6Z6_sWyTWIbSd8PUyWHbInZegmnSieUpW0hGiWI4q78PgxluIOy86_hhJDmtoukMe16jOR1nlVE2HUW0KWscQyTPjon9zdUZ4kgEfWQA73ZWwvP54WRBn2RXUy5BifaIDHZ6MI4aJ0rEV7Vsr93ray3yBw"
         ),
     ]
 
@@ -96,9 +98,9 @@ final class OpaquePairingTests: XCTestCase {
         XCTAssertTrue(names.contains("contact"), "a service-account URI must stay covered")
         XCTAssertTrue(names.contains("channel"), "a channel URI must stay covered")
         for vector in vectors {
-            XCTAssertTrue(vector.plaintext.lowercased().contains(".popopx.im"),
+            XCTAssertTrue(vector.plaintext.lowercased().contains(".example.invalid"),
                           "\(vector.name): the vector must actually name a relay, or it proves nothing")
-            XCTAssertFalse(vector.link.lowercased().contains("popopx.im"),
+            XCTAssertFalse(vector.link.lowercased().contains("example.invalid"),
                            "\(vector.name): the published link leaks the relay")
             XCTAssertFalse(vector.link.contains(vector.plaintext))
         }
@@ -206,18 +208,18 @@ final class OpaquePairingTests: XCTestCase {
         // Fixed nonces: the ciphertext alphabet can spell "smp" by chance, and a
         // privacy assertion that depends on the draw is a flaky test, not a gate.
         let cases: [(String, String)] = [
-            ("https://smp1.popopx.im/a#contact-key-7f3c9d2e", "000102030405060708090a0b"),
-            ("popopx:/invitation#/?v=6-8&smp=smp://smp8.popopx.im:443/1234567890abcdef", "0c0d0e0f1011121314151617"),
+            ("https://smp1.example.invalid/a#contact-key-7f3c9d2e", "000102030405060708090a0b"),
+            ("popopx:/invitation#/?v=6-8&smp=smp://smp8.example.invalid:443/1234567890abcdef", "0c0d0e0f1011121314151617"),
             (pairingCredential(), "18191a1b1c1d1e1f20212223"),
         ]
         for (payload, nonceHex) in cases {
-            XCTAssertTrue(payload.lowercased().contains("popopx.im") || payload.hasPrefix(NodeWire.pairingCodePrefix),
+            XCTAssertTrue(payload.lowercased().contains("example.invalid") || payload.hasPrefix(NodeWire.pairingCodePrefix),
                           "\(payload.prefix(24)): the payload must name a relay, or the check proves nothing")
             let link = try OpaquePairingCodec.link(for: payload, nonce: try XCTUnwrap(OpaquePairingCodec.hex(nonceHex)))
             XCTAssertTrue(link.hasPrefix("https://popopx.chat/i/v1/"), "prefix must be exactly the published one")
             let lowered = link.lowercased()
             XCTAssertFalse(lowered.contains("smp"), "\(payload.prefix(24)): a relay label survived into the link")
-            XCTAssertFalse(lowered.contains(".popopx.im"))
+            XCTAssertFalse(lowered.contains(".example.invalid"))
             XCTAssertFalse(lowered.contains("ppxnode1"))
             XCTAssertFalse(link.contains(payload))
             XCTAssertFalse(link.contains("popopx:/"), "the inner scheme must be inside the cipher")
@@ -243,7 +245,7 @@ final class OpaquePairingTests: XCTestCase {
         let masked = OpaquePairingCodec.mask(link)
         XCTAssertEqual(masked, "\(OpaquePairingCodec.linkPrefix)\(code.prefix(10))…")
         XCTAssertFalse(masked.contains(code), "a mask that carries the code is not a mask")
-        XCTAssertEqual(OpaquePairingCodec.mask("https://smp1.popopx.im/a#x"), "…", "a non-link masks to a bare ellipsis")
+        XCTAssertEqual(OpaquePairingCodec.mask("https://smp1.example.invalid/a#x"), "…", "a non-link masks to a bare ellipsis")
         XCTAssertEqual(OpaquePairingCodec.mask("popopx:/i#abc"), "…")
         XCTAssertEqual(OpaquePairingCodec.mask(""), "…")
     }
@@ -251,16 +253,16 @@ final class OpaquePairingTests: XCTestCase {
     // MARK: - Send-side limits
 
     func testOnlyTheEcosystemSchemeListMayBeSealed() throws {
-        for allowed in ["popopx:/i#abc/def", "popopx://channel/host/room#k=x", "https://smp1.popopx.im/a#k",
+        for allowed in ["popopx:/i#abc/def", "popopx://channel/host/room#k=x", "https://smp1.example.invalid/a#k",
                         pairingCredential()] {
             _ = try OpaquePairingCodec.seal(allowed)
         }
         let refused: [(String, OpaquePairingError)] = [
             ("", .payloadRequired),
             ("  ", .payloadShape),
-            ("smp1.popopx.im/a", .payloadScheme),
+            ("smp1.example.invalid/a", .payloadScheme),
             ("javascript:alert(1)", .payloadScheme),
-            ("smp://smp1.popopx.im/queue", .payloadScheme),
+            ("smp://smp1.example.invalid/queue", .payloadScheme),
             ("file:///etc/passwd", .payloadScheme),
             ("data:text/plain,hi", .payloadScheme),
         ]
@@ -275,7 +277,7 @@ final class OpaquePairingTests: XCTestCase {
         // The two lists differ on purpose: `smp://` is never sealed here, but a link
         // another implementation wrapped around a relay URI is still worth showing the
         // owner, and refusing it would hide the very state the diagnostics panel reads.
-        let relay = "smp://smp1.popopx.im:443/0123456789abcdef#queue"
+        let relay = "smp://smp1.example.invalid:443/0123456789abcdef#queue"
         let sealed = try ChaChaPoly.seal(
             Data(relay.utf8),
             using: OpaquePairingCodec.key,
@@ -290,8 +292,8 @@ final class OpaquePairingTests: XCTestCase {
     }
 
     func testWhitespaceAndControlBytesNeverEnterAnEnvelope() throws {
-        for refused in ["https://smp1.popopx.im/a b", "https://smp1.popopx.im/a\nb", "https://smp1.popopx.im/a\tb",
-                        " https://smp1.popopx.im/a", "https://smp1.popopx.im/a ", "\u{0}https://popopx.chat/a"] {
+        for refused in ["https://smp1.example.invalid/a b", "https://smp1.example.invalid/a\nb", "https://smp1.example.invalid/a\tb",
+                        " https://smp1.example.invalid/a", "https://smp1.example.invalid/a ", "\u{0}https://popopx.chat/a"] {
             XCTAssertThrowsError(try OpaquePairingCodec.link(for: refused), escaped(refused)) { error in
                 XCTAssertEqual(error as? OpaquePairingError, .payloadShape)
             }
@@ -341,7 +343,7 @@ final class OpaquePairingTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_766_400_000)
         return PairingOffer(
             code: pairingCredential(),
-            invitationURI: "popopx:/invitation#/?v=6-8&smp=smp://smp8.popopx.im:443/abcdef",
+            invitationURI: "popopx:/invitation#/?v=6-8&smp=smp://smp8.example.invalid:443/abcdef",
             nodePublicKey: "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
             issuedAt: now,
             expiresAt: now.addingTimeInterval(TimeInterval(secondsToExpiry))

@@ -723,6 +723,7 @@ asMaster	Chave mestre do assistente
 asBriefingSwitch	Resumo privado diário
 asPatrolSwitch	Ronda dos dispositivos da casa
 asMailSwitch	Triagem de e-mail somente leitura
+asBriefPreset	Horário rápido
 asBriefHour	Hora do resumo
 asBriefHourNote	horário local, 0–23
 asBriefMinute	Minuto do resumo
@@ -1772,6 +1773,7 @@ asMaster	어시스턴트 마스터 스위치
 asBriefingSwitch	일일 프라이빗 브리핑
 asPatrolSwitch	홈 기기 순찰
 asMailSwitch	읽기 전용 메일 분류
+asBriefPreset	빠른 시각
 asBriefHour	브리핑 시
 asBriefHourNote	로컬 시간, 0–23
 asBriefMinute	브리핑 분
@@ -2821,6 +2823,7 @@ asMaster	المفتاح الرئيسي للمساعد
 asBriefingSwitch	موجز خاص يومي
 asPatrolSwitch	دورية أجهزة المنزل
 asMailSwitch	فرز بريد للقراءة فقط
+asBriefPreset	وقت سريع
 asBriefHour	ساعة الموجز
 asBriefHourNote	التوقيت المحلي، 0–23
 asBriefMinute	دقيقة الموجز

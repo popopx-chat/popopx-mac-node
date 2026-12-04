@@ -318,6 +318,7 @@ enum WEBConsoleHTML {
 
     static let document: String = {
         rawDocument
+            .replacingOccurrences(of: "/*PPX_GLASS*/", with: ConsoleGlass.stylesheet)
             .replacingOccurrences(of: "/*PPX_LANGS*/[]", with: localeRegistryJavaScript)
             .replacingOccurrences(of: "/*PPX_HANT*/{}", with: traditionalCatalogJavaScript)
             .replacingOccurrences(of: "/*PPX_PTBR*/{}", with: portugueseCatalogJavaScript)
@@ -338,7 +339,7 @@ enum WEBConsoleHTML {
 
     private static let rawDocument = #"""
 <!DOCTYPE html>
-<html lang="en" data-lang="system">
+<html lang="en" data-lang="system" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -346,6 +347,7 @@ enum WEBConsoleHTML {
 <meta name="referrer" content="no-referrer">
 <title>POPOPX Mac Node</title>
 <style>
+/*PPX_GLASS*/
 /* ---- design tokens ---------------------------------------------------- */
 :root{
   --bg:#000;
@@ -382,13 +384,16 @@ body{
   font-variant-numeric:tabular-nums;
   -webkit-font-smoothing:antialiased;
 }
-/* Layered OLED glass: two very low-alpha light pools over true black. No
-   rainbow gradients — depth comes from blur and hairlines, not hue travel. */
-body::before{
-  content:"";position:fixed;inset:0;z-index:-2;
+/* The wallpaper is what the console's glass has to bend and frost. It keeps
+   the OLED black base and adds four very low-alpha light pools, marked as the
+   glisse backdrop so the material has something real behind it. */
+.wallpaper{
+  position:fixed;inset:0;z-index:-2;pointer-events:none;
   background:
-    radial-gradient(70% 45% at 18% -5%,rgba(139,108,255,.13),transparent 70%),
-    radial-gradient(55% 40% at 92% 8%,rgba(108,197,255,.07),transparent 68%),
+    radial-gradient(52% 38% at 12% -6%,rgba(139,108,255,.30),transparent 68%),
+    radial-gradient(46% 34% at 88% 2%,rgba(86,156,255,.19),transparent 70%),
+    radial-gradient(42% 34% at 82% 86%,rgba(255,120,180,.10),transparent 72%),
+    radial-gradient(36% 30% at 6% 92%,rgba(63,214,143,.08),transparent 74%),
     #000;
 }
 body::after{
@@ -844,9 +849,225 @@ pre.raw{
 .brandnote__slogan::before{content:"·";margin-inline-end:var(--s2);color:var(--mute)}
 .brandnote__mission,.brandnote__role{font-size:var(--fs-xs);line-height:1.6;color:var(--mute);overflow-wrap:anywhere}
 footer.app__foot{margin-top:var(--s5);padding-top:var(--s3);border-top:1px solid var(--hair);display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);align-items:center;font-size:var(--fs-xs);color:var(--mute)}
+/* =====================================================================
+   Liquid Glass layer — glisse 1.0.2 (MIT). The material stylesheet is
+   inlined above as ConsoleGlass.generated.swift; this layer applies it.
+   Four materials, each where it belongs:
+     regular      structural glass: panels, top bar, save bar, drawer
+     clear        over the wallpaper: the QR stage, live tags
+     tint         active state: the current rail step, an engine that is on
+     interactive  controls only: buttons, switches, the segmented thumb
+   Panels hold flat tinted cards (stat / engine / pv-card); controls never
+   sit on a second sheet of glass.
+   ===================================================================== */
+:root{
+  --lg-fill:var(--accent);
+  --lg-on:var(--ok);
+  --lg-off:rgba(236,236,245,.24);
+  --lg-foreground:var(--ink);
+  --lg-destructive:var(--bad);
+  --lg-glass:rgb(32 32 38 / .52);
+  --lg-glass-clear:rgb(255 255 255 / .07);
+  --lg-edge:rgb(255 255 255 / .10);
+  --lg-drop:rgb(0 0 0 / .38);
+  --lg-field-glass:rgb(110 110 110 / .26);
+  --lg-field-glass-active:rgb(150 150 150 / .34);
+  --lg-segment-thumb:rgba(235,235,245,.34);
+  --glass-rim:inset 0 1px 0 rgba(255,255,255,.10),inset 0 0 0 .5px rgba(255,255,255,.09);
+  --glass-lift:0 20px 48px -28px rgba(0,0,0,.92);
+}
+.panel{
+  background:
+    linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.012) 42%,transparent),
+    var(--lg-glass);
+  border:0;border-radius:18px;
+  -webkit-backdrop-filter:blur(22px) saturate(1.65) brightness(1.05);
+  backdrop-filter:blur(22px) saturate(1.65) brightness(1.05);
+  box-shadow:var(--glass-rim),var(--glass-lift);
+}
+.hair{background:rgba(255,255,255,.075)}
+.topbar,.savebar{
+  background:linear-gradient(180deg,rgba(255,255,255,.05),transparent 55%),rgb(20 20 25 / .60);
+  border:0;border-radius:22px;
+  -webkit-backdrop-filter:blur(30px) saturate(1.7) brightness(1.04);
+  backdrop-filter:blur(30px) saturate(1.7) brightness(1.04);
+  box-shadow:var(--glass-rim),var(--glass-lift);
+}
+.rail__btn{
+  border:0;border-radius:14px;
+  background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.01)),rgba(255,255,255,.028);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07),inset 0 0 0 .5px rgba(255,255,255,.06);
+  transition:transform .22s cubic-bezier(.2,1.2,.4,1),background .2s ease,color .2s ease,box-shadow .2s ease;
+}
+.rail__btn.is-on{
+  background:linear-gradient(180deg,rgba(255,255,255,.09),transparent 70%),color-mix(in srgb,var(--accent) 26%,transparent);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.14),inset 0 0 0 .5px rgba(168,146,255,.45),0 8px 24px -16px rgba(139,108,255,.9);
+  color:var(--ink);
+}
+.rail__btn:active{transform:scale(.97)}
+/* Controls: the field's glass, lit along the rim, pressing like a spring. */
+.btn{
+  border:0;border-radius:999px;padding:8px 15px;
+  background:linear-gradient(180deg,rgba(255,255,255,.07),rgba(255,255,255,.015)),var(--lg-field-glass);
+  -webkit-backdrop-filter:blur(10px) brightness(1.12) saturate(1.7);
+  backdrop-filter:blur(10px) brightness(1.12) saturate(1.7);
+  box-shadow:inset 0 4px 10px rgba(0,0,0,.16),0 0 0 .5px rgba(0,0,0,.28),0 1px 3px rgba(0,0,0,.22);
+  color:var(--ink);
+  transition:background-color .2s ease,transform .24s cubic-bezier(.2,1.3,.4,1),box-shadow .2s ease;
+}
+@media (hover:hover) and (pointer:fine){
+  .btn:hover{background-color:var(--lg-field-glass-active)}
+}
+.btn:active{transform:scale(.96)}
+.btn--primary{
+  background:linear-gradient(180deg,color-mix(in srgb,var(--accent-lift) 92%,#fff),var(--accent-deep));
+  color:#fff;padding:11px 20px;font-size:var(--fs-md);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.32),inset 0 0 0 .5px rgba(255,255,255,.18),0 12px 30px -14px rgba(139,108,255,.9);
+}
+.btn--primary:hover{filter:brightness(1.06)}
+.btn--ghost{background:transparent;box-shadow:inset 0 0 0 .5px rgba(255,255,255,.12);color:var(--dim)}
+.btn--mini{padding:5px 12px;font-size:var(--fs-xs)}
+.btn--tiny{padding:3px 10px;background:rgba(255,255,255,.03);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.09);color:var(--mute)}
+/* Fields: macOS's field glass, with the rim lit along the top and bottom. */
+input[type=text],input[type=password],input[type=number],input[type=url],select,textarea{
+  border:0;border-radius:11px;
+  background:var(--lg-field-glass);
+  box-shadow:inset 0 4px 10px rgba(0,0,0,.18),0 0 0 .5px rgba(0,0,0,.35),0 1px 0 rgba(255,255,255,.05);
+  -webkit-backdrop-filter:blur(8px) brightness(1.08) saturate(1.6);
+  backdrop-filter:blur(8px) brightness(1.08) saturate(1.6);
+  transition:box-shadow .2s ease,background-color .2s ease;
+}
+input:focus,select:focus,textarea:focus{
+  background:var(--lg-field-glass-active);
+  box-shadow:inset 0 4px 10px rgba(0,0,0,.16),0 0 0 1px color-mix(in srgb,var(--accent) 65%,transparent),0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent);
+}
+.chip{
+  border:0;background:rgba(255,255,255,.05);
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.10),inset 0 1px 0 rgba(255,255,255,.10);
+}
+.chip--ghost{background:transparent}
+.tag{border:0;background:rgba(255,255,255,.035);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.12)}
+.tag--accent{box-shadow:inset 0 0 0 .5px rgba(168,146,255,.45);background:color-mix(in srgb,var(--accent) 16%,transparent)}
+.tag--ok{box-shadow:inset 0 0 0 .5px rgba(63,214,143,.42);background:rgba(63,214,143,.08)}
+.tag--bad{box-shadow:inset 0 0 0 .5px rgba(255,107,120,.42);background:rgba(255,107,120,.08)}
+.tag--warn{box-shadow:inset 0 0 0 .5px rgba(255,204,92,.4);background:rgba(255,204,92,.08)}
+.pill{
+  border:0;background:rgba(255,255,255,.045);
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.10),inset 0 1px 0 rgba(255,255,255,.08);
+}
+/* Flat tinted cards inside the panels: depth without a second sheet. */
+.stat,.engine{
+  border:0;border-radius:14px;
+  background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.01)),rgba(255,255,255,.025);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08),inset 0 0 0 .5px rgba(255,255,255,.07);
+}
+.pv-card{
+  border-block:0;border-inline-end:0;border-inline-start:2px solid var(--accent);
+  border-radius:14px;
+  background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.01)),rgba(255,255,255,.025);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 0 0 .5px rgba(255,255,255,.06);
+}
+.pv-card.is-live{background:linear-gradient(180deg,rgba(63,214,143,.10),transparent 70%),rgba(255,255,255,.025)}
+.engine.is-on{
+  background:linear-gradient(180deg,rgba(255,255,255,.06),transparent 70%),color-mix(in srgb,var(--accent) 15%,rgba(255,255,255,.02));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.10),inset 0 0 0 .5px rgba(168,146,255,.32);
+}
+/* Unified memory gauge: a lit arc on glass. */
+.gauge{filter:drop-shadow(0 18px 30px rgba(139,108,255,.18))}
+.gauge__bg{stroke:rgba(255,255,255,.09)}
+.gauge__arc{filter:drop-shadow(0 0 6px rgba(139,108,255,.65))}
+.gauge__arc--outer{stroke:rgba(139,108,255,.24)}
+/* QR stage: clear glass over the wallpaper, the code itself on white. */
+.qr-box{
+  border:0;border-radius:18px;
+  background:rgba(255,255,255,.06);
+  -webkit-backdrop-filter:blur(14px) brightness(1.1) saturate(1.4);
+  backdrop-filter:blur(14px) brightness(1.1) saturate(1.4);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.16),inset 0 0 0 .5px rgba(255,255,255,.16),0 24px 50px -30px #000;
+}
+.qr-box img{border-radius:12px;box-shadow:0 10px 30px -18px rgba(0,0,0,.9)}
+.code,.term,pre.raw{
+  border:0;border-radius:12px;background:rgba(6,6,10,.58);
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.09),inset 0 1px 0 rgba(255,255,255,.05);
+}
+.drawer,.brandnote{
+  border:0;border-radius:18px;
+  background:linear-gradient(180deg,rgba(255,255,255,.04),transparent 60%),rgba(24,24,29,.5);
+  -webkit-backdrop-filter:blur(18px) saturate(1.5);
+  backdrop-filter:blur(18px) saturate(1.5);
+  box-shadow:var(--glass-rim),var(--glass-lift);
+}
+.toast{
+  border:0;border-radius:14px;
+  background:linear-gradient(180deg,rgba(255,255,255,.06),transparent),rgba(22,22,27,.82);
+  box-shadow:var(--glass-rim),var(--glass-lift);
+}
+.toast[data-kind="ok"]{box-shadow:inset 0 0 0 .5px rgba(63,214,143,.45),var(--glass-lift)}
+.toast[data-kind="err"]{box-shadow:inset 0 0 0 .5px rgba(255,107,120,.5),var(--glass-lift)}
+.toast[data-kind="warn"]{box-shadow:inset 0 0 0 .5px rgba(255,204,92,.45),var(--glass-lift)}
+.banner{border:0;border-radius:14px;box-shadow:inset 0 0 0 .5px rgba(255,204,92,.38);background:rgba(255,204,92,.09)}
+/* Glisse Switch, ported to vanilla: the stylesheet above draws the bed,
+   track, fill and lens thumb; aria-checked drives the rest state. */
+.switch-row{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:9px 12px;border-radius:12px;
+  background:linear-gradient(180deg,rgba(255,255,255,.04),rgba(255,255,255,.01));
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.07);
+}
+.switch-row__label{font-size:var(--fs-sm);color:var(--dim);min-width:0;overflow-wrap:anywhere}
+.lg-switch{flex:0 0 auto}
+.lg-switch .lg-switch-thumb{transition:transform .32s cubic-bezier(.22,1.4,.36,1)}
+.lg-switch .lg-switch-fill{transition:opacity .24s ease}
+.lg-switch:focus-visible{outline:2px solid var(--accent-lift);outline-offset:3px}
+/* Glisse SegmentedControl, ported to vanilla: --lg-index slides the thumb;
+   the lens elements exist only while a pointer holds the control, which the
+   embedded console does not ship, so the thumb is the selection. */
+.seg-field{display:flex;flex-direction:column;gap:var(--s2)}
+.lg-segmented{
+  --lg-tab-height:32px;--lg-tab-width:76px;
+  direction:ltr;align-self:flex-start;
+  box-shadow:0 0 0 .5px rgba(0,0,0,.3),0 1px 3px rgba(0,0,0,.2);
+}
+.lg-segmented .lg-tab{color:var(--dim);transition:color .2s ease}
+.lg-segmented :is(.lg-tab,.lg-tab-copy)[data-selected]{color:var(--ink)}
+.lg-segmented-thumb{transition:transform .3s cubic-bezier(.22,1.3,.36,1)}
+.lg-segmented .lg-tab:focus-visible{outline:2px solid var(--accent-lift);outline-offset:2px}
+/* Glass checkbox for dense rows (multi-select engine lists, credentials). */
+.check input[type=checkbox]{
+  appearance:none;-webkit-appearance:none;width:18px;height:18px;border-radius:6px;
+  background:var(--lg-field-glass);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.22);
+  display:inline-grid;place-items:center;margin:0;
+}
+.check input[type=checkbox]:checked{
+  background:var(--accent);
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.3),0 2px 8px -2px rgba(139,108,255,.8);
+}
+.check input[type=checkbox]:checked::after{
+  content:"";width:9px;height:5px;margin-top:-2px;
+  border-left:2px solid #fff;border-bottom:2px solid #fff;
+  transform:rotate(-45deg);
+}
+.weekdays button{
+  border:0;border-radius:8px;background:rgba(255,255,255,.045);
+  box-shadow:inset 0 0 0 .5px rgba(255,255,255,.08);
+}
+.weekdays button.is-on{
+  background:color-mix(in srgb,var(--accent) 30%,transparent);
+  box-shadow:inset 0 0 0 .5px rgba(168,146,255,.5),0 4px 14px -10px rgba(139,108,255,.9);
+}
+@media (prefers-reduced-motion:reduce){
+  .btn,.rail__btn,.lg-switch-thumb,.lg-switch-fill,.lg-segmented-thumb{transition:none}
+}
+@media (prefers-reduced-transparency:reduce){
+  .panel,.topbar,.savebar,.drawer,.brandnote,.toast,.qr-box,input[type=text],input[type=password],input[type=number],input[type=url],select,textarea{
+    -webkit-backdrop-filter:none;backdrop-filter:none;
+    background:#151519;
+  }
+}
 </style>
 </head>
 <body>
+<div class="wallpaper" aria-hidden="true" data-glisse-backdrop=""></div>
 <div class="app">
 
 <header class="topbar">
@@ -2622,6 +2843,7 @@ var I18N = {
   asSwitchNote: { zh: "默认关闭；保存后由机主开启，重启仍保留。", en: "Off by default; save, then enable. The choice survives a restart." },
   asMaster: { zh: "私人助手总开关", en: "Assistant master switch" },
   asBriefingSwitch: { zh: "每日私人简报", en: "Daily private briefing" },
+  asBriefPreset: { zh: "快捷时段", en: "Preset time" },
   asPatrolSwitch: { zh: "家庭设备巡检", en: "Home device patrol" },
   asMailSwitch: { zh: "邮件只读整理", en: "Read-only mail triage" },
   asBriefHour: { zh: "简报小时", en: "Briefing hour" },
@@ -4266,9 +4488,9 @@ function renderEngines() {
 }
 function buildEngineRow(descriptor) {
   var toggle = h("button", {
-    cls: "switch", role: "switch", tabindex: "0", "aria-checked": "false",
+    cls: "lg-switch", role: "switch", tabindex: "0", "aria-checked": "false",
     "data-kind": String(descriptor.kind || ""), onclick: "PPX.toggleEngine(this)"
-  }, h("span", { cls: "switch__knob" }));
+  }, switchParts());
   toggle.addEventListener("keydown", function (event) {
     if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle.click(); }
   });
@@ -4391,11 +4613,90 @@ function secretField(labelKey, read, write) {
   });
   return fieldWrap(labelKey, h("div", { cls: "list__row" }, [input, button]), null);
 }
+/* Glisse's switch, ported to the embedded document: the library's own
+   stylesheet draws the bed, track, fill and lens thumb, and aria-checked is
+   the whole rest state, so no springs are needed to switch it. */
+function switchParts() {
+  function bed(extra) {
+    return h("span", { cls: "lg-switch-bed" + (extra || ""), "aria-hidden": "true" }, [
+      h("span", { cls: "lg-switch-track" }, h("span", { cls: "lg-switch-fill" }))
+    ]);
+  }
+  return [
+    bed(""),
+    bed(" lg-switch-inset"),
+    h("span", { cls: "lg-switch-thumb", "aria-hidden": "true" }, h("span", { cls: "lg-thumb-face" }))
+  ];
+}
+function switchControl(checked, onToggle, ariaLabel) {
+  var button = h("button", {
+    type: "button", role: "switch", cls: "lg-switch",
+    "aria-checked": checked ? "true" : "false"
+  }, switchParts());
+  if (ariaLabel) { button.setAttribute("aria-label", ariaLabel); }
+  button.addEventListener("click", function () {
+    if (button.disabled) { return; }
+    var next = button.getAttribute("aria-checked") !== "true";
+    button.setAttribute("aria-checked", next ? "true" : "false");
+    onToggle(next);
+  });
+  return button;
+}
+function switchRow(labelKey, checked, onToggle, disabled) {
+  var label = t(labelKey);
+  var toggle = switchControl(Boolean(checked), onToggle, label);
+  toggle.disabled = Boolean(disabled);
+  return h("div", { cls: "switch-row" }, [h("span", { cls: "switch-row__label", text: label }), toggle]);
+}
 function checkField(labelKey, read, write) {
-  var input = h("input", { type: "checkbox" });
-  input.checked = Boolean(read());
-  input.addEventListener("change", function () { write(input.checked); markDirty(); });
-  return h("label", { cls: "check" }, [input, h("span", { text: t(labelKey) })]);
+  return switchRow(labelKey, read(), function (value) { write(value); markDirty(); });
+}
+/* Glisse's segmented control, ported to vanilla: a radiogroup on the field's
+   glass whose thumb slides by --lg-index. A `null` index leaves it unselected
+   until the operator picks a preset. */
+function segmentedControl(labelKey, items, selectedIndex, onPick) {
+  var bar = h("div", {
+    cls: "lg-segmented", role: "radiogroup", "data-size": "md", "aria-label": t(labelKey)
+  });
+  bar.style.setProperty("--lg-tabs", String(items.length));
+  bar.style.setProperty("--lg-index", String(Math.max(selectedIndex, 0)));
+  if (selectedIndex < 0) { bar.setAttribute("data-hidden", ""); }
+  bar.appendChild(h("span", { cls: "lg-glass lg-tab-bar-glass", "aria-hidden": "true" }));
+  bar.appendChild(h("span", { cls: "lg-segmented-thumb", "aria-hidden": "true" }));
+  var row = h("span", { cls: "lg-tab-labels", role: "none" });
+  var buttons = [];
+  function choose(index, focus) {
+    buttons.forEach(function (button, at) {
+      var on = at === index;
+      button.setAttribute("aria-checked", on ? "true" : "false");
+      button.setAttribute("tabindex", on ? "0" : "-1");
+      if (on) { button.setAttribute("data-selected", ""); } else { button.removeAttribute("data-selected"); }
+    });
+    bar.style.setProperty("--lg-index", String(Math.max(index, 0)));
+    bar.removeAttribute("data-hidden");
+    if (focus) { buttons[index].focus(); }
+    onPick(items[index], index);
+  }
+  items.forEach(function (item, index) {
+    var button = h("button", {
+      type: "button", role: "radio", cls: "lg-tab",
+      "aria-checked": index === selectedIndex ? "true" : "false",
+      tabindex: index === selectedIndex ? "0" : (selectedIndex < 0 && index === 0 ? "0" : "-1")
+    }, h("span", { cls: "lg-tab-face" }, h("span", { cls: "lg-tab-text", text: item })));
+    if (index === selectedIndex) { button.setAttribute("data-selected", ""); }
+    button.addEventListener("click", function () { choose(index, false); });
+    button.addEventListener("keydown", function (event) {
+      if (["ArrowLeft", "ArrowRight", "Home", "End"].indexOf(event.key) < 0) { return; }
+      event.preventDefault();
+      var next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 :
+        (index + (event.key === "ArrowRight" ? 1 : items.length - 1)) % items.length;
+      choose(next, true);
+    });
+    buttons.push(button);
+    row.appendChild(button);
+  });
+  bar.appendChild(row);
+  return bar;
 }
 function hourSelect(value, write) {
   var select = h("select");
@@ -5547,10 +5848,31 @@ function buildAssistantControls() {
   }
   if (!fields) { return; }
   clear(fields);
-  fields.appendChild(numField("asBriefHour", function () { return Number(cfg.briefing.hour) || 0; },
-    function (value) { cfg.briefing.hour = value; }, 0, 23, t("asBriefHourNote")));
-  fields.appendChild(numField("asBriefMinute", function () { return Number(cfg.briefing.minute) || 0; },
-    function (value) { cfg.briefing.minute = value; }, 0, 59, t("asBriefMinuteNote")));
+  var briefHourField = numField("asBriefHour", function () { return Number(cfg.briefing.hour) || 0; },
+    function (value) { cfg.briefing.hour = value; }, 0, 23, t("asBriefHourNote"));
+  var briefMinuteField = numField("asBriefMinute", function () { return Number(cfg.briefing.minute) || 0; },
+    function (value) { cfg.briefing.minute = value; }, 0, 59, t("asBriefMinuteNote"));
+  var briefHours = [7, 8, 9];
+  var briefHour = Number(cfg.briefing.hour) || 0;
+  var briefMinute = Number(cfg.briefing.minute) || 0;
+  fields.appendChild(h("div", { cls: "seg-field" }, [
+    h("span", { cls: "field__label", text: t("asBriefPreset") }),
+    segmentedControl("asBriefPreset",
+      briefHours.map(function (hour) { return zero2(hour) + ":00"; }),
+      briefMinute === 0 ? briefHours.indexOf(briefHour) : -1,
+      function (value) {
+        var hour = Number(String(value).slice(0, 2));
+        cfg.briefing.hour = hour;
+        cfg.briefing.minute = 0;
+        var hourInput = briefHourField.querySelector("input");
+        var minuteInput = briefMinuteField.querySelector("input");
+        if (hourInput) { hourInput.value = String(hour); }
+        if (minuteInput) { minuteInput.value = "0"; }
+        markDirty();
+      })
+  ]));
+  fields.appendChild(briefHourField);
+  fields.appendChild(briefMinuteField);
   fields.appendChild(numField("asPatrolInterval", function () { return Number(cfg.patrol.intervalMinutes) || 30; },
     function (value) { cfg.patrol.intervalMinutes = value; }, 5, 1440, t("asPatrolIntervalNote")));
   fields.appendChild(numField("asPatrolOffline", function () { return Number(cfg.patrol.offlineMinutes) || 15; },
@@ -5629,12 +5951,9 @@ function renderAssistantRepairs() {
       rule.offlineMinutes = value;
       markDirty();
     });
-    var on = h("input", { type: "checkbox" });
-    on.checked = rule.enabled !== false;
-    on.addEventListener("change", function () { rule.enabled = on.checked; markDirty(); });
+    var on = switchControl(rule.enabled !== false, function (next) { rule.enabled = next; markDirty(); }, t("asRepairOn"));
     host.appendChild(h("div", { cls: "list__row" }, [
-      watch, service, entity, minutes,
-      h("label", { cls: "check" }, [on, h("span", { text: t("asRepairOn") })]),
+      watch, service, entity, minutes, on,
       h("button", { cls: "btn btn--tiny", text: t("hvRemove"), type: "button", onclick: "PPX.asRemoveRepair(" + index + ")" })
     ]));
   });
@@ -5891,12 +6210,9 @@ function buildComputeControls() {
   var host = el("cmp-switch"), fields = el("cmp-fields"), snap = cmpSnap();
   if (host) {
     clear(host);
-    var toggle = h("input", { type: "checkbox" });
-    toggle.checked = Boolean(snap.enabled);
-    toggle.addEventListener("change", function () {
-      cmpConfigure({ enabled: toggle.checked });
-    });
-    host.appendChild(h("label", { cls: "check" }, [toggle, h("span", { text: t("cmpSwitch") })]));
+    host.appendChild(switchRow("cmpSwitch", snap.enabled, function (next) {
+      cmpConfigure({ enabled: next });
+    }));
   }
   if (!fields) { return; }
   clear(fields);
@@ -6211,18 +6527,13 @@ function buildDelistdControls() {
   var snap = dlSnap(), host = el("dl-switch"), approval = el("dl-approval"), fields = el("dl-fields");
   if (host) {
     clear(host);
-    var toggle = h("input", { type: "checkbox" });
-    toggle.checked = Boolean(snap.enabled);
-    toggle.disabled = !snap.installed && !snap.enabled;
-    toggle.addEventListener("change", function () { dlToggle(toggle.checked); });
-    host.appendChild(h("label", { cls: "check" }, [toggle, h("span", { text: t("dlSwitch") })]));
+    host.appendChild(switchRow("dlSwitch", snap.enabled, function (next) {
+      dlToggle(next);
+    }, !snap.installed && !snap.enabled));
   }
   if (approval) {
     clear(approval);
-    var locked = h("input", { type: "checkbox" });
-    locked.checked = true;
-    locked.disabled = true;
-    approval.appendChild(h("label", { cls: "check" }, [locked, h("span", { text: t("dlApprovalLocked") })]));
+    approval.appendChild(switchRow("dlApprovalLocked", true, function () {}, true));
   }
   if (!fields) { return; }
   clear(fields);
@@ -6313,18 +6624,13 @@ function buildCctvQLControls() {
   var snap = cvSnap(), host = el("cv-switch"), approval = el("cv-approval"), fields = el("cv-fields");
   if (host) {
     clear(host);
-    var toggle = h("input", { type: "checkbox" });
-    toggle.checked = Boolean(snap.enabled);
-    toggle.disabled = !snap.installed && !snap.enabled;
-    toggle.addEventListener("change", function () { cvToggle(toggle.checked); });
-    host.appendChild(h("label", { cls: "check" }, [toggle, h("span", { text: t("cvSwitch") })]));
+    host.appendChild(switchRow("cvSwitch", snap.enabled, function (next) {
+      cvToggle(next);
+    }, !snap.installed && !snap.enabled));
   }
   if (approval) {
     clear(approval);
-    var locked = h("input", { type: "checkbox" });
-    locked.checked = true;
-    locked.disabled = true;
-    approval.appendChild(h("label", { cls: "check" }, [locked, h("span", { text: t("cvApprovalLocked") })]));
+    approval.appendChild(switchRow("cvApprovalLocked", true, function () {}, true));
   }
   if (!fields) { return; }
   clear(fields);
