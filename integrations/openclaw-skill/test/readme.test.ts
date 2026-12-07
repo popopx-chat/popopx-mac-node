@@ -84,7 +84,7 @@ function probe(text: string): Probe {
   assert.equal(current, null, "an unterminated fence would make every count below meaningless");
 
   const spans = [...text.matchAll(/`([^`\n]+)`/g)].map((match) => match[1] ?? "");
-  const citations = [...text.matchAll(/(?:Sources|integrations)\/[\w./-]+\.(?:swift|ts|md):\d+(?:-\d+)?/g)].map(
+  const citations = [...text.matchAll(/(?:Sources|integrations)\/[\w./+-]+\.(?:swift|ts|md):\d+(?:-\d+)?/g)].map(
     (match) => match[0]
   );
   const links = [...text.matchAll(/\]\(([^)\s]+)\)/g)].map((match) => match[1] ?? "");
@@ -197,10 +197,10 @@ test("the citations point at lines that really are there", () => {
     "the grammar must be cited to the Swift parser"
   );
   assert.ok(
-    en.citations.some((citation) => citation.endsWith("TenBusinessEngines.swift:2199-2328")),
+    en.citations.some((citation) => citation.endsWith("TenBusinessEngines.swift:415-560")),
     "the ten services must be cited to the Swift dispatch"
   );
-  const lockdownLines = en.citations.filter((citation) => citation.includes("TenBusinessEngines.swift"));
+  const lockdownLines = en.citations.filter((citation) => citation.includes("TenBusinessEngines"));
   assert.ok(lockdownLines.length >= 6, "each destructive effect needs its own line citation");
 });
 

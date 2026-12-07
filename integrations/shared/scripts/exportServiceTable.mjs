@@ -71,7 +71,7 @@ for (const serviceId of SERVICE_IDS) {
 const document = {
   source:
     "GENERATED — do not hand-edit. Run `npm run build && npm run export:table` in integrations/shared. " +
-    "Mirrors the dispatch switch in Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2151-2328.",
+    "Mirrors the dispatch switch in Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:415-560.",
   commandPrefix: COMMAND_PREFIX,
   maxSignalPayloadCharacters: MAX_SIGNAL_PAYLOAD_CHARACTERS,
   services,

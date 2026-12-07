@@ -616,7 +616,7 @@ public actor DiscoverCenter {
 
     // MARK: - Errors
 
-    private enum FolderError: Error, CustomStringConvertible {
+    private enum FolderError: Error, CustomStringConvertible, NodeStructuredError {
         case outsideScope
         case notAFolder
 
@@ -628,15 +628,28 @@ public actor DiscoverCenter {
                 return "不是可读取的文件夹 / not a readable folder"
             }
         }
+
+        var category: NodeErrorCategory {
+            switch self {
+            case .outsideScope: return .securityViolation
+            case .notAFolder: return .userInput
+            }
+        }
     }
 
-    private enum FeedError: Error, CustomStringConvertible {
+    private enum FeedError: Error, CustomStringConvertible, NodeStructuredError {
         case malformed(String)
 
         var description: String {
             switch self {
             case let .malformed(kind):
                 return "无法解析 \(kind) / malformed \(kind)"
+            }
+        }
+
+        var category: NodeErrorCategory {
+            switch self {
+            case .malformed: return .externalDependency
             }
         }
     }

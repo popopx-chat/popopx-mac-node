@@ -543,10 +543,10 @@
       ],
       "why": "The node acts physically with no confirmation, no cooldown, no dry-run and no undo, and invoke() reaches the lock trigger before it checks whether the engine is switched off and never consults authenticated. A plugin has to refuse that line before any socket opens.",
       "source": [
-        "Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2199-2328",
-        "Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5568-5576",
-        "Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5605-5615",
-        "Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5741-5780",
+        "Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:415-560",
+        "Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:164-185",
+        "Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:484-499",
+        "Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:215-226",
         "integrations/CONTRACT.md §7"
       ],
       "refusedBeforeNetworkCall": true,

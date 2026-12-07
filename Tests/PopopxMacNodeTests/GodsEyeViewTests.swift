@@ -673,7 +673,15 @@ final class GodsEyeViewTests: XCTestCase {
         XCTAssertTrue(page.contains("godsEyeCredential: \"/api/godseye/credential\""))
         XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.godsEyeControl))
         XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.godsEyeCredential))
-        XCTAssertEqual(ConsoleRoute.all.count, 39)
+        XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.configExport))
+        XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.configImport))
+        XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.engineCancel))
+        XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.agentInvoke))
+        XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.agentApproval))
+        XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.meshStatus))
+        XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.meshControl))
+        XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.meshDispatch))
+        XCTAssertEqual(ConsoleRoute.all.count, 47)
         XCTAssertFalse(GodsEyeViewSnapshot.disabled.enabled)
         XCTAssertFalse(GodsEyeViewSnapshot.disabled.running)
         XCTAssertEqual(GodsEyeViewSnapshot.disabled.bindHost, "127.0.0.1")
@@ -681,6 +689,21 @@ final class GodsEyeViewTests: XCTestCase {
         XCTAssertTrue(GodsEyeViewSnapshot.disabled.boundary.contains("127.0.0.1"))
         XCTAssertTrue(GodsEyeViewSnapshot.disabled.dataPolicy.contains("God's Eye View"))
         XCTAssertTrue(GodsEyeViewSnapshot.disabled.licence.contains("第三方"))
+    }
+
+    func testAuditRowsCarrySchemaVersionAndLegacyRowsDecodeAsV1() throws {
+        let fresh = GodsEyeAuditRow(at: "2026-12-07T00:00:00Z", action: "start", outcome: "ok", detail: "127.0.0.1")
+        let encoded = try XCTUnwrap(NodeJSON.encodeLine(fresh))
+        let text = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+        XCTAssertTrue(text.contains("\"schema_version\":1"), "new audit rows must name their schema: \(text)")
+
+        let legacy = Data(#"{"at":"2026-11-01T00:00:00Z","action":"exit","outcome":"failed","detail":"old row"}"#.utf8)
+        let decoded = try XCTUnwrap(NodeJSON.decode(GodsEyeAuditRow.self, from: legacy))
+        XCTAssertEqual(decoded.schemaVersion, GodsEyeAuditRow.schemaVersion, "a row without the key is legacy v1, not damage")
+        XCTAssertEqual(decoded.detail, "old row")
+
+        let roundtrip = try XCTUnwrap(NodeJSON.decode(GodsEyeAuditRow.self, from: encoded))
+        XCTAssertEqual(roundtrip, fresh)
     }
 }
 

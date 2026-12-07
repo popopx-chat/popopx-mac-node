@@ -10,6 +10,22 @@
 
 ---
 
+## 0 · 契约文档版本
+
+| 字段 | 值 |
+| --- | --- |
+| 契约 id | `popopx-bridge-contract` |
+| 契约版本 | `1.0.0`（语义化；即本文件） |
+| 宿主节点版本 | `1.0.3`（`NodeVersion.current`，`MacNodeModels.swift:182`） |
+| 兼容规则 | 消费方接受 major 1 内的 **minor** 升级；**major** 变更是破坏性变更 |
+| 机器可执行校验器 | `Sources/PopopxMacNode/Agent/IntegrationContract.swift` — `ContractVersion`、`IntegrationContractValidator`、`IntegrationCompatibilityChecker`、`IntegrationRegistry` |
+
+版本规则是可执行的，不是散文：已注册集成声明一个 `ContractCompatibility` 窗口，
+`IntegrationCompatibilityChecker` 拒绝 major 不同、窗口不包含宿主版本、或版本高于宿主的文档
+（宿主不能运行它从未见过的契约）。旧的已注册版本保留在 `versionHistory` 中继续为其消费方作答；
+吊销是粘性的。改动本文档的线上行为必须同时提升契约版本与代码中的 `ContractVersion`，
+两者的一致性由 `IntegrationVersioningTests` 校验。
+
 ## 1 · 传输通道，以及唯一的端口
 
 | 方向 | 机制 | 真实端点 | 出处 |
@@ -17,7 +33,7 @@
 | 桥 → 节点 | HTTP `POST`，JSON，identity 编码 | `http://127.0.0.1:18920/api/engine/invoke` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3638-3645` |
 | 桥 → 节点 | HTTP `POST`（仅诊断，见 §6） | `http://127.0.0.1:18920/api/command` | `LocalWebConsoleServer.swift:3647-3654` |
 | 节点 → 桥 | Server-Sent Events，单条长连接响应 | `GET /api/events?t=<token>` | `LocalWebConsoleServer.swift:3686-3700` |
-| 节点 → 任意方 | 带 HMAC 签名的出站 webhook，**默认关闭** | 取决于 `sentinel.webhookURL` 的配置值 | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5795-5831` |
+| 节点 → 任意方 | 带 HMAC 签名的出站 webhook，**默认关闭** | 取决于 `sentinel.webhookURL` 的配置值 | `Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:501-540` |
 
 监听器只绑回环，否则拒绝服务（`LocalWebConsoleServer.swift:3244,3267-3276,3410-3418,3428-3435`；
 `NodeWire.consoleHost`、`NodeWire.consolePort` 见 `Sources/PopopxMacNode/Models/MacNodeModels.swift:58,89`）。
@@ -71,11 +87,11 @@ API 与 SSE 客户端；每条 API 路由都经过同一道闸（`LocalWebConsol
 | 解析器 | 运行位置 | marker 位置 | 空 payload | 未知 serviceId |
 | --- | --- | --- | --- | --- |
 | `NodeWire.parseCommand` — "the one and only parser"（`MacNodeModels.swift:106`） | 本地控制台注入 | 必须是前缀 | 拒绝 | 拒绝 |
-| `SBCommandCodec.parse` | 入站 SMP 聊天 | 行内任意位置（`MacNodePopopxBridge.swift:656-658`） | 允许（`:667`） | 放行，下游再拒（`TenBusinessEngines.swift:2077-2091`） |
+| `SBCommandCodec.parse` | 入站 SMP 聊天 | 行内任意位置（`MacNodePopopxBridge.swift:656-658`） | 允许（`:667`） | 放行，下游再拒（`TenBusinessEngines.swift:187-201`） |
 
-桥接实现"严格"那一列。`engine(for:)`（`TenBusinessEngines.swift:2151-2170`）里的别名在**校验之前**
+桥接实现"严格"那一列。`engine(for:)`（`TenBusinessEngines.swift:347-366`）里的别名在**校验之前**
 先规范名化，因此 `warroom` 会归到 `zero_trust_warroom`，但作为原始 wire id 仍然非法。动作匹配
-不区分大小写，空格折叠为 `_`（`TenBusinessEngines.swift:2172-2175`）。
+不区分大小写，空格折叠为 `_`（`TenBusinessEngines.swift:368-371`）。
 
 机器可读的向量放在 `shared/test/fixtures/wire-vectors.json`，同时被 TypeScript 测试与
 `Tests/PopopxMacNodeTests/MacNodeContractTests.swift` 消费，让两个运行时用同一批语料判分。
@@ -84,7 +100,7 @@ API 与 SSE 客户端；每条 API 路由都经过同一道闸（`LocalWebConsol
 ## 4 · 十大服务
 
 `serviceId` 即 `EngineKind.rawValue`（`MacNodeModels.swift:1207-1217`）。可接受的别名
-（`TenBusinessEngines.swift:2151-2170`）：
+（`TenBusinessEngines.swift:347-366`）：
 
 | serviceId | 别名 | 名称 |
 | --- | --- | --- |
@@ -101,7 +117,7 @@ API 与 SSE 客户端；每条 API 路由都经过同一道闸（`LocalWebConsol
 
 ## 5 · 动作表
 
-由 `execute` 与 `invoke` 共用的那张唯一路由表逐条转录（`TenBusinessEngines.swift:2305-2450`）。
+由 `execute` 与 `invoke` 共用的那张唯一路由表逐条转录（`TenBusinessEngines.swift:415-560`）。
 `∅` 表示空动作串；桥接应发送规范名，表中列出的别名是节点同样接受的写法。
 
 | serviceId | 规范动作 | 同时接受 |
@@ -119,14 +135,14 @@ API 与 SSE 客户端；每条 API 路由都经过同一道闸（`LocalWebConsol
 
 每个引擎的 `default:` 分支返回 `unsupported(kind, action, allowed)`，标题为
 `未知动作 · unknown action “…” for …`，并置 `metrics.unknownAction = true`
-（`TenBusinessEngines.swift:2188-2196`）。
+（`TenBusinessEngines.swift:298-306`）。
 
 ## 6 · 控制台做不到什么——以及拒绝时的原文
 
 `POST /api/command` 会把裸文本自动补上规范前缀（`LocalWebConsoleServer.swift:3653-3654`），
 再以**本地**命令提交，`senderPublicKey: "local-console"`、`authenticated: false`
 （`MacNodeModels.swift:115-116`；`PopopxMacNodeApp.swift:361-375,402-404`）。`execute` 随后在
-第二道门禁处拒绝它（`TenBusinessEngines.swift:2159-2170`）：
+第二道门禁处拒绝它（`TenBusinessEngines.swift:269-280`）：
 
 ```text
 Refused: the sender key is not on the paired-device whitelist.
@@ -141,8 +157,8 @@ Refused: the sender key is not on the paired-device whitelist.
 
 | 条件 | 原文 | 出处 |
 | --- | --- | --- |
-| 未知引擎 id | `Unknown service identifier “…”. Known ids: …` | `TenBusinessEngines.swift:2139-2152` |
-| 引擎已关闭 | `引擎已关闭 · … is switched off.` / `Nothing was executed.` | `TenBusinessEngines.swift:2283-2292` |
+| 未知引擎 id | `Unknown service identifier “…”. Known ids: …` | `TenBusinessEngines.swift:249-262` |
+| 引擎已关闭 | `引擎已关闭 · … is switched off.` / `Nothing was executed.` | `TenBusinessEngines.swift:393-402` |
 | 语法非法（SMP 路径） | `NODE_CMD 段数不足或 serviceId/action 为空` — 只记本地日志，**线上不回复任何东西** | `MacNodePopopxBridge.swift:2165-2174` |
 | token 错误 | `401` + `Missing or wrong console token. …` | `LocalWebConsoleServer.swift:83` |
 | 方法不对 | `405` + `Allow` | `:3661-3671,3742-3744` |
@@ -151,31 +167,31 @@ Refused: the sender key is not on the paired-device whitelist.
 ## 7 · `phantom_sentinel`，以及桥接为何要拒绝它
 
 锁定是真的动手。`lockdown` 用 `NSPasteboard.general.clearContents()` 清空剪贴板
-（`TenBusinessEngines.swift:5814-5822`），用 `diskutil info -all -plist` 探测卷后再
+（`TenBusinessEngines+PhantomSentinel.swift:168-176`），用 `diskutil info -all -plist` 探测卷后再
 `diskutil unmount` / `diskutil unmountDisk` 卸载（拒绝启动卷、绝不使用 `--force`，
-`TenBusinessEngines.swift:6130-6145`），用 `/usr/bin/pmset displaysleepnow` 熄屏
-（`TenBusinessEngines.swift:5861-5864`），用 `CGSession -suspend` 锁屏
-（`TenBusinessEngines.swift:5865-5872`）。全程用户态：无 `sudo`、无 `pkexec`、无守护进程
-（`TenBusinessEngines.swift:5810-5872`）。默认值为清剪贴板/锁屏/熄屏开启，`unmountPaths = []`，
+`TenBusinessEngines+PhantomSentinel.swift:484-499`），用 `/usr/bin/pmset displaysleepnow` 熄屏
+（`TenBusinessEngines+PhantomSentinel.swift:215-218`），用 `CGSession -suspend` 锁屏
+（`TenBusinessEngines+PhantomSentinel.swift:219-226`）。全程用户态：无 `sudo`、无 `pkexec`、无守护进程
+（`TenBusinessEngines+PhantomSentinel.swift:164-226`）。默认值为清剪贴板/锁屏/熄屏开启，`unmountPaths = []`，
 webhook 为空（`MacNodeModels.swift:1915-1958`）。
 
-所有触发共用一个漏斗 `performSentinelLockdown`（`TenBusinessEngines.swift:5706`）：SMP 的
-`execute()`（`TenBusinessEngines.swift:2117-2137`）、控制台的 `invoke()` 锁定分支
-（`TenBusinessEngines.swift:2183-2202`）以及 `dispatch` 分支
-（`TenBusinessEngines.swift:2386-2404`）。顺序固定且由 `SentinelLockdownTests` 覆盖：① 每次触发都从
-文档重读引擎开关（`TenBusinessEngines.swift:5724`）；② 配对设备调用方每次都重新对照配对白名单，
-缺失 provider 时按拒绝处理（`TenBusinessEngines.swift:5727-5746`）；③ `cooldownSeconds` 冷却
+所有触发共用一个漏斗 `performSentinelLockdown`（`TenBusinessEngines+PhantomSentinel.swift:60`）：SMP 的
+`execute()`（`TenBusinessEngines.swift:227-247`）、控制台的 `invoke()` 锁定分支
+（`TenBusinessEngines.swift:293-312`）以及 `dispatch` 分支
+（`TenBusinessEngines.swift:496-514`）。顺序固定且由 `SentinelLockdownTests` 覆盖：① 每次触发都从
+文档重读引擎开关（`TenBusinessEngines+PhantomSentinel.swift:78`）；② 配对设备调用方每次都重新对照配对白名单，
+缺失 provider 时按拒绝处理（`TenBusinessEngines+PhantomSentinel.swift:81-100`）；③ `cooldownSeconds` 冷却
 （默认 30，钳制到 0–600，`MacNodeModels.swift:1915-1958`）拦截重复触发
-（`TenBusinessEngines.swift:5966-5975`），除非本次触发携带一次性审批回执。被拒绝的触发不碰任何东西——
+（`TenBusinessEngines+PhantomSentinel.swift:320-329`），除非本次触发携带一次性审批回执。被拒绝的触发不碰任何东西——
 不碰剪贴板、不卸载卷、不发 webhook、不写回执行——也不会启动冷却
-（`TenBusinessEngines.swift:5977-6016`）。
+（`TenBusinessEngines+PhantomSentinel.swift:331-370`）。
 
 风险分级：可逆动作（锁屏、熄屏、签名 webhook）在门控通过后执行并写入审计回执；不可逆动作
-（清剪贴板、卸载卷）推迟到主人批准之后。控制台会生成审批卡（`TenBusinessEngines.swift:5786-5808`），
-其一次性 HMAC 回执绑定动作集合与当前配置摘要（`TenBusinessEngines.swift:5752-5775`），因此批准之后
+（清剪贴板、卸载卷）推迟到主人批准之后。控制台会生成审批卡（`TenBusinessEngines+PhantomSentinel.swift:140-162`），
+其一次性 HMAC 回执绑定动作集合与当前配置摘要（`TenBusinessEngines+PhantomSentinel.swift:106-129`），因此批准之后
 再改哨兵配置会让回执失效。本机紧急快捷是唯一绕过审批卡的途径，且必须显式打开
 （`MacNodeModels.swift:1915-1958`）。每一次被接受的触发都会写回执，记录调用方、耗时与推迟的动作
-（`TenBusinessEngines.swift:5874-5898`）。
+（`TenBusinessEngines+PhantomSentinel.swift:228-252`）。
 
 桥接仍然默认拒绝锁定，作为纵深防御——远程 Agent 宿主面前没有机主可以批准一次破坏性清扫。桥接侧策略，
 落地在 `shared/src/wireCommand.ts` 与两个插件中：
@@ -183,7 +199,7 @@ webhook 为空（`MacNodeModels.swift:1915-1958`）。
 * 任何规范名落到 `lockdown`/`lock`/`lock_all`/`sentinel`/`🔒` 的动作，在发起网络请求之前即被拒绝，
   除非同时满足 `allowLockdown: true` **且**出示插件侧共享密钥；
 * 默认唯一放行的 `phantom_sentinel` 动作是 `status`/`probe`，它们是只读的
-  （`TenBusinessEngines.swift:6018-6070`）；
+  （`TenBusinessEngines+PhantomSentinel.swift:372-424`）；
 * 每一次拒绝都写进插件自己的日志，让操作者看得见它发生过；
 * 触发词为 `["🔒","LOCK_ALL","lock_all"]`（`MacNodeModels.swift:99`），按小写比较；空动作在 HTTP 侧
   不是缺口：路由在 `invoke` 看到它之前就把空动作拒了（`LocalWebConsoleServer.swift:8477-8478`）。
@@ -191,12 +207,12 @@ webhook 为空（`MacNodeModels.swift:1915-1958`）。
 ## 8 · 串行化
 
 不要再造一把锁。单个 actor 持有全部十个引擎，使 SMP 入口与控制台按钮入口共用同一个调度器
-（`TenBusinessEngines.swift:7-9,1945`），App 用一个任务串行路由命令
+（`TenBusinessEngines.swift:7-9,55`），App 用一个任务串行路由命令
 （`PopopxMacNodeApp.swift:165-171`）。命令通过
 `AsyncStream(bufferingPolicy: .bufferingNewest(64))` 分发给订阅者
 （`MacNodePopopxBridge.swift:1309-1324`）。因此插件对同一节点最多保持一个 in-flight
 `engine/invoke`，只重试一次，其余交给 actor。重量/轻量渲染闸门
-（`TenBusinessEngines.swift:63-69`）从不出现在锁定路径上，所以桥接不得拿渲染队列深度当作
+（`ENGRenderGate.swift:46-52`）从不出现在锁定路径上，所以桥接不得拿渲染队列深度当作
 锁定被延迟的理由。
 
 ## 9 · 回执，以及已知的 iOS 缺口

@@ -126,14 +126,14 @@ the prefix must be at position 0, exactly two `::` separators are consumed so a 
 ideograph or an emoji costs one, not the two or four UTF-16 units JavaScript would report
 (`MacNodeModels.swift:52,129-131`). `serviceId` must be the exact lowercase `EngineKind` raw value: no
 aliases and no case folding survive onto the wire, which is why the adapter canonicalises before it
-validates (`TenBusinessEngines.swift:2151-2170`).
+validates (`TenBusinessEngines.swift:261-280`).
 
 The line is only an internal representation. Execution goes to the one route that can actually run an
 engine, `POST /api/engine/invoke` with the body `{ kind, action, payload }`, where `payload` must be a
 JSON object because the node decodes it as a dictionary
 (`LocalWebConsoleServer.swift:3638-3645,3878-3882`). `POST /api/command` is kept for diagnostics only
 and is never used here: its engine calls are refused by the node's whitelist gate
-(`TenBusinessEngines.swift:2159-2170`) with the literal wording
+(`TenBusinessEngines.swift:269-280`) with the literal wording
 `Refused: the sender key is not on the paired-device whitelist.`
 
 Concurrency and retries follow the node rather than inventing a second scheduler
@@ -175,11 +175,11 @@ common beyond the word.
 `lockdown` clears the general pasteboard, unmounts volumes with `diskutil unmount` /
 `diskutil unmountDisk` (refusing the boot volume, never `--force`), sleeps the displays with
 `/usr/bin/pmset displaysleepnow` and locks the screen with `CGSession -suspend`
-(`TenBusinessEngines.swift:5814-5822,5810-5872,6130-6145`). Everything is user-space, and every
+(`TenBusinessEngines+PhantomSentinel.swift:168-176,3920-3982,4240-4255`). Everything is user-space, and every
 trigger passes one funnel: engine switch → paired-device whitelist → 30 s cooldown
-(`TenBusinessEngines.swift:5706-5746,5966-5975`), with clipboard/unmount deferred behind a one-shot
+(`TenBusinessEngines+PhantomSentinel.swift:60-100,4076-4085`), with clipboard/unmount deferred behind a one-shot
 HMAC approval on the owner's phone unless the local emergency shortcut is enabled
-(`TenBusinessEngines.swift:5752-5808`).
+(`TenBusinessEngines+PhantomSentinel.swift:106-162`).
 
 The bridge refuses it anyway, because a remote agent host has no owner standing in front of the Mac
 to approve the destructive half.
@@ -188,7 +188,7 @@ So a line whose canonical action is `lockdown`, `lock`, `lock_all`, `sentinel` o
 any socket opens, unless the operator sets `allowLockdown: true` **and** supplies a plugin shared secret
 of at least 16 characters (`PPX_BRIDGE_SECRET`). The codes are `lockdownDenied` and `secretRequired`,
 every refusal is written to the log with the canonical line and the opt-in state, and `status` (alias
-`probe`) stays available because it is report-only (`TenBusinessEngines.swift:6018-6070`).
+`probe`) stays available because it is report-only (`TenBusinessEngines+PhantomSentinel.swift:372-424`).
 
 Note the asymmetry, because it is the part a host most often misreads: `sentinel` and `lockdown` are
 legitimate *service* aliases, while `lockdown`, `lock`, `lock_all`, `sentinel` and `🔒` are blocked
@@ -259,7 +259,7 @@ not a bug.
   renders as a visible bubble and the node records `iosSignalGap` on the console event
   (`MacNodePopopxBridge.swift:2200-2214`)
 * it does not read the render queue as an excuse for a delayed lock: that gate is never on the lockdown
-  path (`TenBusinessEngines.swift:63-69`)
+  path (`ENGRenderGate.swift:46-52`)
 
 ---
 
@@ -297,17 +297,17 @@ not a bug.
 | --- | --- |
 | wire grammar, two separators, non-empty parts, grapheme budget | `Sources/PopopxMacNode/Models/MacNodeModels.swift:106-139` |
 | the ten `EngineKind` raw values | `Sources/PopopxMacNode/Models/MacNodeModels.swift:1207-1217` |
-| the single routing table both paths share | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2305-2450` |
-| service aliases, canonicalised before validation | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2151-2170` |
-| one lockdown funnel: switch → whitelist → cooldown → approval | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5706-5808` |
-| real side effects: pasteboard, unmount, display sleep, screen lock | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5814-5822,5861-5872,6130-6145` |
+| the single routing table both paths share | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:415-560` |
+| service aliases, canonicalised before validation | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:261-280` |
+| one lockdown funnel: switch → whitelist → cooldown → approval | `Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:60-162` |
+| real side effects: pasteboard, unmount, display sleep, screen lock | `Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:168-176,3971-3982,4240-4255` |
 | executable route and its `{ kind, action, payload }` body | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3638-3645,3878-3882` |
 | diagnostic-only `/api/command` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3647-3654` |
 | loopback bind, fixed port, no WebSocket | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3244,3256,3292-3298` |
 | token: 24 random bytes per launch, `X-PPX-Token` or `?t=`, never printed | `Sources/PopopxMacNode/Models/MacNodeModels.swift:4698`; `Sources/PopopxMacNodeApp/PopopxMacNodeApp.swift:4511-4521` |
 | body truncated at 1 800 characters | `Sources/PopopxMacNode/Models/MacNodeModels.swift:1196-1200` |
 | lock triggers compared lowercased | `Sources/PopopxMacNode/Models/MacNodeModels.swift:99` |
-| the paired-device refusal wording | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2159-2170` |
+| the paired-device refusal wording | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:269-280` |
 
 ---
 

@@ -180,6 +180,33 @@ final class HardenedSandboxTests: XCTestCase {
         XCTAssertEqual(live.keyFingerprint.count, 16)
     }
 
+    func testPurgeReportsAFailedListingInsteadOfAnEmptySweep() async throws {
+        let sandbox = sandbox()
+        let root = base.appendingPathComponent("cells", isDirectory: true)
+
+        // No root yet: nothing to purge, and that is not a failure.
+        let none = await sandbox.purgeOrphans()
+        XCTAssertTrue(none.isEmpty)
+        let freshFailure = await sandbox.lastPurgeListingFailure
+        XCTAssertNil(freshFailure, "a missing root reads as no orphans, not as a skipped sweep")
+
+        // A root that is a regular file cannot be listed: the boot wipe must
+        // say so instead of returning an empty list that reads as clean.
+        try Data("not a directory".utf8).write(to: root)
+        let failed = await sandbox.purgeOrphans()
+        XCTAssertTrue(failed.isEmpty)
+        let reported = await sandbox.lastPurgeListingFailure
+        XCTAssertNotNil(reported, "an unlistable root must not read as a clean sweep")
+
+        // Once the root is a directory again, the next sweep clears the report.
+        try FileManager.default.removeItem(at: root)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let recovered = await sandbox.purgeOrphans()
+        XCTAssertTrue(recovered.isEmpty)
+        let cleared = await sandbox.lastPurgeListingFailure
+        XCTAssertNil(cleared, "a successful listing clears the failure")
+    }
+
     func testEnvironmentSanitiserStripsCredentialShapes() {
         let host = [
             "PATH": "/usr/bin",

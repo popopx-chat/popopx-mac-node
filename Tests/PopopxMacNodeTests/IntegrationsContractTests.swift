@@ -291,7 +291,7 @@ final class IntegrationsContractTests: XCTestCase {
     func testTheIntegrationContractStaysBilingual() throws {
         let english = try MarkdownProbe(path: bridge("CONTRACT.md"))
         let chinese = try MarkdownProbe(path: bridge("CONTRACT.zh-CN.md"))
-        XCTAssertEqual(english.levelTwoCount, 10, "the contract has ten numbered sections")
+        XCTAssertEqual(english.levelTwoCount, 11, "the contract has eleven numbered sections: the §0 version header plus the ten wire sections")
         XCTAssertEqual(english.levelTwoCount, chinese.levelTwoCount)
         XCTAssertEqual(english.levelThreeCount, chinese.levelThreeCount)
         XCTAssertEqual(english.fenceCount, chinese.fenceCount, "one language shows commands the other hides")
@@ -369,7 +369,10 @@ final class IntegrationsContractTests: XCTestCase {
         var checked = 0
         for document in ["CONTRACT.md", "CONTRACT.zh-CN.md"] {
             let text = try read(bridge(document))
-            for row in Self.rows(in: text, pattern: #"([A-Za-z0-9_./-]+\.swift):([0-9]+)(?:-([0-9]+))?"#) {
+            // The name class admits `+`: split-out extension files are named
+            // `TenBusinessEngines+<Engine>.swift` (P1-01 stage 2), and a parser
+            // that stops at `+` would silently cite the wrong basename.
+            for row in Self.rows(in: text, pattern: #"([A-Za-z0-9_./+-]+\.swift):([0-9]+)(?:-([0-9]+))?"#) {
                 guard row.count >= 2, !row[0].isEmpty, let low = Int(row[1]) else {
                     throw ContractViolation(description: "\(document): a citation the reader could not parse")
                 }

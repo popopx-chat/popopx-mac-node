@@ -23,10 +23,25 @@ public actor MCPServerRegistry {
 
     public private(set) var document: MCPServersDocument
     public private(set) var loadFailure: String?
+    /// Injected so tests can refuse the 0600 step; production always narrows
+    /// the file to the owner.
+    private let restrictPermissions: (URL) throws -> Void
 
-    public init(fileURL: URL? = AppPaths.mcpServersFile, boot: MCPServersDocument? = nil) {
+    public init(
+        fileURL: URL? = AppPaths.mcpServersFile,
+        boot: MCPServersDocument? = nil,
+        restrictPermissions: @escaping (URL) throws -> Void = MCPServerRegistry.restrictToOwnerOnly
+    ) {
         self.fileURL = fileURL
         self.document = (boot ?? .init()).normalised
+        self.restrictPermissions = restrictPermissions
+    }
+
+    /// The allow-list file must end up `0600`. A failed chmod is a save
+    /// failure, not a warning: the file describes what this Mac is willing to
+    /// execute, and a world-readable copy is exactly what the header forbids.
+    public nonisolated static func restrictToOwnerOnly(_ url: URL) throws {
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     // MARK: Reading
@@ -102,7 +117,11 @@ public actor MCPServerRegistry {
                 return "无法序列化 / could not encode the document"
             }
             try data.write(to: fileURL, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+            do {
+                try restrictPermissions(fileURL)
+            } catch {
+                return "无法收紧文件权限 / could not restrict file permissions: \(error)"
+            }
             return nil
         } catch {
             return String(describing: error)

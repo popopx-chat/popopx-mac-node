@@ -197,10 +197,31 @@ public actor NodeConsole: NodeConsoleFacade {
     /// off: the card has to be able to say *why* it is off, and the boot purge
     /// belongs to the same owner.
     private var compute: ComputeManager?
+    /// P1-03: the scheduler the compute manager queues through. Held here so
+    /// diagnostics and shutdown can reach the same instance the manager uses.
+    private var computeScheduler: EngineScheduler?
+    /// P1-03: the queue the command router submits to, rebuilt on every
+    /// `start()` so a restart never inherits a shut-down scheduler. Cancels
+    /// bypass it — the bridge answers `cancel_execution` out of band (P1-02).
+    private var gatewayQueue: CommandGateway?
     /// Scoped bearer leases for external Agent Hosts. Always assembled: the gate
     /// protects `/api/engine/invoke`, so it has to answer even while the compute
     /// card is off. The ledger holds token digests only.
     private var agentLeases: AgentLeaseManager?
+    /// P2: the agent execution chain — capability registry, tool registry,
+    /// approval gate, idempotency store, task store and scheduler composed into
+    /// one pipeline. Built at `start()` beside the lease manager; while it is
+    /// absent `/api/agent/invoke` answers 503 rather than running a tool with
+    /// none of the gates.
+    private var agentPipeline: AgentExecutionPipeline?
+    /// R-51: the one managed mesh runtime. Assembled here beside the lease
+    /// manager and pipeline (which it shares, never duplicates); every mesh
+    /// route and the health snapshot read this same instance.
+    private var meshRuntime: MeshRuntime?
+    /// The same gate instance the pipeline consults, exposed to the owner's
+    /// `list` / `approve` / `deny` route. Approvals are in-memory by design: an
+    /// undecided request must not survive a restart.
+    private var agentApprovals: AgentApprovalGate?
     /// In-flight engine calls admitted by a lease, so a revoke can cancel work
     /// that is already running instead of only refusing new dispatches.
     private let leaseInvocations = AgentLeaseInvocationTracker()
@@ -247,6 +268,10 @@ public actor NodeConsole: NodeConsoleFacade {
     /// browser tab: closing the console must not cancel a multi-gigabyte download,
     /// and every poll and every menu-bar read sees the same progress card.
     private let modelPull = ModelPullCenter()
+    /// The gateway's request-identity trace: one persisted row per routed SMP
+    /// command, so "which command id ran, and did its sender verify" survives a
+    /// restart. The payload is stored as a digest only.
+    private let requestAudit = RequestAuditLog(url: AppPaths.gatewayRequestAuditFile)
     private let assistantSecrets: any HubSecretStoring = HubSecrets.makeStore()
     private let assistantProvider = AssistantLiveSentinelProvider()
 
@@ -256,6 +281,11 @@ public actor NodeConsole: NodeConsoleFacade {
     private var recent: [CommandResult] = []
     private var routerTask: Task<Void, Never>?
     private var clockTask: Task<Void, Never>?
+    private var stopped = false
+    /// Set by the router loop's final await; `stop()` polls it so an in-flight
+    /// command can finish before the subsystems it uses are torn down.
+    private var routerDrained = true
+    private static let gatewayDrainSeconds: TimeInterval = 5
 
     /// `identity` deliberately is not a constructor parameter: the node keypair
     /// belongs to the signalling layer (it is what the pairing QR signs), so the
@@ -311,14 +341,38 @@ public actor NodeConsole: NodeConsoleFacade {
             await bridge.setInboundFileHandler { [weak self] url in
                 await self?.handleInboundAudio(url)
             }
+            // A paired cancel must overtake the run it targets: the router
+            // below only queues commands, so a cancel left on the gateway
+            // queue would arrive after that run finished.
+            await bridge.setExecutionCancelHandler { [weak self] command in
+                await self?.route(command)
+            }
         }
         guard routerTask == nil else { return }
+        stopped = false
+        routerDrained = false
+        // P1-03: the router hands every replayed command to a concurrency-1
+        // scheduler instead of awaiting it inline, so one slow command no
+        // longer blocks the loop and shutdown can bound the drain precisely.
+        let gatewayQueue = CommandGateway(
+            scheduler: EngineScheduler(
+                maximumConcurrency: 1,
+                maximumCost: 16,
+                defaultTimeoutSeconds: CommandGateway.defaultCommandTimeout,
+                maximumRecords: 256
+            )
+        )
+        self.gatewayQueue = gatewayQueue
         routerTask = Task { [weak self] in
             guard let self else { return }
             let signaling = self.signaling
             for await command in signaling.incomingCommands() {
-                await self.route(command)
+                let submission = await gatewayQueue.submit(id: command.id) { [weak self] in
+                    await self?.route(command)
+                }
+                await self.reportGatewaySubmission(submission, command: command)
             }
+            await self.markRouterDrained()
         }
         clockTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -333,16 +387,72 @@ public actor NodeConsole: NodeConsoleFacade {
     }
 
     public func stop() async {
+        guard !stopped else { return }
+        stopped = true
         routerTask?.cancel()
+        if let gatewayQueue {
+            // P1-03: the loop itself no longer awaits routes, so the drain
+            // bound applies to the command still being routed: stop taking
+            // anything new, drop what never started, let the in-flight
+            // command finish instead of pulling compute/signalling out from
+            // under it — exactly what `routerDrained` used to mean.
+            await gatewayQueue.shutdown(.cancelQueued)
+            let deadline = Date().addingTimeInterval(Self.gatewayDrainSeconds)
+            while await gatewayQueue.runningCount() > 0, Date() < deadline {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            self.gatewayQueue = nil
+        } else if routerTask != nil, !routerDrained {
+            // Legacy loop without a gateway still gets the same bounded wait.
+            let deadline = Date().addingTimeInterval(Self.gatewayDrainSeconds)
+            while !routerDrained, Date() < deadline {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
         routerTask = nil
         clockTask?.cancel()
         clockTask = nil
         await modelPull.cancel()
         await assistant?.stop()
         await compute?.shutdown()
+        // P1-08: the manager converges its jobs first; the scheduler then stops
+        // accepting anything at all, so a late submit cannot reopen the queue.
+        await computeScheduler?.shutdown(.cancelAll)
         await godsEye?.shutdown()
+        // R-51: the managed mesh runtime stops with the app. In-flight remote
+        // work that already left this node is not claimed as stopped — the
+        // ledger's restart demotion records it as indeterminate instead.
+        await meshRuntime?.stop()
+        meshRuntime = nil
         await signaling.stop()
         await hub.publish(.system, "节点已停止 / node stopped", level: .warning)
+    }
+
+    /// Called from the router loop's final await; consumed by `stop()`.
+    private func markRouterDrained() {
+        routerDrained = true
+    }
+
+    /// A refused gateway submission (shut down, repeated id) must be visible;
+    /// the old inline loop could not refuse, so a silent drop would be a new
+    /// failure mode of the queue.
+    private func reportGatewaySubmission(_ submission: SchedulerSubmission, command: NodeCommand) async {
+        let reason: String
+        switch submission {
+        case .accepted:
+            return
+        case let .duplicate(id):
+            reason = "duplicate command id \(id)"
+        case let .deduplicated(id):
+            reason = "command deduplicated into \(id)"
+        case let .rejected(error):
+            reason = String(describing: error)
+        }
+        await hub.publish(.system, "网关指令未入队 / gateway command not queued", level: .warning, payload: [
+            "commandId": .string(command.id),
+            "action": .string(command.action),
+            "reason": .string(reason)
+        ])
     }
 
     /// Pushes the current wall clock through so time-based engines (the Ark
@@ -376,6 +486,29 @@ public actor NodeConsole: NodeConsoleFacade {
     /// SMP-originated commands run regardless of the console being open; the
     /// whitelist check already happened inside the bridge.
     private func route(_ command: NodeCommand) async {
+        // Request identity first: the audit row carries the command id the
+        // console shows and the verification flag, never the payload. A failed
+        // write is surfaced, not swallowed — a command must not run as if its
+        // identity had been recorded when it has not.
+        if let problem = await requestAudit.append(
+            RequestAuditLog.Row(
+                commandId: command.id,
+                service: command.serviceId,
+                action: command.action,
+                authenticated: command.authenticated,
+                payloadHash: Digest.short(Data(command.payload.utf8), length: 8)
+            )
+        ) {
+            await hub.publish(
+                .system,
+                "请求审计未能落盘，命令仍按门禁执行 / the request audit could not be written; the command still ran",
+                level: .warning,
+                payload: [
+                    "commandId": .string(command.id),
+                    "problem": .string(problem)
+                ]
+            )
+        }
         // The two control namespaces are not subscription businesses: they are
         // answered here, before engine dispatch, and they share one handler with
         // the console drawer so a card copied out of chat approves the same road.
@@ -899,6 +1032,13 @@ public actor NodeConsole: NodeConsoleFacade {
             return
         }
         let receiptSigner = ComputeReceiptSigner.loadOrCreate(at: AppPaths.computeApprovalKeyFile)
+        let scheduler = EngineScheduler(
+            maximumConcurrency: config.profile.maximumConcurrentWorkspaces,
+            maximumCost: 16,
+            defaultTimeoutSeconds: TimeInterval(config.profile.runtimeLimitSeconds + 60),
+            maximumRecords: ComputeManager.ledgerLimit,
+            historyURL: AppPaths.ledger.appendingPathComponent("scheduler.json")
+        )
         let manager = ComputeManager(
             dependencies: ComputeDependencies(
                 workspacesDirectory: AppPaths.computeWorkspaces,
@@ -921,9 +1061,11 @@ public actor NodeConsole: NodeConsoleFacade {
                     signer: ZeroResidueProofSigner(key: receiptSigner.key)
                 )
             ),
-            config: config
+            config: config,
+            scheduler: scheduler
         )
         compute = manager
+        computeScheduler = scheduler
         await manager.setLightweight(settings.isLightweight)
         let bootReceipts = await manager.start()
         if !bootReceipts.isEmpty {
@@ -932,6 +1074,19 @@ public actor NodeConsole: NodeConsoleFacade {
                 "计算执行器 · 启动清剿 \(bootReceipts.count) 个残留工作区 / leftover workspaces erased at boot",
                 level: .notice,
                 payload: ["erased": .int(bootReceipts.count)]
+            )
+        }
+        if let recovery = await manager.lastRecovery() {
+            await hub.publish(
+                .system,
+                "上次会话 \(recovery.entries.count) 个任务未完成：可安全重新提交 \(recovery.resumableCount)，需确认 \(recovery.needsConfirmationCount)，禁止自动重放 \(recovery.replayForbiddenCount) / unfinished jobs recovered from the previous session",
+                level: .warning,
+                payload: [
+                    "unfinished": .int(recovery.entries.count),
+                    "resumable": .int(recovery.resumableCount),
+                    "needsConfirmation": .int(recovery.needsConfirmationCount),
+                    "replayForbidden": .int(recovery.replayForbiddenCount)
+                ]
             )
         }
         await manager.apply(config: config)
@@ -946,6 +1101,12 @@ public actor NodeConsole: NodeConsoleFacade {
         if agentLeases == nil {
             agentLeases = AgentLeaseManager(ledgerURL: AppPaths.agentLeaseLedgerFile)
         }
+        if agentPipeline == nil, let agentLeases {
+            await configureAgentPipeline(leases: agentLeases)
+        }
+        if let agentLeases, let agentPipeline {
+            await configureMeshRuntime(leases: agentLeases, pipeline: agentPipeline)
+        }
         if hardwareBench == nil {
             let environment = self.environment
             let runner = HardwareBenchmarkRunner(
@@ -954,6 +1115,165 @@ public actor NodeConsole: NodeConsoleFacade {
             )
             hardwareBench = HardwareBenchmarkCenter(runner: runner)
         }
+    }
+
+    /// P2: assembles the agent execution chain and its built-in tool catalog.
+    /// The registries persist under `ledger/`; the approval gate is in-memory,
+    /// because an undecided request must not survive a restart and be replayed
+    /// against a fresh process. Registration failures are published, never
+    /// swallowed — a tool that failed to register is a gate that cannot answer.
+    private func configureAgentPipeline(leases: AgentLeaseManager) async {
+        let tools = ToolRegistry(ledgerURL: AppPaths.agentToolRegistryFile)
+        let capabilities = AgentCapabilityRegistry(ledgerURL: AppPaths.agentCapabilityLedgerFile)
+        let approvals = AgentApprovalGate()
+        let dedup = DeduplicationStore(ledgerURL: AppPaths.agentIdempotencyLedgerFile)
+        let tasks = AgentTaskStore(ledgerURL: AppPaths.agentTaskLedgerFile)
+        let scheduler = EngineScheduler(
+            maximumConcurrency: 2,
+            maximumCost: 16,
+            defaultTimeoutSeconds: 300,
+            maximumRecords: 256
+        )
+        // One tool per catalog action, so the registry cannot describe a
+        // routing the engine table does not perform. Catalog actions marked
+        // destructive or owner-approval are `.destructive`; status-style reads
+        // are `.readOnly`; everything unclassified is `.sensitive` — the
+        // approval gate decides, not the tool's name.
+        let readOnlyActions: Set<String> = ["status", "registry", "poll", "list", "health"]
+        var failures: [String] = []
+        for kind in EngineKind.allCases {
+            for capability in EngineCapabilityCatalog.capabilities(for: kind) {
+                let risk: ToolRiskLevel
+                if capability.destructive || capability.requiresOwnerApproval {
+                    risk = .destructive
+                } else if readOnlyActions.contains(capability.action) {
+                    risk = .readOnly
+                } else {
+                    risk = .sensitive
+                }
+                let descriptor = ToolDescriptor(
+                    id: "engine.\(kind.rawValue).\(capability.action)",
+                    name: "\(kind.displayNameEn) · \(capability.action)",
+                    version: "1.0.0",
+                    summary: "Built-in bridge to \(kind.rawValue)/\(capability.action); arguments pass through to the engine.",
+                    inputSchema: ToolParameterSchema(additionalProperties: true),
+                    engineScope: kind,
+                    engineAction: capability.action,
+                    risk: risk,
+                    timeoutSeconds: 120
+                )
+                do {
+                    _ = try await tools.register(descriptor, source: "bootstrap")
+                } catch let error as ToolRegistryError {
+                    // A restart re-registers the same catalog; that one answer
+                    // is expected. Any other refusal is loud.
+                    if case .duplicateID = error { continue }
+                    failures.append("\(descriptor.id): \(error)")
+                } catch {
+                    failures.append("\(descriptor.id): \(error)")
+                }
+            }
+        }
+        if !failures.isEmpty {
+            await hub.publish(
+                .system,
+                "Agent 内置工具注册失败 \(failures.count) 个 / \(failures.count) built-in agent tool(s) failed to register",
+                level: .warning,
+                payload: ["first": .string(failures.first ?? "")]
+            )
+        }
+        let enginesNode = engines
+        let pipeline = AgentExecutionPipeline(
+            capabilities: capabilities,
+            tools: tools,
+            approvals: approvals,
+            dedup: dedup,
+            tasks: tasks,
+            leases: leases,
+            scheduler: scheduler,
+            engineProvider: { kind in
+                guard let node = enginesNode as? TenBusinessEngines else { return nil }
+                return TenBusinessEngineHandle(node: node, kind: kind)
+            },
+            waitGraceSeconds: 10
+        )
+        agentApprovals = approvals
+        agentPipeline = pipeline
+    }
+
+    // MARK: Mesh runtime (P3.1 / R-51)
+
+    /// Assembles the one mesh runtime around the *already assembled* lease
+    /// manager and pipeline — the same objects the console's lease and invoke
+    /// routes use, so mesh dispatch adds no second authorization system.
+    ///
+    /// The transport is deliberately `UnavailableMeshTransport`: this build
+    /// has no authenticated Mac↔Mac channel (SMP is phone↔Mac signalling), and
+    /// a fake "encrypted" wrapper is forbidden. Mesh work therefore fails
+    /// closed at dispatch, and the failure names the missing dependency.
+    private func configureMeshRuntime(leases: AgentLeaseManager, pipeline: AgentExecutionPipeline) async {
+        guard meshRuntime == nil else { return }
+        do {
+            let nodeID = try Self.loadOrCreateMeshNodeID()
+            let configuration = MeshRuntimeConfiguration(
+                paths: MeshRuntimePaths(
+                    identityLedger: AppPaths.meshIdentityLedgerFile,
+                    keyDirectory: AppPaths.meshNodeKeyDirectory,
+                    pairingLedger: AppPaths.meshPairingLedgerFile,
+                    registryLedger: AppPaths.meshRegistryLedgerFile,
+                    dispatchLedger: AppPaths.meshDispatchLedgerFile,
+                    auditLog: AppPaths.meshAuditFile,
+                    revocationOutbox: AppPaths.meshRevocationsFile
+                ),
+                nodeID: nodeID,
+                initialMode: .discoveryOnly,
+                transport: UnavailableMeshTransport(
+                    reason: "本构建没有已认证的 Mac↔Mac 传输 / no authenticated Mac↔Mac transport is assembled in this build"
+                )
+            )
+            let runtime = try await MeshRuntime.assemble(
+                configuration: configuration,
+                leases: leases,
+                pipeline: pipeline
+            )
+            try await runtime.start()
+            meshRuntime = runtime
+            await hub.publish(
+                .system,
+                "Mesh Runtime 已装配 / mesh runtime assembled (transport unavailable)",
+                level: .notice,
+                payload: ["nodeID": .string(nodeID), "transport": .string("unavailable")]
+            )
+        } catch {
+            await hub.publish(
+                .system,
+                "Mesh Runtime 装配失败 / mesh runtime assembly failed",
+                level: .warning,
+                payload: ["error": .string("\(error)")]
+            )
+        }
+    }
+
+    /// Reads the persisted mesh node id or mints one on first run. The id is
+    /// not a secret; it stays in its own file so a settings import cannot
+    /// silently rename the node and orphan every pairing.
+    private static func loadOrCreateMeshNodeID() throws -> String {
+        let url = AppPaths.meshNodeIDFile
+        if let text = try? String(contentsOf: url, encoding: .utf8) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let suffix = UUID().uuidString
+            .replacingOccurrences(of: "-", with: "")
+            .lowercased()
+            .prefix(12)
+        let nodeID = "mesh-node-\(suffix)"
+        try Data((nodeID + "\n").utf8).write(to: url, options: [.atomic])
+        return nodeID
     }
 
     /// Resolved per call, because a settings save can rebuild the privacy stack
@@ -2528,7 +2848,9 @@ public actor NodeConsole: NodeConsoleFacade {
         }
         // The shared console control road, so a phone revoke also cancels the
         // lease's in-flight invocations instead of only flipping the ledger.
-        let report = await agentLeaseControl(AgentLeaseControlRequest(verb: verb, leaseID: leaseID))
+        // `source` is audit metadata only: the authenticated phone signature is
+        // what admitted the command, not this string.
+        let report = await agentLeaseControl(AgentLeaseControlRequest(verb: verb, leaseID: leaseID, source: source))
         return CommandResult(
             commandID: command.id,
             engine: .shadowCos,
@@ -3151,6 +3473,28 @@ public actor NodeConsole: NodeConsoleFacade {
         return stored
     }
 
+    /// Builds the secret-free download. `exportDocument` blanks every
+    /// `NodeConfiguration.sensitivePaths` value inside the returned bytes, so
+    /// nothing here may re-attach one.
+    public func exportConfiguration() async throws -> Data {
+        try NodeConfiguration.exportDocument(await settings.current())
+    }
+
+    /// Validates the document, applies it through the same merge path the
+    /// settings form uses (node-owned switches and the per-card policies keep
+    /// their current values, local secrets win), and answers with what was
+    /// actually persisted rather than with what was submitted.
+    public func importConfiguration(_ data: Data) async throws -> ConfigurationImportOutcome {
+        let current = await settings.current()
+        let outcome = try NodeConfiguration.importDocument(data, into: current)
+        let stored = await updateSettings(outcome.settings)
+        return ConfigurationImportOutcome(
+            settings: stored,
+            report: outcome.report,
+            preservedLocalSecrets: outcome.preservedLocalSecrets
+        )
+    }
+
     /// Parses a human-typed `::popopx_sys::NODE_CMD::service::action::payload`
     /// line from the console's developer drawer. Commands injected this way are
     /// marked `authenticated: false`: they came from the owner's own browser on
@@ -3221,10 +3565,69 @@ public actor NodeConsole: NodeConsoleFacade {
     }
 
     public func invokeEngine(_ kind: EngineKind, action: String, payload: [String: JSONValue]) async -> CommandResult {
-        let result = await engines.invoke(kind, action: action, payload: payload)
+        await invokeEngine(kind, action: action, payload: payload, executionID: UUID())
+    }
+
+    public func invokeEngine(
+        _ kind: EngineKind,
+        action: String,
+        payload: [String: JSONValue],
+        executionID: UUID
+    ) async -> CommandResult {
+        // P1-02: the console goes through the engine handle, the same interface
+        // every other caller sees. The handle delegates straight to `invoke`,
+        // so routing, gating and metrics are unchanged. The execution id is
+        // registered on the node, which is what lets a later console request
+        // cancel this run through a different handle.
+        let result: CommandResult
+        if let node = engines as? TenBusinessEngines,
+           let handle = await node.engineHandle(kind.rawValue) {
+            result = await handle.execute(action: action, payload: payload, executionID: executionID)
+        } else {
+            result = await engines.invoke(kind, action: action, payload: payload)
+        }
         record(result)
         await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
         return result
+    }
+
+    /// Cancels an execution started with a console-supplied id. The registry
+    /// is node-wide, so this needs no engine name and no handle identity.
+    public func cancelEngineExecution(_ executionID: UUID) async -> EngineCancellationOutcome {
+        guard let node = engines as? TenBusinessEngines else { return .unsupported }
+        let outcome = await node.cancelExecution(executionID)
+        if outcome == .cancelled {
+            await hub.publish(
+                .engine,
+                "已取消执行 / execution cancelled: \(TextKit.truncate(executionID.uuidString, to: 8))",
+                level: .warning
+            )
+        }
+        return outcome
+    }
+
+    /// P1-07: the live `EngineScheduler` queues behind `/api/health`. Sources
+    /// are named so a reader can tell the compute queue from the command
+    /// gateway without ordering assumptions.
+    public func schedulerDiagnostics() async -> [SchedulerMetrics] {
+        var metrics: [SchedulerMetrics] = []
+        if let computeScheduler {
+            var row = SchedulerMetrics.scheduler(
+                await computeScheduler.snapshot(),
+                records: await computeScheduler.records(limit: 100)
+            )
+            row.source = "compute-scheduler"
+            metrics.append(row)
+        }
+        if let gatewayQueue {
+            var row = SchedulerMetrics.scheduler(
+                await gatewayQueue.snapshot(),
+                records: await gatewayQueue.records(limit: 100)
+            )
+            row.source = "command-gateway"
+            metrics.append(row)
+        }
+        return metrics
     }
 
     /// Reveals an artifact in Finder. The path comes from the browser, so it is
@@ -3574,6 +3977,143 @@ public actor NodeConsole: NodeConsoleFacade {
             )
         }
         return report
+    }
+
+    // MARK: NodeConsoleFacade — P2 agent pipeline
+
+    /// One tool call through the full pipeline. The result is announced on the
+    /// console only after the pipeline stamped its receipt, so a green row can
+    /// never describe a call whose ledger write failed.
+    public func agentInvoke(_ request: AgentPipelineInvokeRequest) async -> Result<AgentPipelineInvokeReport, AgentPipelineError> {
+        guard let agentPipeline else {
+            return .failure(.engineUnavailable("Agent 管线未装配 / the agent pipeline is not assembled"))
+        }
+        let invocation = AgentInvocationRequest(
+            requestID: request.requestId,
+            agentID: request.agentId,
+            deviceFingerprint: request.deviceFingerprint,
+            leaseToken: request.lease,
+            toolID: request.toolId,
+            arguments: request.arguments,
+            idempotencyKey: request.idempotencyKey
+        )
+        do {
+            switch try await agentPipeline.invoke(invocation) {
+            case let .completed(taskID, executionID, result, receiptID, guarantee):
+                record(result)
+                await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
+                return .success(AgentPipelineInvokeReport(
+                    outcome: "completed",
+                    taskId: taskID,
+                    executionId: executionID,
+                    receiptId: receiptID,
+                    guarantee: guarantee.rawValue,
+                    result: result
+                ))
+            case let .waitingApproval(taskID, approvalRequestID):
+                await hub.publish(
+                    .system,
+                    "Agent 调用等待审批 / an agent call is waiting for the owner",
+                    level: .notice,
+                    payload: ["task": .string(taskID), "approval": .string(approvalRequestID)]
+                )
+                return .success(AgentPipelineInvokeReport(
+                    outcome: "waitingApproval",
+                    taskId: taskID,
+                    approvalRequestId: approvalRequestID
+                ))
+            case let .deduplicated(receipt):
+                return .success(AgentPipelineInvokeReport(
+                    outcome: "deduplicated",
+                    executionId: receipt.executionID,
+                    receiptId: receipt.id,
+                    guarantee: receipt.guarantee.rawValue
+                ))
+            }
+        } catch let error as AgentPipelineError {
+            return .failure(error)
+        } catch {
+            return .failure(.engineRefused(String(describing: error)))
+        }
+    }
+
+    /// The owner's pending-approval surface. `approve` mints the receipt inside
+    /// the gate; the requester redeems it on its next invoke with the same
+    /// request id, so nothing here ever hands the page a receipt.
+    public func agentApprovalControl(_ request: AgentApprovalControlRequest) async -> AgentApprovalControlReport {
+        let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let agentApprovals else {
+            return AgentApprovalControlReport(
+                ok: false,
+                verb: verb,
+                detail: "Agent 管线未装配 / the agent pipeline is not assembled",
+                pending: []
+            )
+        }
+        switch verb {
+        case "list":
+            return AgentApprovalControlReport(
+                ok: true,
+                verb: verb,
+                detail: "pending approvals",
+                pending: await agentApprovals.pending()
+            )
+        case "approve", "approved", "deny", "denied":
+            let requestID = (request.requestId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !requestID.isEmpty else {
+                return AgentApprovalControlReport(
+                    ok: false, verb: verb,
+                    detail: "requestId 必填 / requestId is required",
+                    pending: await agentApprovals.pending()
+                )
+            }
+            do {
+                let receipt = try await agentApprovals.decide(requestID: requestID, verb: verb, by: "console")
+                // R-53: the owner's decision is part of the mesh audit chain
+                // (consumption is recorded by the pipeline observer).
+                if let meshRuntime {
+                    _ = try? await meshRuntime.audit.append(
+                        kind: receipt == nil ? .approvalDenied : .approvalGranted,
+                        subject: requestID,
+                        detail: "decided by console"
+                    )
+                }
+                await hub.publish(
+                    .system,
+                    receipt == nil
+                        ? "Agent 审批已拒绝 / agent approval denied"
+                        : "Agent 审批已批准 / agent approval granted",
+                    level: receipt == nil ? .warning : .success,
+                    payload: ["requestId": .string(requestID)]
+                )
+                return AgentApprovalControlReport(
+                    ok: true,
+                    verb: verb,
+                    detail: receipt == nil ? "denied" : "approved",
+                    pending: await agentApprovals.pending()
+                )
+            } catch let error as AgentApprovalError {
+                return AgentApprovalControlReport(
+                    ok: false,
+                    verb: verb,
+                    detail: "\(error)",
+                    pending: await agentApprovals.pending()
+                )
+            } catch {
+                return AgentApprovalControlReport(
+                    ok: false,
+                    verb: verb,
+                    detail: String(describing: error),
+                    pending: await agentApprovals.pending()
+                )
+            }
+        default:
+            return AgentApprovalControlReport(
+                ok: false, verb: verb,
+                detail: "未知审批指令 / unknown approval verb",
+                pending: await agentApprovals.pending()
+            )
+        }
     }
 
     /// The gate every external Agent Host request passes before an engine runs.
@@ -4365,6 +4905,45 @@ public actor NodeConsole: NodeConsoleFacade {
     public static func parse(wire: String) -> NodeCommand? {
         NodeWire.parseCommand(wire)
     }
+
+    // MARK: NodeConsoleFacade — mesh runtime (P3.1 / R-51)
+
+    /// Every mesh answer below comes from the one `meshRuntime` assembled at
+    /// start(). With no runtime the honest answer is `.unavailable` (503), so
+    /// the console can render "not assembled" instead of a fabricated mesh.
+    public func meshRuntimeStatus() async -> Result<MeshRuntimeStatus, MeshSurfaceFailure> {
+        guard let meshRuntime else {
+            return .failure(.unavailable("本节点未装配 Mesh Runtime / this node has no mesh runtime assembled"))
+        }
+        return .success(await meshRuntime.status())
+    }
+
+    public func meshControl(_ request: MeshControlRequest) async -> Result<MeshControlReport, MeshSurfaceFailure> {
+        guard let meshRuntime else {
+            return .failure(.unavailable("本节点未装配 Mesh Runtime / this node has no mesh runtime assembled"))
+        }
+        do {
+            return .success(try await meshRuntime.control(request))
+        } catch {
+            return .failure(Self.meshSurfaceFailure(error))
+        }
+    }
+
+    public func meshDispatch(_ request: MeshDispatchWireRequest) async -> Result<MeshDispatchReport, MeshSurfaceFailure> {
+        guard let meshRuntime else {
+            return .failure(.unavailable("本节点未装配 Mesh Runtime / this node has no mesh runtime assembled"))
+        }
+        do {
+            return .success(try await meshRuntime.dispatch(request))
+        } catch {
+            return .failure(Self.meshSurfaceFailure(error))
+        }
+    }
+
+    private static func meshSurfaceFailure(_ error: Error) -> MeshSurfaceFailure {
+        let category = (error as? any NodeStructuredError)?.category ?? .nonRetryable
+        return .refused("\(error)", category: category)
+    }
 }
 
 // MARK: - Live sentinel provider
@@ -4533,11 +5112,14 @@ final class NodeModel: ObservableObject {
     }
 
     func shutdown() async {
+        guard isRunning else { return }
         refreshTask?.cancel()
         refreshTask = nil
         if headless {
             ConsoleCredentialFile.remove(at: AppPaths.consoleTokenFile)
         }
+        // Order matters: stop accepting console requests first, then drain the
+        // gateway and its subsystems (compute → engines → signalling daemon).
         await server?.stop()
         await console?.stop()
         isRunning = false

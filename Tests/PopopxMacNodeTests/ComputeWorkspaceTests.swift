@@ -1,4 +1,5 @@
 import XCTest
+import Darwin
 @testable import PopopxMacNode
 
 /// The compute subsystem is a policy boundary, so these tests attack it the way
@@ -248,6 +249,63 @@ final class ComputeWorkspaceTests: XCTestCase {
         XCTAssertEqual(outcome.files, 1)
     }
 
+    func testAnUnwritableFileIsCountedAsAnOverwriteFailure() throws {
+        try XCTSkipIf(geteuid() == 0, "root can write a mode-0400 file")
+        let root = base.appendingPathComponent("overwrite-failure", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let secret = root.appendingPathComponent("secret.txt")
+        try "secret".write(to: secret, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: secret.path)
+
+        let outcome = SecureCleanup.eraseDirectory(at: root)
+        // The unlink only needs the parent directory, so the tree still goes —
+        // but the receipt must not pretend the overwrite pass succeeded.
+        XCTAssertTrue(outcome.removed)
+        XCTAssertEqual(outcome.overwriteFailures, 1, "a refused overwrite must be counted, not swallowed")
+        XCTAssertEqual(outcome.removalFailures, 0)
+    }
+
+    func testAnUnremovableEntryIsCountedAndRemovedStaysFalse() throws {
+        try XCTSkipIf(geteuid() == 0, "root ignores directory write permissions")
+        let root = base.appendingPathComponent("removal-failure", isDirectory: true)
+        let locked = root.appendingPathComponent("locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        let secret = locked.appendingPathComponent("secret.txt")
+        try "secret".write(to: secret, atomically: true, encoding: .utf8)
+        // Unlinking the file needs write on `locked`; removing `locked` needs it
+        // to be empty. Both fail, so the root cannot disappear.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let outcome = SecureCleanup.eraseDirectory(at: root)
+        XCTAssertFalse(outcome.removed, "a surviving file must flip the receipt")
+        XCTAssertGreaterThanOrEqual(outcome.removalFailures, 1, "the surviving entry and root are counted")
+        XCTAssertEqual(outcome.overwriteFailures, 0, "the overwrite itself still succeeds")
+        XCTAssertTrue(SecureCleanup.pathExists(root))
+    }
+
+    func testAnUnlistableSubtreeIsDisclosedInTheOutcome() throws {
+        try XCTSkipIf(geteuid() == 0, "root ignores directory read permissions")
+        let root = base.appendingPathComponent("listing-failure", isDirectory: true)
+        let hidden = root.appendingPathComponent("hidden", isDirectory: true)
+        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
+        try "secret".write(to: hidden.appendingPathComponent("secret.txt"), atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: hidden.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hidden.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let outcome = SecureCleanup.eraseDirectory(at: root)
+        XCTAssertEqual(outcome.listingFailures, 1, "an unreadable subtree must be disclosed, not presented as empty")
+        XCTAssertEqual(outcome.files, 0, "the walk cannot count what it could not list; the counter says so")
+        XCTAssertFalse(outcome.removed, "the unlistable directory cannot be emptied, so the root survives")
+        XCTAssertTrue(SecureCleanup.pathExists(root))
+    }
+
     // MARK: Symlink defence
 
     func testEraseNeverFollowsALinkInsideTheCell() throws {
@@ -440,8 +498,10 @@ final class ComputeWorkspaceTests: XCTestCase {
 
         let ledger = base.appendingPathComponent("ledger/compute.json")
         let data = try Data(contentsOf: ledger)
-        let stored = NodeJSON.decode([ComputeErasureReceipt].self, from: data)
-        XCTAssertEqual(stored?.last?.taskID, "job-1")
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["schema_version"] as? Int, ComputeReceiptLedgerState.currentSchemaVersion)
+        let stored = try FileComputeReceiptLedger(url: ledger).load().state.receipts
+        XCTAssertEqual(stored.last?.taskID, "job-1")
     }
 
     func testRetainedJobKeepsAMarkerAndPurgeErasesIt() async throws {

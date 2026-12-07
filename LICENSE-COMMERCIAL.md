@@ -23,7 +23,7 @@ shasum -a 256 LICENSE ../popopxmq/LICENSE ../popopx-chat/LICENSE
 
 | 仓库 | 上游 | 授权 | 本文件此前被误称为"闭源"的东西 |
 | --- | --- | --- | --- |
-| [popopx-chat/popopx-mac-node](https://github.com/popopx-chat/popopx-mac-node)（本仓库） | 原创 | AGPL-3.0-only | 隐形水印与逆向溯源：`ENGGopWatermark`（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:987-1198`，纯数学段自 :957 起）+ FFmpeg 频域/DCT 流水线，全在源码里 |
+| [popopx-chat/popopx-mac-node](https://github.com/popopx-chat/popopx-mac-node)（本仓库） | 原创 | AGPL-3.0-only | 隐形水印与逆向溯源：`ENGGopWatermark`（`Sources/PopopxMacNode/Engines/Support/ENGGopWatermark.swift:32-243`，纯数学段自 :30 起）+ FFmpeg 频域/DCT 流水线，全在源码里 |
 | [popopx-chat/popopxmq](https://github.com/popopx-chat/popopxmq) | fork of [simplexmq](https://github.com/simplex-chat/simplexmq) | AGPL-3.0-only | SMP/XFTP 中继服务端源码：`src/Popopx/Messaging/Server*`（SMP）、`src/Popopx/FileTransfer/Server*`（XFTP），对应可执行目标 `smp-server` / `xftp-server` / `ntf-server`；盲签凭证：`src/Popopx/Messaging/Crypto/BBS.hs`、`Crypto/Entitlement.hs`，其下是两个 **Apache-2.0** 的 vendored submodule（`cbits/libbbs` → `simplex-chat/libbbs`、`cbits/blst` → `supranational/blst`），经 FFI 调用 |
 | [popopx-chat/popopx-chat](https://github.com/popopx-chat/popopx-chat) | fork of [simplex-chat](https://github.com/simplex-chat/simplex-chat) | AGPL-3.0-only | 伴生 iOS 客户端源码与协议层 |
 

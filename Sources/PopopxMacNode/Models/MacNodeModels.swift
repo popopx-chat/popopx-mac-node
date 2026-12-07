@@ -43,6 +43,12 @@ public enum NodeWire {
     /// Number of `::`-separated segments after the marker prefix.
     public static let commandSegmentCount = 3
 
+    /// Reserved action that cancels the sender's own in-flight runs on one
+    /// engine service. The phone never learns a node-minted execution id, so
+    /// it names the service it started; the node answers this before dispatch,
+    /// and it is not an engine capability — a cancel is never business work.
+    public static let cancelExecutionAction = "cancel_execution"
+
     /// Outer silent-signal marker understood by the iOS client.
     public static let signalMarker = "::popopx_sys::"
 
@@ -1672,8 +1678,19 @@ public struct CommandResult: Codable, Sendable, Equatable, Identifiable {
         self.cardLabel = cardLabel
     }
 
-    public static func failure(_ engine: EngineKind, _ message: String, commandID: String? = nil) -> CommandResult {
-        CommandResult(commandID: commandID, engine: engine, ok: false, headline: message)
+    public static func failure(
+        _ engine: EngineKind,
+        _ message: String,
+        commandID: String? = nil,
+        category: NodeErrorCategory? = nil
+    ) -> CommandResult {
+        CommandResult(
+            commandID: commandID,
+            engine: engine,
+            ok: false,
+            headline: message,
+            metrics: category.map { ["errorCategory": .string($0.rawValue)] } ?? [:]
+        )
     }
 
     /// Compact card text delivered over SMP when there is no attachment.
@@ -3475,6 +3492,10 @@ public enum AppPaths {
     /// The watchdog's own JSONL trace, next to the node log so a restart can be
     /// audited without opening the assistant ledger.
     public static var watchdogAuditFile: URL { logs.appendingPathComponent("watchdog.jsonl") }
+    /// The gateway's request-identity trace: one JSONL row per routed SMP
+    /// command — command id, namespace, action, verified flag, payload digest.
+    /// Payload bodies never reach this file.
+    public static var gatewayRequestAuditFile: URL { logs.appendingPathComponent("gateway-requests.jsonl") }
     /// The compute ledger: the last 64 signed erasure receipts. No file bodies,
     /// no prompts, no token values — a receipt names a task and a digest.
     public static var computeLedgerFile: URL { ledger.appendingPathComponent("compute.json") }
@@ -3484,6 +3505,30 @@ public enum AppPaths {
     /// The agent lease ledger: token digests, labels, TTLs and use counts. No
     /// plaintext token ever reaches this file — only its SHA-256 digest.
     public static var agentLeaseLedgerFile: URL { ledger.appendingPathComponent("agent-leases.json") }
+
+    // P3.1 mesh runtime stores. The private seed lives under `mesh/keys/`
+    // (0600, O_NOFOLLOW); every ledger below holds public metadata only.
+    public static var meshRuntime: URL { root.appendingPathComponent("mesh", isDirectory: true) }
+    public static var meshNodeKeyDirectory: URL { meshRuntime.appendingPathComponent("keys", isDirectory: true) }
+    /// This node's mesh id, minted once on first run. Not a secret; kept out of
+    /// `settings.json` so a document import cannot silently rename the node.
+    public static var meshNodeIDFile: URL { meshRuntime.appendingPathComponent("node-id") }
+    public static var meshIdentityLedgerFile: URL { ledger.appendingPathComponent("mesh-identity.json") }
+    public static var meshPairingLedgerFile: URL { ledger.appendingPathComponent("mesh-pairing.json") }
+    public static var meshRegistryLedgerFile: URL { ledger.appendingPathComponent("mesh-nodes.json") }
+    public static var meshDispatchLedgerFile: URL { ledger.appendingPathComponent("mesh-dispatch.json") }
+    public static var meshAuditFile: URL { ledger.appendingPathComponent("mesh-audit.json") }
+    public static var meshRevocationsFile: URL { ledger.appendingPathComponent("mesh-revocations.json") }
+    /// P2 tool registry: descriptors, availability and audit events. Arguments
+    /// are never persisted here — a tool record names its schema, not a call.
+    public static var agentToolRegistryFile: URL { ledger.appendingPathComponent("agent-tools.json") }
+    /// P2 capability registry: agents, grants and capability audit events.
+    public static var agentCapabilityLedgerFile: URL { ledger.appendingPathComponent("agent-capabilities.json") }
+    /// P2 idempotency ledger: keyed attempts, guarantees and execution
+    /// receipts. Payload digests only; no payload bytes.
+    public static var agentIdempotencyLedgerFile: URL { ledger.appendingPathComponent("agent-idempotency.json") }
+    /// P2 task ledger: the lifecycle records behind every invocation.
+    public static var agentTaskLedgerFile: URL { ledger.appendingPathComponent("agent-tasks.json") }
     /// HMAC key for one-shot approvals — a sensor capture or an out-of-scope
     /// resource access. Separate from the compute and privacy keys so a leaked
     /// receipt from one domain can never validate another.
@@ -3612,9 +3657,22 @@ public enum AppPaths {
 /// Owns `config/settings.json`: load, mutate, persist atomically.
 public actor SettingsStore {
     public static let shared = SettingsStore()
+    /// The `schema_version` this build writes into settings.json. A document
+    /// without the key is the legacy v1 format and loads unchanged; a document
+    /// with a higher version is never rewritten.
+    public static let schemaVersion = 1
 
     private var cached: NodeSettings?
+    private var didLoad = false
     private let fileURL: URL
+
+    /// Set when the existing file could not be adopted (future schema, or
+    /// corrupt and impossible to quarantine); persists are refused so the
+    /// bytes on disk survive.
+    public private(set) var readOnly = false
+    /// Human-readable reason for `readOnly` or for a quarantine.
+    public private(set) var loadWarning: String?
+    public private(set) var lastPersistenceError = ""
 
     public init(fileURL: URL = AppPaths.settingsFile) {
         self.fileURL = fileURL
@@ -3622,9 +3680,55 @@ public actor SettingsStore {
 
     public func current() -> NodeSettings {
         if let cached { return cached }
-        let loaded = Self.read(from: fileURL) ?? NodeSettings()
+        let loaded = load()
         cached = loaded
         return loaded
+    }
+
+    private func load() -> NodeSettings {
+        guard !didLoad else { return cached ?? NodeSettings() }
+        didLoad = true
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return NodeSettings() }
+        let data: Data
+        do {
+            data = try Data(contentsOf: fileURL)
+        } catch {
+            readOnly = true
+            loadWarning = "settings.json 无法读取，已按默认值运行且不会覆盖原文件 / settings.json is unreadable; running on defaults without overwriting it"
+            return NodeSettings()
+        }
+        if let version = Self.schemaVersion(in: data), version > Self.schemaVersion {
+            readOnly = true
+            loadWarning = "settings.json schema v\(version) 高于本程序支持的 v\(Self.schemaVersion)，已只读 / newer settings schema v\(version) > supported v\(Self.schemaVersion); read-only"
+            return NodeSettings()
+        }
+        if let decoded = NodeJSON.decode(NodeSettings.self, from: data) {
+            return decoded
+        }
+        let quarantined = fileURL.deletingLastPathComponent().appendingPathComponent(
+            "settings.json.corrupt-\(Int(Date().timeIntervalSince1970))"
+        )
+        do {
+            try FileManager.default.moveItem(at: fileURL, to: quarantined)
+            loadWarning = "settings.json 损坏，已隔离为 \(quarantined.lastPathComponent) 并按默认值启动 / corrupt settings quarantined"
+        } catch {
+            readOnly = true
+            loadWarning = "settings.json 损坏且无法隔离，已只读 / corrupt settings could not be quarantined; read-only"
+        }
+        return NodeSettings()
+    }
+
+    private static func schemaVersion(in data: Data) -> Int? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return object["schema_version"] as? Int
+    }
+
+    /// Injects `schema_version` into the encoded document. NodeSettings ignores
+    /// unknown keys, so a build that predates the field still reads the file.
+    private static func stamped(_ data: Data) -> Data? {
+        guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        object["schema_version"] = schemaVersion
+        return try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
     }
 
     /// Replaces the document wholesale and bumps its revision. The console posts
@@ -3654,7 +3758,14 @@ public actor SettingsStore {
 
     @discardableResult
     public func persist(_ settings: NodeSettings) -> Bool {
-        guard let data = NodeJSON.encodePretty(settings) else { return false }
+        guard !readOnly else {
+            lastPersistenceError = "settings.json is read-only: \(loadWarning ?? "unknown reason")"
+            return false
+        }
+        guard let encoded = NodeJSON.encodePretty(settings), let data = Self.stamped(encoded) else {
+            lastPersistenceError = "settings could not be encoded"
+            return false
+        }
         do {
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(),
@@ -3665,15 +3776,12 @@ public actor SettingsStore {
             // locked or re-attesting (macOS 27 turned that into a reset to
             // defaults after an unclean exit).
             try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            lastPersistenceError = ""
             return true
         } catch {
+            lastPersistenceError = String(describing: error)
             return false
         }
-    }
-
-    private static func read(from url: URL) -> NodeSettings? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return NodeJSON.decode(NodeSettings.self, from: data)
     }
 }
 
@@ -3756,15 +3864,20 @@ public struct ShellResult: Sendable, Equatable {
     public let stdout: String
     public let stderr: String
     public let timedOut: Bool
+    /// True when the awaiting task was cancelled and the child was terminated.
+    /// A cancelled run never reads as `succeeded`, even if the child happened
+    /// to exit zero around the same moment.
+    public let cancelled: Bool
 
-    public init(exitCode: Int32, stdout: String, stderr: String, timedOut: Bool = false) {
+    public init(exitCode: Int32, stdout: String, stderr: String, timedOut: Bool = false, cancelled: Bool = false) {
         self.exitCode = exitCode
         self.stdout = stdout
         self.stderr = stderr
         self.timedOut = timedOut
+        self.cancelled = cancelled
     }
 
-    public var succeeded: Bool { exitCode == 0 && !timedOut }
+    public var succeeded: Bool { exitCode == 0 && !timedOut && !cancelled }
     public var combinedOutput: String {
         let out = stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3885,20 +3998,26 @@ public enum Shell {
         timeout: TimeInterval,
         stdin: Data?
     ) async -> ShellResult {
-        await withCheckedContinuation { (continuation: CheckedContinuation<ShellResult, Never>) in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: launchPath)
-            process.arguments = arguments
-            if let directory { process.currentDirectoryURL = directory }
+        // Cancellation is observed while the child runs: a caller that cancels
+        // its task gets the process terminated instead of waiting out the
+        // timeout. `onCancel` can fire before the launch, so the box defers the
+        // kill to the moment the process exists.
+        let cancellation = ShellCancellationBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<ShellResult, Never>) in
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: launchPath)
+                process.arguments = arguments
+                if let directory { process.currentDirectoryURL = directory }
 
-            var environment = augmentedEnvironment
-            for (key, value) in overrides ?? [:] { environment[key] = value }
-            process.environment = environment
+                var environment = augmentedEnvironment
+                for (key, value) in overrides ?? [:] { environment[key] = value }
+                process.environment = environment
 
-            let outPipe = Pipe()
-            let errPipe = Pipe()
-            process.standardOutput = outPipe
-            process.standardError = errPipe
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                process.standardOutput = outPipe
+                process.standardError = errPipe
 
             if let stdin {
                 let inPipe = Pipe()
@@ -3920,6 +4039,7 @@ public enum Shell {
             }
 
             let watchdog = TimeoutWatchdog(seconds: timeout, process: process)
+            cancellation.attach(process)
 
             let box = ContinuationBox(continuation)
             process.terminationHandler = { finished in
@@ -3931,26 +4051,35 @@ public enum Shell {
                 errPipe.fileHandleForReading.readabilityHandler = nil
                 collector.drain(outPipe.fileHandleForReading, channel: .stdout)
                 collector.drain(errPipe.fileHandleForReading, channel: .stderr)
+                let wasCancelled = cancellation.isCancelled
                 let result = ShellResult(
                     exitCode: finished.terminationStatus,
                     stdout: collector.standardText,
-                    stderr: collector.errorText + (watchdog.didFire ? "\n(watchdog: killed after \(Int(timeout))s)" : ""),
-                    timedOut: watchdog.didFire
+                    stderr: collector.errorText
+                        + (watchdog.didFire ? "\n(watchdog: killed after \(Int(timeout))s)" : "")
+                        + (wasCancelled ? "\n(cancelled: the awaiting task was cancelled; the child was terminated)" : ""),
+                    timedOut: watchdog.didFire,
+                    cancelled: wasCancelled
                 )
                 box.resume(with: result)
             }
 
             do {
                 try process.run()
+                _ = cancellation.markLaunched()
                 watchdog.arm()
             } catch {
                 watchdog.cancel()
                 box.resume(with: ShellResult(
                     exitCode: 126,
                     stdout: "",
-                    stderr: "failed to launch \(launchPath): \(error.localizedDescription)"
+                    stderr: "failed to launch \(launchPath): \(error.localizedDescription)",
+                    cancelled: cancellation.isCancelled
                 ))
             }
+        }
+        } onCancel: {
+            cancellation.requestCancellation()
         }
     }
 }
@@ -4062,6 +4191,46 @@ final class ContinuationBox: @unchecked Sendable {
     }
 }
 
+/// Bridges a task cancellation (arriving on any thread) with a `Process` that
+/// may not exist yet. Cancellation before the launch is remembered and applied
+/// by `markLaunched()`; cancellation after it terminates the child immediately.
+final class ShellCancellationBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var launched = false
+    private var cancelled = false
+
+    func attach(_ process: Process) {
+        lock.lock(); self.process = process; lock.unlock()
+    }
+
+    func requestCancellation() {
+        lock.lock()
+        cancelled = true
+        let process = self.process
+        let launched = self.launched
+        lock.unlock()
+        if launched, let process, process.isRunning { process.terminate() }
+    }
+
+    /// Returns `true` when the cancellation raced ahead of the launch.
+    @discardableResult
+    func markLaunched() -> Bool {
+        lock.lock()
+        launched = true
+        let process = self.process
+        let cancelled = self.cancelled
+        lock.unlock()
+        if cancelled, let process, process.isRunning { process.terminate() }
+        return cancelled
+    }
+
+    var isCancelled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return cancelled
+    }
+}
+
 // MARK: - Sysctl helpers
 
 /// `sysctlbyname` wrappers used by the hardware probe. Pure reads, no allocation
@@ -4153,6 +4322,104 @@ public protocol NodeEngines: Sendable {
     func attachSentinelApprovalGate(_ gate: OneShotApprovalGate) async
 }
 
+// MARK: - Agent pipeline console surface (P2)
+
+/// One call through the P2 agent pipeline, as the console accepts it. The lease
+/// is mandatory: the pipeline re-authorizes it at the dispatch seam, so an
+/// expired or revoked token fails closed even while the call is in flight.
+public struct AgentPipelineInvokeRequest: Codable, Sendable, Equatable {
+    /// Caller-minted and stable across retries: the approval and idempotency
+    /// gates key on it, so the same logical call answers the same way.
+    public var requestId: String
+    public var agentId: String
+    public var deviceFingerprint: String
+    /// An `AgentLeaseManager` token (`ppxlease-…`). Never persisted by the route.
+    public var lease: String
+    public var toolId: String
+    public var arguments: [String: JSONValue]
+    /// Optional idempotency key. Without one, an unsafe side effect is at most
+    /// once: a failed call is never retried.
+    public var idempotencyKey: String?
+
+    public init(
+        requestId: String,
+        agentId: String,
+        deviceFingerprint: String,
+        lease: String,
+        toolId: String,
+        arguments: [String: JSONValue],
+        idempotencyKey: String? = nil
+    ) {
+        self.requestId = requestId
+        self.agentId = agentId
+        self.deviceFingerprint = deviceFingerprint
+        self.lease = lease
+        self.toolId = toolId
+        self.arguments = arguments
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+/// What one pipeline invocation answered. `outcome` is `completed`,
+/// `waitingApproval` or `deduplicated`; the other fields are populated per
+/// outcome. The approval *receipt* never appears here — only the request id
+/// the owner decides on.
+public struct AgentPipelineInvokeReport: Codable, Sendable, Equatable {
+    public var outcome: String
+    /// Present for `completed` and `waitingApproval`. A deduplicated replay
+    /// answers with the original receipt; its task id is not re-derived here.
+    public var taskId: String?
+    public var executionId: String?
+    public var receiptId: String?
+    public var guarantee: String?
+    public var approvalRequestId: String?
+    public var result: CommandResult?
+
+    public init(
+        outcome: String,
+        taskId: String? = nil,
+        executionId: String? = nil,
+        receiptId: String? = nil,
+        guarantee: String? = nil,
+        approvalRequestId: String? = nil,
+        result: CommandResult? = nil
+    ) {
+        self.outcome = outcome
+        self.taskId = taskId
+        self.executionId = executionId
+        self.receiptId = receiptId
+        self.guarantee = guarantee
+        self.approvalRequestId = approvalRequestId
+        self.result = result
+    }
+}
+
+/// The owner's decision surface for pending agent approvals: `list`, `approve`
+/// or `deny` one request id.
+public struct AgentApprovalControlRequest: Codable, Sendable, Equatable {
+    public var verb: String
+    public var requestId: String?
+
+    public init(verb: String, requestId: String? = nil) {
+        self.verb = verb
+        self.requestId = requestId
+    }
+}
+
+public struct AgentApprovalControlReport: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var verb: String
+    public var detail: String
+    public var pending: [AgentApprovalRequest]
+
+    public init(ok: Bool, verb: String, detail: String, pending: [AgentApprovalRequest]) {
+        self.ok = ok
+        self.verb = verb
+        self.detail = detail
+        self.pending = pending
+    }
+}
+
 /// Everything the web console may call. Implemented by the composition root in
 /// the menu-bar target so that the console never imports a concrete engine.
 public protocol NodeConsoleFacade: Sendable {
@@ -4171,6 +4438,16 @@ public protocol NodeConsoleFacade: Sendable {
     func updateSettings(_ settings: NodeSettings) async -> NodeSettings
     func submitWireCommand(_ text: String) async -> CommandResult
     func invokeEngine(_ kind: EngineKind, action: String, payload: [String: JSONValue]) async -> CommandResult
+    /// Engine dispatch carrying a caller-minted execution id, so the cancel
+    /// route can reach the run later through a fresh request.
+    func invokeEngine(_ kind: EngineKind, action: String, payload: [String: JSONValue], executionID: UUID) async -> CommandResult
+    /// Cancels one in-flight execution by id. `.unsupported` when the facade
+    /// has no registry, `.notInFlight` when the id is unknown or already settled.
+    func cancelEngineExecution(_ executionID: UUID) async -> EngineCancellationOutcome
+    /// P1-07: metrics for the production `EngineScheduler` queues when this
+    /// facade can reach them. The default answers none; the composition root
+    /// overrides it to report the live compute and gateway queues (P1-03).
+    func schedulerDiagnostics() async -> [SchedulerMetrics]
     func openInFinder(path: String) async
     /// Runs one privacy-bridge tool call, from either entry point. The switches are
     /// checked inside the engine, so a facade cannot accidentally answer a call it
@@ -4261,6 +4538,13 @@ public protocol NodeConsoleFacade: Sendable {
     /// One click on the Agent lease card: `issue`, `revoke` or `revokeAll`. The
     /// plaintext token appears only in a successful `issue` answer.
     func agentLeaseControl(_ request: AgentLeaseControlRequest) async -> AgentLeaseControlReport
+    /// One tool call through the P2 agent pipeline. The lease is re-authorized
+    /// at the dispatch seam, the capability is evaluated against live grants,
+    /// the approval policy is resolved (unsafe side effects always ask the
+    /// owner), keyed calls deduplicate, and a signed receipt is stamped.
+    func agentInvoke(_ request: AgentPipelineInvokeRequest) async -> Result<AgentPipelineInvokeReport, AgentPipelineError>
+    /// The owner's pending-approval surface: `list`, `approve` or `deny`.
+    func agentApprovalControl(_ request: AgentApprovalControlRequest) async -> AgentApprovalControlReport
     /// The gate an external Agent Host's `/api/engine/invoke` must pass: the
     /// lease must exist, be live, and allow-listed for the engine. A failure is
     /// answered with HTTP 403 by the server.
@@ -4273,6 +4557,45 @@ public protocol NodeConsoleFacade: Sendable {
     /// One click on the hardware card: `selfcheck` (cheap) or `benchmark`
     /// (runs two generation rounds against loopback Ollama).
     func hardwareBenchControl(_ request: HardwareBenchControlRequest) async -> HardwareBenchControlReport
+    /// A portable configuration document for the owner's browser to download.
+    /// Every value from `NodeConfiguration.sensitivePaths` is blanked inside the
+    /// produced bytes — a secret never enters the returned data.
+    func exportConfiguration() async throws -> Data
+    /// Applies a downloaded document after validation. The returned outcome
+    /// carries the settings this process persisted (imported values plus the
+    /// local secrets the document cannot carry) and the validation report.
+    func importConfiguration(_ data: Data) async throws -> ConfigurationImportOutcome
+
+    // MARK: Mesh runtime (P3.1 / R-51)
+    //
+    // All three forward to the one `MeshRuntime` the composition root owns; a
+    // facade without one answers `.unavailable`, never an invented snapshot.
+
+    /// The `/api/health` mesh section and the mesh card: one snapshot from the
+    /// runtime's own health collector plus the audit/outbox truth.
+    func meshRuntimeStatus() async -> Result<MeshRuntimeStatus, MeshSurfaceFailure>
+    /// The operator verbs: set-mode, trust/suspend/revoke nodes, lease issue /
+    /// revoke, key rotation, revocation retry, cancellation.
+    func meshControl(_ request: MeshControlRequest) async -> Result<MeshControlReport, MeshSurfaceFailure>
+    /// One remote dispatch through the assembled scheduler (real transport).
+    func meshDispatch(_ request: MeshDispatchWireRequest) async -> Result<MeshDispatchReport, MeshSurfaceFailure>
+}
+
+/// Facade-level answer when no mesh runtime is assembled or the runtime
+/// refuses. The message carries the typed library error verbatim; the HTTP
+/// layer maps `unavailable` to 503 and `refused` to 4xx per the category.
+public enum MeshSurfaceFailure: Error, Equatable, Sendable, NodeStructuredError {
+    case unavailable(String)
+    /// The runtime or a security gate refused; `category` preserves the typed
+    /// error's class so the HTTP layer can answer 400/403/409 honestly.
+    case refused(String, category: NodeErrorCategory)
+
+    public var category: NodeErrorCategory {
+        switch self {
+        case .unavailable: return .externalDependency
+        case let .refused(_, category): return category
+        }
+    }
 }
 
 public extension NodeConsoleFacade {
@@ -4282,6 +4605,23 @@ public extension NodeConsoleFacade {
     /// A facade without a signing bridge cannot mint; nil becomes the same 409
     /// `noPairingOffer` the rotate route raises. `NodeConsole` overrides it.
     func generatePairing() async -> PairingGeneration? { nil }
+
+    /// A facade without an execution registry runs the call unchanged and
+    /// cannot cancel it; the cancel route then answers `.unsupported` instead
+    /// of pretending the id was seen.
+    func invokeEngine(
+        _ kind: EngineKind,
+        action: String,
+        payload: [String: JSONValue],
+        executionID: UUID
+    ) async -> CommandResult {
+        await invokeEngine(kind, action: action, payload: payload)
+    }
+
+    func cancelEngineExecution(_ executionID: UUID) async -> EngineCancellationOutcome { .unsupported }
+
+    /// A facade without live schedulers reports none rather than inventing rows.
+    func schedulerDiagnostics() async -> [SchedulerMetrics] { [] }
 
     /// A facade without a privacy bridge says so rather than inventing an answer.
     /// The bind-path fakes in the test target ride this; `NodeConsole` overrides both.
@@ -4469,6 +4809,22 @@ public extension NodeConsoleFacade {
         )
     }
 
+    /// A facade without a pipeline says so instead of running a tool with none
+    /// of the gates: lease, capability, approval, dedup and receipt all live in
+    /// the pipeline, so "no pipeline" must mean "no execution".
+    func agentInvoke(_ request: AgentPipelineInvokeRequest) async -> Result<AgentPipelineInvokeReport, AgentPipelineError> {
+        .failure(.engineUnavailable("本节点未装配 Agent 管线 / the agent pipeline is not assembled"))
+    }
+
+    func agentApprovalControl(_ request: AgentApprovalControlRequest) async -> AgentApprovalControlReport {
+        AgentApprovalControlReport(
+            ok: false,
+            verb: request.verb,
+            detail: "本节点未装配 Agent 管线 / the agent pipeline is not assembled",
+            pending: []
+        )
+    }
+
     /// No manager means no lease can be valid; a fake never hand-waves one through.
     func agentLeaseAuthorize(token: String, engine: EngineKind) async -> Result<AgentLeaseRow, AgentLeaseError> {
         .failure(.unknownToken)
@@ -4499,6 +4855,32 @@ public extension NodeConsoleFacade {
             detail: "本节点没有硬件自检中心 / this facade has no hardware benchmark centre",
             bench: .disabled
         )
+    }
+
+    /// A facade with no settings document refuses to fabricate one. `NodeConsole`
+    /// overrides both methods with the real export/import pair.
+    func exportConfiguration() async throws -> Data {
+        throw NodeConfigurationError.encodingFailed("本门面没有配置存储 / this facade has no configuration store")
+    }
+
+    func importConfiguration(_ data: Data) async throws -> ConfigurationImportOutcome {
+        throw NodeConfigurationError.notAConfigurationDocument("本门面没有配置存储 / this facade has no configuration store")
+    }
+
+    // MARK: Mesh runtime (P3.1 / R-51)
+
+    /// A facade with no assembled runtime says exactly that; no snapshot is
+    /// invented and no default can pass for a live mesh.
+    func meshRuntimeStatus() async -> Result<MeshRuntimeStatus, MeshSurfaceFailure> {
+        .failure(.unavailable("本节点未装配 Mesh Runtime / this facade has no mesh runtime"))
+    }
+
+    func meshControl(_ request: MeshControlRequest) async -> Result<MeshControlReport, MeshSurfaceFailure> {
+        .failure(.unavailable("本节点未装配 Mesh Runtime / this facade has no mesh runtime"))
+    }
+
+    func meshDispatch(_ request: MeshDispatchWireRequest) async -> Result<MeshDispatchReport, MeshSurfaceFailure> {
+        .failure(.unavailable("本节点未装配 Mesh Runtime / this facade has no mesh runtime"))
     }
 }
 
@@ -4627,9 +5009,39 @@ public enum ConsoleRoute {
     /// plaintext token appears only in the issue answer; the phone's `lease`
     /// namespace is the second entry point and shares the same manager.
     public static let agentLeaseControl = "/api/agent/lease"
+    /// The Agent execution entry point: one tool call through the full P2
+    /// pipeline (lease → capability → tool → approval → idempotency →
+    /// scheduler → engine → receipt). The body must carry a lease token; the
+    /// pipeline re-authorizes it at the last hop before the engine runs.
+    public static let agentInvoke = "/api/agent/invoke"
+    /// Console-only: the owner's decision surface for pending agent approvals
+    /// (`list`, `approve`, `deny`). The receipt is stored inside the gate and
+    /// redeemed by the requester on its next invoke; it never travels to the page.
+    public static let agentApproval = "/api/agent/approval"
     /// Console-only: the one-click local-model self-check and the on-device
     /// benchmark. The run is loopback-only (`127.0.0.1:11434`).
     public static let hardwareBenchControl = "/api/hardware/bench"
+    /// Console-only: a secret-free configuration download and the matching
+    /// upload. Export never carries a value from `NodeConfiguration.sensitivePaths`;
+    /// import refuses a newer schema and keeps this node's local secrets, its
+    /// revision and its update time. Neither route is under `/v1/tools/`: a
+    /// paired caller must not be able to rewrite this Mac's configuration.
+    public static let configExport = "/api/config/export"
+    public static let configImport = "/api/config/import"
+    /// Console-only: cancels one in-flight engine execution by the id the
+    /// caller supplied at invoke time. The registry is node-wide, so a fresh
+    /// request can reach a run started through any handle.
+    public static let engineCancel = "/api/engine/cancel"
+
+    // MARK: Mesh runtime (P3.1 / R-51)
+    //
+    // Status is a GET (a poll must never spend mesh state). Control and
+    // dispatch are POSTs through the one assembled runtime; the control path
+    // carries the operator verbs, including the signed remote cancellation.
+
+    public static let meshStatus = "/api/mesh/status"
+    public static let meshControl = "/api/mesh/control"
+    public static let meshDispatch = "/api/mesh/dispatch"
 
     /// `/v1/tools/{domain}/proposals/{id}/{verb}` — the approval gate, addressed by
     /// proposal id.
@@ -4661,7 +5073,9 @@ public enum ConsoleRoute {
         assistantDoctor, assistantHistory, watchdogControl,
         modelControl, computeControl, delistdControl,
         cctvqlControl, externalIMControl, deviceRegistryControl, resourcePolicyControl,
-        agentLeaseControl, hardwareBenchControl
+        agentLeaseControl, agentInvoke, agentApproval,
+        hardwareBenchControl, configExport, configImport, engineCancel,
+        meshStatus, meshControl, meshDispatch
     ]
 
     /// The tool endpoints, kept out of `all` because `all` is the SPA surface the

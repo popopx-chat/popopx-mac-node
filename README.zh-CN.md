@@ -371,6 +371,16 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
 ---
 
+## 边缘算力网格（P3，需显式开启）
+
+网格层把多台 Mac 节点组织成一个算力网络，唯一最高原则：**远程节点永远不会自动获得本节点的信任与权限。** 发现、配对、信任、执行是四个独立台阶，之间没有捷径 —— 发现不授予任何东西，配对只产出不带执行字段的凭据，请求只有在目标节点**本地**重验了注册表信任、用配对公钥验证过的签名、点名 source/target/tool/engine 的远程租约、P2 的 14 道默认拒绝 capability 评估器、以及敏感/破坏性工作的机主审批之后才会执行。
+
+运行模式只降不升：**默认 Mode 1（仅发现）**，Mode 2（受信节点管理）与 Mode 3（受控远程执行）需要机主逐字输入确认短语才能提升，不存在任何自动升级路径。撤销在每一层都是粘性的（节点、租约、capability grant）；心跳超时只降低可用性、从不改变信任；不安全副作用永不盲目重试 —— 结果无法确认的派发如实进入 `indeterminate`，只有带幂等键的重试才能重发。派发账本、节点注册表、检查点与哈希链审计日志全部沿用加固账本纪律（原子写、0600/0700、损坏数据隔离、更新 schema 只读）。
+
+如实状态：签名、摘要、重放窗口、状态机与门链均为生产实现，由两个完整独立的节点栈在同一进程内经签名 `RemoteTaskRequest/Response` 信封互通验证；真实 SMP 承载适配器与线缆级取消帧**尚未接线**（`PARTIAL`），插件执行保持 `BLOCKED`。详见 [`docs/P3_ARCHITECTURE.md`](docs/P3_ARCHITECTURE.md)、威胁模型 [`docs/P3_THREAT_MODEL.md`](docs/P3_THREAT_MODEL.md) 与完整验收报告 [`docs/P3_FINAL_ENGINEERING_REPORT.md`](docs/P3_FINAL_ENGINEERING_REPORT.md)。
+
+---
+
 ## Open Core 授权
 
 整条链只有一份许可。本仓库、中继服务端、iOS 客户端是**三个 AGPL-3.0 仓库，带着逐字节相同的许可原文**：
@@ -394,7 +404,7 @@ shasum -a 256 LICENSE ../popopxmq/LICENSE ../popopx-chat/LICENSE
 
 - 完整 AGPL-3.0 正文：[`LICENSE`](LICENSE)
 - 双语边界、§13 同源义务说明、支持档位，以及 2026-11-21 那次纠正 —— 不再把中继服务端、盲签算法与水印实现说成闭源产品：[`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md)
-- **没有隐藏核心。** 凭证算法在 popopxmq（`src/Popopx/Messaging/Crypto/BBS.hs`、`Crypto/Entitlement.hs`，参数与套件见 `protocol/crypto-registry.md`）；水印与逆向解出在本仓库（`ENGGopWatermark`，`TenBusinessEngines.swift:987-1198`）。付费范围里没有任何一道源码门槛 —— 那一轨卖的是机房、值班、发行通道与合规文件。
+- **没有隐藏核心。** 凭证算法在 popopxmq（`src/Popopx/Messaging/Crypto/BBS.hs`、`Crypto/Entitlement.hs`，参数与套件见 `protocol/crypto-registry.md`）；水印与逆向解出在本仓库（`ENGGopWatermark`，`ENGGopWatermark.swift:32-243`）。付费范围里没有任何一道源码门槛 —— 那一轨卖的是机房、值班、发行通道与合规文件。
 - **这些标志尚未注册**，而且那份政策对代码不作任何规定：“no sentence here adds a condition on running, studying, modifying or redistributing the source code.” 你可以说“POPOPX Mac Node 的一个 fork”，不可以把你的构建物命名为 POPOPX。
 
 ---

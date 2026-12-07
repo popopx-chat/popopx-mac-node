@@ -75,8 +75,8 @@ cd ../openclaw-skill && npm install && npm run build && npm test
 ## 宿主拿到的十个工具
 
 每个工具名是 `popopx_` 加上 service id，必填 `action`，可选 `payload` 对象，后者原样进入
-`POST /api/engine/invoke`。节点自身的入口与唯一的 `dispatch` 开关会为每次调用分级
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2199-2328`）：
+`POST /api/engine/invoke`。节点自身的入口（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:293-312`）
+与唯一的 `dispatch` 开关（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:415-560`）会为每次调用分级：
 
 | 工具 | 规范动作 | 被拒 |
 | --- | --- | --- |
@@ -111,14 +111,14 @@ creator_paywall_hub  claim  grant  status  verify
 ## 锁定，以及为什么把拒绝写出来
 
 `phantom_sentinel lockdown` 会清空剪贴板
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5815-5819`）、卸载卷
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:6130-6133`）、让显示器休眠
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5861-5864`）、挂起登录会话
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5866-5869`）——但只走一个漏斗：引擎开关、配对
+（`Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:169-173`）、卸载卷
+（`Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:484-487`）、让显示器休眠
+（`Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:215-218`）、挂起登录会话
+（`Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:220-223`）——但只走一个漏斗：引擎开关、配对
 白名单与 30 秒冷却，破坏性的一半推迟到机主手机端的一次性 HMAC 审批之后
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5706-5808`）。它在命令行路径上受设置版本号约束
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2117-2137`），并且是引擎 `switch` 的分支之一
-（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2386-2404`）。
+（`Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:60-162`）。它在命令行路径上受设置版本号约束
+（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:227-247`），并且是引擎 `switch` 的分支之一
+（`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:496-514`）。
 
 那是节点的行为，不是这个插件的行为，所以插件默认拒绝它，并把拒绝写在操作者读得到的地方：清单里的
 `deniedTools`、宿主展示的工具描述、以及那条拒绝日志。一个只表现为通用错误的拒绝，只会让操作者去猜。

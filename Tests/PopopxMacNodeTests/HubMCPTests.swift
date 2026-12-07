@@ -721,6 +721,27 @@ final class HubMCPTests: XCTestCase {
                        "what did land is still bounded by the ceiling, which is the part that keeps the allow-list small")
     }
 
+    func testRegistryReportsAFailedPermissionRestriction() async throws {
+        // The save contract writes 0600; a chmod that cannot be applied must be
+        // refused out loud, not swallowed — a 0644 allow-list hands the spawn
+        // map to every local account.
+        struct Denied: Error {}
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mcp-perm-\(UUID().uuidString)")
+            .appendingPathComponent("mcp_servers.json")
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        }
+        let registry = MCPServerRegistry(fileURL: file, restrictPermissions: { _ in throw Denied() })
+        let command = "/usr/local/bin/fake-mcp-server"
+
+        let refused = await registry.save(
+            MCPServersDocument(allowedCommands: [command], servers: [stdioSpec(command, id: "one")])
+        )
+        XCTAssertNotNil(refused, "a failed 0600 step must surface as a refusal")
+        XCTAssertTrue(refused?.contains("权限") == true, refused ?? "nil")
+    }
+
     func testRegistrySurfacesPerEntryRejectionsRatherThanASilentDrop() async throws {
         // An over-long argument list is *refused*, not truncated: truncating arguments would
         // start a server with a command line the owner never wrote.

@@ -69,7 +69,7 @@ public actor ExecutionWorkspace {
         self.tokenExpiresAt = now.addingTimeInterval(TimeInterval(limits.tokenLifetimeSeconds))
         self.tokenDigest = Digest.sha256Hex(Data(token.utf8))
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
     }
 
     // MARK: Operations

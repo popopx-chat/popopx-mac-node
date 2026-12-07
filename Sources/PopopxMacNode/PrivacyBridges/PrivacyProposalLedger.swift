@@ -288,26 +288,24 @@ public struct PrivacyApprovalSigner: Sendable {
     public static let receiptLength = 24
 
     public let key: Data
+    /// False when the key exists only in memory (unreadable or unwritable key
+    /// file). Pending receipts then die on restart, which is fail-closed.
+    public let persisted: Bool
 
-    public init(key: Data) {
+    public init(key: Data, persisted: Bool = true) {
         self.key = key
+        self.persisted = persisted
     }
 
     /// Loads the durable key, creating it on first use. Losing the key only costs
     /// the receipts of proposals that were still pending, which expire anyway.
     public static func loadOrCreate(at url: URL) -> PrivacyApprovalSigner {
-        let data = (try? Data(contentsOf: url)) ?? Data()
-        if data.count >= 16 { return PrivacyApprovalSigner(key: data) }
-        let fresh = PrivacyApprovalSigner(key: randomKey())
-        try? FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        // 0600: the key signs local write authorizations, so it must not be readable
-        // by another user on a shared Mac.
-        try? fresh.key.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        return fresh
+        switch ApprovalKeyFile.loadOrCreate(at: url, generate: randomKey) {
+        case let .loaded(data):
+            return PrivacyApprovalSigner(key: data)
+        case let .created(data, persisted):
+            return PrivacyApprovalSigner(key: data, persisted: persisted)
+        }
     }
 
     static func randomKey() -> Data {
@@ -377,6 +375,13 @@ public actor PrivacyProposalLedger {
     private let notifier: any ProposalNotifier
     private let fileURL: URL?
     private var notificationsEnabled = true
+    /// Durable-state failures are counted instead of swallowed: bookings and
+    /// the audit tail are the only record of work that already happened.
+    public private(set) var persistFailures = 0
+    public private(set) var lastPersistError = ""
+    /// A file that exists but cannot be read or decoded is never overwritten;
+    /// until the owner resolves it, writes are refused and counted.
+    public private(set) var loadError = ""
 
     public init(
         signer: PrivacyApprovalSigner,
@@ -389,10 +394,20 @@ public actor PrivacyProposalLedger {
         self.executor = executor
         self.notifier = notifier
         self.fileURL = fileURL
-        if loadFromDisk, let fileURL, let data = try? Data(contentsOf: fileURL),
-           let document = NodeJSON.decode(Document.self, from: data) {
-            self.bookings = Dictionary(uniqueKeysWithValues: document.bookings.map { ($0.ref, $0) })
-            self.audit = document.audit
+        if loadFromDisk, let fileURL {
+            do {
+                let data = try Data(contentsOf: fileURL)
+                if let document = NodeJSON.decode(Document.self, from: data) {
+                    self.bookings = Dictionary(uniqueKeysWithValues: document.bookings.map { ($0.ref, $0) })
+                    self.audit = document.audit
+                } else {
+                    self.loadError = "proposal ledger is not decodable; writes refused"
+                }
+            } catch {
+                if FileManager.default.fileExists(atPath: fileURL.path) {
+                    self.loadError = "proposal ledger is unreadable; writes refused: \(error)"
+                }
+            }
         }
     }
 
@@ -729,12 +744,26 @@ public actor PrivacyProposalLedger {
 
     private func persist() {
         guard let fileURL else { return }
+        guard loadError.isEmpty else {
+            persistFailures += 1
+            lastPersistError = "refusing to overwrite: \(loadError)"
+            return
+        }
         let document = Document(
             bookings: bookings.values.sorted { $0.updatedAt > $1.updatedAt },
             audit: audit
         )
-        guard let data = NodeJSON.encodeLine(document) else { return }
-        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: fileURL, options: .atomic)
+        guard let data = NodeJSON.encodeLine(document) else {
+            persistFailures += 1
+            lastPersistError = "encode failed"
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: fileURL, options: .atomic)
+        } catch {
+            persistFailures += 1
+            lastPersistError = String(describing: error)
+        }
     }
 }

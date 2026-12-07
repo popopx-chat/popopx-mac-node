@@ -102,6 +102,11 @@ public actor ComputeManager {
         var token: String
         var workspace: ExecutionWorkspace?
         var task: Task<Void, Never>?
+        /// The `EngineScheduler` slot this job lives in, when a scheduler was
+        /// injected. The slot id is unique per admission (`taskID#tokenID`):
+        /// a terminal task id may be resubmitted, and the scheduler forbids
+        /// reusing an id it still remembers.
+        var schedulerJobID: String?
         var status: ComputeJobStatus
         var createdAt: Date
         var startedAt: Date?
@@ -122,6 +127,12 @@ public actor ComputeManager {
     }
 
     private let dependencies: ComputeDependencies
+    /// Optional P1-03 scheduler. When present it owns the queued→running
+    /// transition: every admitted job becomes one scheduler slot, and the
+    /// scheduler's concurrency ceiling replaces this actor's private pump.
+    /// Admission (memory/render gate), cancel, timeout and the cleanup road
+    /// stay here, unchanged — the scheduler is the queue, not the policy.
+    private let scheduler: EngineScheduler?
     private let fileManager = FileManager.default
     private let workers: [ComputeWorkerKind: any ComputeWorker]
 
@@ -133,12 +144,59 @@ public actor ComputeManager {
     private var order: [String] = []
     private var queue: [String] = []
     private var receipts: [ComputeErasureReceipt]
+    private let receiptLedger: FileComputeReceiptLedger
+    private var receiptsReadOnly = false
+    /// P1-08: the in-flight journal. Rows exist only for admitted jobs that have
+    /// not reached a terminal state, so a crash leaves evidence instead of
+    /// silence. Failures are counted and warned, never swallowed.
+    private let journal: FileComputeJobJournal
+    private var journalEntries: [ComputeInflightEntry] = []
+    private var journalReadOnly = false
+    public private(set) var journalWarning = ""
+    public private(set) var journalFailureCount = 0
+    private var recoveryReport: ComputeRecoveryReport?
+    /// Set by `shutdown()`; terminal for this manager instance.
+    private var shuttingDown = false
+    /// P1-05: the receipt ledger's persistence state. Failures are counted, not
+    /// swallowed — a receipt that exists only in memory is not durable evidence.
+    public private(set) var ledgerWarning = ""
+    public private(set) var ledgerFailureCount = 0
     private var lastProbe: ComputeProbeCard?
 
-    public init(dependencies: ComputeDependencies, config: ComputeConfig = .disabled) {
+    public init(
+        dependencies: ComputeDependencies,
+        config: ComputeConfig = .disabled,
+        scheduler: EngineScheduler? = nil
+    ) {
         self.dependencies = dependencies
         self.config = config.normalised
-        self.receipts = Self.loadReceipts(at: dependencies.ledgerURL)
+        self.scheduler = scheduler
+        let receiptLedger = FileComputeReceiptLedger(url: dependencies.ledgerURL)
+        self.receiptLedger = receiptLedger
+        var loadedReceipts: [ComputeErasureReceipt] = []
+        do {
+            let load = try receiptLedger.load()
+            loadedReceipts = load.state.receipts
+            self.ledgerWarning = load.warning ?? ""
+            self.receiptsReadOnly = load.readOnly
+        } catch {
+            self.ledgerWarning = String(describing: error)
+            self.receiptsReadOnly = true
+        }
+        self.receipts = Array(loadedReceipts.suffix(Self.ledgerLimit))
+        let journal = FileComputeJobJournal(
+            url: dependencies.ledgerURL.deletingLastPathComponent().appendingPathComponent("inflight.json")
+        )
+        self.journal = journal
+        do {
+            let load = try journal.load()
+            self.journalEntries = load.state.entries
+            if let warning = load.warning { self.journalWarning = warning }
+            self.journalReadOnly = load.readOnly
+        } catch {
+            self.journalWarning = String(describing: error)
+            self.journalReadOnly = true
+        }
         var built: [ComputeWorkerKind: any ComputeWorker] = [.fileTask: FileTaskComputeWorker()]
         if let model = dependencies.model {
             built[.localModel] = LocalModelComputeWorker(transport: model)
@@ -157,11 +215,21 @@ public actor ComputeManager {
 
     /// Erases workspaces left by a crash. A directory carrying the retained
     /// marker is left alone: that one is the owner's deliberate exception, not
-    /// residue. Returns the receipts it minted.
+    /// residue. The in-flight journal is classified first — rows here mean the
+    /// previous process did not finish those jobs — then cleared. Returns the
+    /// receipts it minted.
     @discardableResult
     public func start() async -> [ComputeErasureReceipt] {
         guard !started else { return [] }
         started = true
+        if !journalEntries.isEmpty {
+            recoveryReport = ComputeRecoveryReport.classify(
+                entries: journalEntries,
+                at: dependencies.clock()
+            )
+            journalEntries = []
+            persistJournal()
+        }
         _ = await dependencies.sandbox?.purgeOrphans()
         return purgeOrphans()
     }
@@ -170,6 +238,9 @@ public actor ComputeManager {
         let next = newConfig.normalised
         let wasEnabled = config.enabled
         config = next
+        // The scheduler is the concurrency authority in scheduler mode, and the
+        // profile can change at runtime — the ceiling has to follow it.
+        await scheduler?.updateLimits(maximumConcurrency: next.profile.maximumConcurrentWorkspaces)
         guard wasEnabled, !next.enabled else {
             if next.enabled { pump() }
             return
@@ -189,9 +260,14 @@ public actor ComputeManager {
         lightweight = value
     }
 
-    /// Terminates every active job and erases every retained workspace. Called
-    /// from the app's stop path; no phone card is emitted for a shutdown.
+    /// Stops accepting new jobs, then terminates every active one and erases
+    /// every retained workspace. Policy: a queued job never started, so it is
+    /// cancelled immediately; a running job gets its token revoked, its task
+    /// cancelled and a short bounded wait to settle on its own before a forced
+    /// finalize. Called from the app's stop path; no phone card is emitted for
+    /// a shutdown.
     public func shutdown() async {
+        shuttingDown = true
         let ids = order
         for id in ids where records[id]?.status.isActive == true {
             _ = await cancel(id, force: true, notify: false)
@@ -208,6 +284,9 @@ public actor ComputeManager {
         request.taskID = request.taskID.trimmingCharacters(in: .whitespacesAndNewlines)
         if let reason = Self.sanitise(&request) {
             return await refusal("run", reason, taskID: request.taskID)
+        }
+        guard !shuttingDown else {
+            return await refusal("run", "节点正在关闭，不接受新任务 / the node is shutting down; new jobs are refused", taskID: request.taskID)
         }
         guard config.enabled else {
             return await refusal("run", "计算执行器未开启 / compute is off", taskID: request.taskID)
@@ -300,6 +379,7 @@ public actor ComputeManager {
             token: token,
             workspace: workspace,
             task: nil,
+            schedulerJobID: scheduler == nil ? nil : "\(request.taskID)#\(tokenID)",
             status: .queued,
             createdAt: now,
             startedAt: nil,
@@ -320,22 +400,84 @@ public actor ComputeManager {
         )
         order.append(request.taskID)
         trimRecords()
-        let activeNow = records.values.filter { $0.status == .running }.count
-        if activeNow < config.profile.maximumConcurrentWorkspaces {
-            startTask(request.taskID)
+        journalUpsert(request.taskID, phase: .queued)
+        if scheduler != nil {
+            if let refusalDetail = await submitToScheduler(request.taskID) {
+                // The scheduler would not take the job (only possible after an
+                // external shutdown of the scheduler). The workspace already
+                // exists, so erase it through the normal terminal road before
+                // answering — a refused job must leave no residue.
+                await finalize(request.taskID, outcome: .failed, detail: refusalDetail, notify: false)
+                return await refusal("run", refusalDetail, taskID: request.taskID)
+            }
         } else {
-            queue.append(request.taskID)
+            let activeNow = records.values.filter { $0.status == .running }.count
+            if activeNow < config.profile.maximumConcurrentWorkspaces {
+                startTask(request.taskID)
+            } else {
+                queue.append(request.taskID)
+            }
         }
-        let status = records[request.taskID]?.status.rawValue ?? ComputeJobStatus.queued.rawValue
+        let currentStatus = records[request.taskID]?.status ?? .queued
+        let detailText: String
+        switch currentStatus {
+        case .running:
+            detailText = "任务已开始 / the job started"
+        case .queued:
+            detailText = "任务已排队 / the job is queued"
+        default:
+            // Scheduler mode can admit and finish a fast job while this call
+            // waits on the scheduler actor; report the truth instead of
+            // claiming it is still queued.
+            detailText = "任务已结束 / the job already finished; the snapshot carries the result"
+        }
         return await report(
             ok: true,
             verb: "run",
-            outcome: status,
-            detail: status == ComputeJobStatus.running.rawValue
-                ? "任务已开始 / the job started"
-                : "任务已排队 / the job is queued",
+            outcome: currentStatus.rawValue,
+            detail: detailText,
             taskID: request.taskID
         )
+    }
+
+    /// Hands one admitted job to the scheduler, replacing the legacy
+    /// `startTask`/`queue` split. Returns a refusal detail when the scheduler
+    /// will not take the job; nil when it accepted it.
+    ///
+    /// The slot timeout is the profile's runtime ceiling plus a minute: the
+    /// manager's own deadline road fires first and does the real work (finalize,
+    /// cleanup, receipt); the scheduler timeout only backstops a worker that
+    /// ignores cancellation. No retry — a compute job's side effects are not
+    /// safe to replay.
+    private func submitToScheduler(_ taskID: String) async -> String? {
+        guard let scheduler, let record = records[taskID], let jobID = record.schedulerJobID else {
+            return "compute scheduler is unavailable / 计算调度器不可用"
+        }
+        let job = SchedulerJob(
+            id: jobID,
+            priority: .normal,
+            cost: 1,
+            timeoutSeconds: TimeInterval(config.profile.runtimeLimitSeconds + 60),
+            retry: .none
+        ) { [weak self] in
+            guard let self else { return }
+            try await self.runScheduled(taskID)
+        }
+        switch await scheduler.submit(job) {
+        case .accepted:
+            // Admitted immediately: mirror the legacy submit contract, whose
+            // report says "started" when a free slot existed (`startTask`
+            // flipped the record synchronously). The operation may already
+            // have marked it running itself; `markRunning` is idempotent.
+            if await scheduler.record(jobID)?.state == .running {
+                markRunning(taskID)
+            }
+            return nil
+        case .duplicate, .deduplicated:
+            return "compute scheduler already holds \(jobID)"
+        case .rejected(let error):
+            return "compute scheduler refused the job: \(String(describing: error))"
+        }
     }
 
     // MARK: Control
@@ -481,6 +623,17 @@ public actor ComputeManager {
             ))
         }
         let proofLog = await dependencies.sandbox?.proofLog ?? []
+        let completedCount = records.values.filter { $0.status == .completed }.count
+        let failedCount = records.values.filter { $0.status == .failed }.count
+        let cancelledCount = records.values.filter { $0.status == .cancelled }.count
+        let durations = records.values.compactMap { record -> TimeInterval? in
+            guard let started = record.startedAt, let finished = record.finishedAt,
+                  finished >= started else { return nil }
+            return finished.timeIntervalSince(started)
+        }
+        let averageDuration = durations.isEmpty
+            ? nil
+            : durations.reduce(0, +) / Double(durations.count)
         return ComputeSnapshot(
             enabled: config.enabled,
             profile: config.profile,
@@ -495,31 +648,65 @@ public actor ComputeManager {
             totalJobs: records.count,
             zeroRetentionCount: records.values.filter { $0.request.retention == .zeroRetention }.count,
             retainedCount: records.values.filter { $0.retainedRoot != nil }.count,
+            completedJobs: completedCount,
+            failedJobs: failedCount,
+            cancelledJobs: cancelledCount,
+            averageDurationSeconds: averageDuration,
             workers: workerCards(),
             jobs: Array(cards.prefix(24)),
             erasures: Array(receipts.suffix(Self.cardErasureLimit).reversed()),
             lastProbe: lastProbe,
             boundary: ComputeSnapshot.boundary,
             memoryPressure: loadValue.memoryPressure.rawValue,
-            hardenedProofs: Array(proofLog.suffix(Self.cardErasureLimit).reversed())
+            hardenedProofs: Array(proofLog.suffix(Self.cardErasureLimit).reversed()),
+            shuttingDown: shuttingDown,
+            recovery: recoveryReport
         )
     }
 
     // MARK: Scheduling
 
-    private func startTask(_ taskID: String) {
+    /// Flips a queued record into `running`. Shared by the legacy task spawn
+    /// and the scheduler operation so both roads journal the phase identically.
+    private func markRunning(_ taskID: String) {
         guard var record = records[taskID], record.status == .queued else { return }
         record.status = .running
         record.startedAt = dependencies.clock()
         record.detail = "执行中 / running"
+        records[taskID] = record
+        journalUpsert(taskID, phase: .running)
+    }
+
+    private func startTask(_ taskID: String) {
+        markRunning(taskID)
+        guard var record = records[taskID], record.status == .running, record.task == nil else { return }
         record.task = Task { [weak self] in
             guard let self else { return }
-            await self.execute(taskID)
+            _ = await self.execute(taskID)
         }
         records[taskID] = record
     }
 
-    private func execute(_ taskID: String) async {
+    /// The scheduler's operation for one job: the same road `startTask` drives,
+    /// run inline in the scheduler's task so a slot cancel reaches the worker.
+    /// The final status is rethrown so the scheduler's record cannot claim
+    /// success for a job whose cleanup road ended failed or cancelled.
+    private func runScheduled(_ taskID: String) async throws {
+        markRunning(taskID)
+        guard records[taskID]?.status == .running else { return }
+        let outcome = await execute(taskID)
+        switch outcome {
+        case .completed:
+            return
+        case .cancelled:
+            throw CancellationError()
+        default:
+            throw ComputeError.runtimeFailure(records[taskID]?.detail ?? "compute job failed")
+        }
+    }
+
+    @discardableResult
+    private func execute(_ taskID: String) async -> ComputeJobStatus {
         guard let record = records[taskID],
               let workspace = record.workspace,
               let worker = workers[record.request.worker] else {
@@ -529,7 +716,7 @@ public actor ComputeManager {
                 detail: ComputeError.workerUnavailable("workspace").message,
                 notify: true
             )
-            return
+            return records[taskID]?.status ?? .failed
         }
         do {
             let runtimeSeconds = await effectiveRuntimeSeconds(taskID: taskID, workspace: workspace)
@@ -553,9 +740,14 @@ public actor ComputeManager {
                 notify: true
             )
         }
+        return records[taskID]?.status ?? .failed
     }
 
     private func pump() {
+        // In scheduler mode the scheduler owns the queued→running transition;
+        // this actor's private pump must not start jobs behind its back.
+        guard scheduler == nil else { return }
+        guard !shuttingDown else { return }
         var slots = config.profile.maximumConcurrentWorkspaces
             - records.values.filter { $0.status == .running }.count
         while slots > 0, !queue.isEmpty {
@@ -576,6 +768,9 @@ public actor ComputeManager {
             queue.removeAll { $0 == taskID }
             record.forceErase = force
             records[taskID] = record
+            if let jobID = record.schedulerJobID, let scheduler {
+                _ = await scheduler.cancel(jobID)
+            }
             await finalize(
                 taskID,
                 outcome: .cancelled,
@@ -586,7 +781,13 @@ public actor ComputeManager {
             record.forceErase = force
             records[taskID] = record
             await record.workspace?.revoke()
-            record.task?.cancel()
+            if let jobID = record.schedulerJobID, let scheduler {
+                // The scheduler's slot task is what runs the worker; cancelling
+                // the slot is what reaches it.
+                _ = await scheduler.cancel(jobID)
+            } else {
+                record.task?.cancel()
+            }
             await waitUntilTerminal(taskID, timeout: 3)
             if records[taskID]?.status.isActive == true {
                 await finalize(
@@ -641,6 +842,7 @@ public actor ComputeManager {
         record.task = nil
         record.cleanupDone = true
         records[taskID] = record
+        journalRemove(taskID)
 
         // Seal the result under the task's ephemeral key before the workspace
         // disappears. The envelope is the only form of the output that survives;
@@ -832,21 +1034,76 @@ public actor ComputeManager {
         if receipts.count > Self.ledgerLimit {
             receipts.removeFirst(receipts.count - Self.ledgerLimit)
         }
-        try? fileManager.createDirectory(
-            at: dependencies.ledgerURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        if let data = NodeJSON.encodePretty(receipts) {
-            try? data.write(to: dependencies.ledgerURL, options: .atomic)
+        guard !receiptsReadOnly else {
+            ledgerFailureCount += 1
+            ledgerWarning = "compute ledger 为只读，回执仅保存在内存 / compute ledger is read-only; receipt kept in memory only"
+            return
+        }
+        do {
+            receipts = try receiptLedger.save(receipts, limit: Self.ledgerLimit)
+        } catch {
+            ledgerFailureCount += 1
+            ledgerWarning = String(describing: error)
         }
     }
 
-    private static func loadReceipts(at url: URL) -> [ComputeErasureReceipt] {
-        guard let data = try? Data(contentsOf: url),
-              let list = NodeJSON.decode([ComputeErasureReceipt].self, from: data) else {
-            return []
+    /// The receipt ledger's persistence state, for diagnostics. Never contains
+    /// receipt secrets — only the failure reason and counters.
+    public func ledgerStatus() -> (warning: String, failures: Int, readOnly: Bool) {
+        (ledgerWarning, ledgerFailureCount, receiptsReadOnly)
+    }
+
+    /// The in-flight journal's persistence state, for diagnostics.
+    public func journalStatus() -> (warning: String, failures: Int, readOnly: Bool) {
+        (journalWarning, journalFailureCount, journalReadOnly)
+    }
+
+    /// What the boot journal check found; nil when the previous stop was clean.
+    public func lastRecovery() -> ComputeRecoveryReport? {
+        recoveryReport
+    }
+
+    /// Writes the row for an admitted job. A journal failure is evidence loss,
+    /// not a reason to refuse the job, so it is counted and warned instead.
+    private func journalUpsert(_ taskID: String, phase: ComputeInflightEntry.Phase) {
+        guard let record = records[taskID] else { return }
+        let now = dependencies.clock()
+        if let index = journalEntries.firstIndex(where: { $0.taskID == taskID }) {
+            journalEntries[index].phase = phase
+            journalEntries[index].worker = record.request.worker.rawValue
+            journalEntries[index].retention = record.request.retention.rawValue
+            journalEntries[index].updatedAt = now
+        } else {
+            journalEntries.append(ComputeInflightEntry(
+                taskID: taskID,
+                worker: record.request.worker.rawValue,
+                retention: record.request.retention.rawValue,
+                phase: phase,
+                createdAt: record.createdAt,
+                updatedAt: now
+            ))
         }
-        return Array(list.suffix(ledgerLimit))
+        persistJournal()
+    }
+
+    private func journalRemove(_ taskID: String) {
+        guard let index = journalEntries.firstIndex(where: { $0.taskID == taskID }) else { return }
+        journalEntries.remove(at: index)
+        persistJournal()
+    }
+
+    private func persistJournal() {
+        guard !journalReadOnly else {
+            journalFailureCount += 1
+            journalWarning = "compute 任务日志为只读，崩溃恢复证据仅保存在内存 / the compute journal is read-only; crash evidence kept in memory only"
+            return
+        }
+        do {
+            try journal.save(journalEntries)
+        } catch {
+            journalFailureCount += 1
+            journalWarning = String(describing: error)
+        }
     }
 
     // MARK: Presentation helpers

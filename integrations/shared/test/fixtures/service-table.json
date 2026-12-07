@@ -1,5 +1,5 @@
 {
-  "source": "GENERATED — do not hand-edit. Run `npm run build && npm run export:table` in integrations/shared. Mirrors the dispatch switch in Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2151-2328.",
+  "source": "GENERATED — do not hand-edit. Run `npm run build && npm run export:table` in integrations/shared. Mirrors the dispatch switch in Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:415-560.",
   "commandPrefix": "::popopx_sys::NODE_CMD::",
   "maxSignalPayloadCharacters": 1024,
   "services": {

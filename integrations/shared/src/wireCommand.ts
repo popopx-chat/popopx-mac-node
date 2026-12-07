@@ -1,7 +1,7 @@
 /**
  * The wire grammar of `::popopx_sys::NODE_CMD::{serviceId}::{action}::{payload}`, mirrored from
  * `NodeWire.parseCommand` in `Sources/PopopxMacNode/Models/MacNodeModels.swift:106-139`, plus the
- * routing table mirrored from `TenBusinessEngines.swift:2151-2328`.
+ * routing table mirrored from `TenBusinessEngines.swift:415-560`.
  *
  * Three details are easy to get wrong and are the reason this file exists rather than a thin regex:
  *   1. Swift counts `Character`s, which are grapheme clusters. `String.length` in JavaScript counts
@@ -41,7 +41,7 @@ export const SERVICE_IDS = [
 
 export type ServiceId = (typeof SERVICE_IDS)[number];
 
-/** `TenBusinessEngines.swift:2151-2170`, with the separator and case folding of `engine(for:)`. */
+/** `TenBusinessEngines.swift:347-375`, with the separator and case folding of `engine(for:)`. */
 const SERVICE_ALIASES: Record<string, ServiceId> = {
   warroom: "zero_trust_warroom",
   zero_trust: "zero_trust_warroom",
@@ -124,7 +124,7 @@ const SPEC: Readonly<Record<ServiceId, ServiceSpec>> = {
   phantom_sentinel: {
     canonical: ["status"],
     groups: [["status", "probe"]],
-    // `TenBusinessEngines.swift:2282` — every one of these runs `lockdown` on the node.
+    // `TenBusinessEngines.swift:499-502` — every one of these runs `lockdown` on the node.
     denied: [["lockdown", "lock", "lock_all", "sentinel", "\u{1F512}"]]
   },
   chrono_ark: {

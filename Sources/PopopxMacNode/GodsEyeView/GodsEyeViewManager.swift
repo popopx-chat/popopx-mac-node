@@ -735,9 +735,49 @@ public actor GodsEyeViewManager {
     }
 }
 
-struct GodsEyeAuditRow: Codable, Sendable, Equatable {
+struct GodsEyeAuditRow: Sendable, Equatable {
+    /// The per-row schema version written from 2026-12-07 on. Rows written by an
+    /// earlier build carry no `schema_version` key and decode as v1.
+    static let schemaVersion = 1
+
+    var schemaVersion: Int = GodsEyeAuditRow.schemaVersion
     var at: String
     var action: String
     var outcome: String
     var detail: String
+
+    init(at: String, action: String, outcome: String, detail: String) {
+        self.at = at
+        self.action = action
+        self.outcome = outcome
+        self.detail = detail
+    }
+}
+
+extension GodsEyeAuditRow: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case at, action, outcome, detail
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            at: try container.decode(String.self, forKey: .at),
+            action: try container.decode(String.self, forKey: .action),
+            outcome: try container.decode(String.self, forKey: .outcome),
+            detail: try container.decode(String.self, forKey: .detail)
+        )
+        schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion)
+            ?? GodsEyeAuditRow.schemaVersion
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(schemaVersion, forKey: .schemaVersion)
+        try container.encode(at, forKey: .at)
+        try container.encode(action, forKey: .action)
+        try container.encode(outcome, forKey: .outcome)
+        try container.encode(detail, forKey: .detail)
+    }
 }

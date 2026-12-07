@@ -79,8 +79,9 @@ before the first line is written, so even a handoff mistake leaves nothing reada
 ## Tools the host is offered
 
 Each tool is named `popopx_` plus the service id, requires `action`, and takes an optional `payload` object
-sent verbatim to `POST /api/engine/invoke`. The node's own entry point and single `dispatch` switch grade
-every call (`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2199-2328`):
+sent verbatim to `POST /api/engine/invoke`. The node's own entry point
+(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:293-312`) and single `dispatch` switch
+(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:415-560`) grade every call:
 
 | Tool | Canonical actions | Refused |
 | --- | --- | --- |
@@ -116,15 +117,15 @@ because each engine reports for itself.
 ## The lockdown, and why the refusal is disclosed
 
 `phantom_sentinel lockdown` clears the pasteboard
-(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5815-5819`), unmounts volumes
-(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:6130-6133`), puts the display to sleep
-(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5861-5864`) and suspends the login session
-(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5866-5869`) — but only through one funnel: engine
+(`Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:169-173`), unmounts volumes
+(`Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:484-487`), puts the display to sleep
+(`Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:215-218`) and suspends the login session
+(`Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:220-223`) — but only through one funnel: engine
 switch, paired-device whitelist and a 30 s cooldown, with the destructive half deferred behind a one-shot
-HMAC approval on the owner's phone (`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5706-5808`).
+HMAC approval on the owner's phone (`Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:60-162`).
 It is gated by the settings revision on the command path
-(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2117-2137`), and it is one of the arms in the
-engine `switch` (`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2386-2404`).
+(`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:227-247`), and it is one of the arms in the
+engine `switch` (`Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:496-514`).
 
 That is the node's behaviour, not this plugin's, so the plugin refuses it by default and names the refusal
 where an operator can read it: in `deniedTools` in the manifest, in the tool description the host displays,

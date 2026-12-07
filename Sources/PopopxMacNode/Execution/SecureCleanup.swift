@@ -30,13 +30,38 @@ public struct SecureCleanupOutcome: Sendable, Equatable {
     public let bytes: Int64
     public let digest: String
     public let removed: Bool
+    /// Regular files whose CSPRNG overwrite pass failed (open refusal, type or
+    /// identity mismatch, write/fsync error). Zero is the only value a
+    /// `zero_retention` receipt may present as a complete erase.
+    public let overwriteFailures: Int
+    /// Entries that were still present after their removal attempt, plus the
+    /// root itself. A non-zero count means `removed` can at best be false; the
+    /// counters exist so callers can say *what* leaked instead of guessing.
+    public let removalFailures: Int
+    /// Directories whose contents could not be listed during the walk. Their
+    /// children are missing from `files`/`bytes`/the digest below, so a
+    /// non-zero count means those figures under-count; removal is still honest
+    /// because `removed` re-checks the root on disk.
+    public let listingFailures: Int
 
-    public init(mode: ComputeRetentionMode, files: Int, bytes: Int64, digest: String, removed: Bool) {
+    public init(
+        mode: ComputeRetentionMode,
+        files: Int,
+        bytes: Int64,
+        digest: String,
+        removed: Bool,
+        overwriteFailures: Int = 0,
+        removalFailures: Int = 0,
+        listingFailures: Int = 0
+    ) {
         self.mode = mode
         self.files = files
         self.bytes = bytes
         self.digest = digest
         self.removed = removed
+        self.overwriteFailures = overwriteFailures
+        self.removalFailures = removalFailures
+        self.listingFailures = listingFailures
     }
 }
 
@@ -46,50 +71,67 @@ public enum SecureCleanup {
 
     /// Secure overwrite + unlink. Use only for `zero_retention`.
     public static func eraseDirectory(at root: URL) -> SecureCleanupOutcome {
-        let entries = inventory(root)
+        var listingFailures = 0
+        let entries = inventory(root, listingFailures: &listingFailures)
         let summary = summary(of: entries)
         if isSymlink(root) {
             // Removing the link removes the link itself, never its target.
             try? fileManager.removeItem(at: root)
+            let failed = pathExists(root) ? 1 : 0
             return SecureCleanupOutcome(
                 mode: .zeroRetention,
                 files: summary.files,
                 bytes: summary.bytes,
                 digest: summary.digest,
-                removed: !pathExists(root)
+                removed: !pathExists(root),
+                removalFailures: failed,
+                listingFailures: listingFailures
             )
         }
+        var overwriteFailures = 0
         for entry in entries where entry.isRegular {
-            _ = overwrite(entry)
+            if !overwrite(entry) { overwriteFailures += 1 }
         }
+        var removalFailures = 0
         for entry in entries where !entry.isDirectory {
             try? fileManager.removeItem(at: entry.url)
+            if pathExists(entry.url) { removalFailures += 1 }
         }
         for entry in entries.filter(\.isDirectory).sorted(by: { $0.depth > $1.depth }) {
             try? fileManager.removeItem(at: entry.url)
+            if pathExists(entry.url) { removalFailures += 1 }
         }
         try? fileManager.removeItem(at: root)
+        let rootPresent = pathExists(root)
+        if rootPresent { removalFailures += 1 }
         return SecureCleanupOutcome(
             mode: .zeroRetention,
             files: summary.files,
             bytes: summary.bytes,
             digest: summary.digest,
-            removed: !pathExists(root)
+            removed: !rootPresent,
+            overwriteFailures: overwriteFailures,
+            removalFailures: removalFailures,
+            listingFailures: listingFailures
         )
     }
 
     /// Unlink without the overwrite pass. The signature and the outcome both say
     /// `session`, so a receipt cannot look like it came from `zero_retention`.
     public static func removeDirectory(at root: URL) -> SecureCleanupOutcome {
-        let entries = inventory(root)
+        var listingFailures = 0
+        let entries = inventory(root, listingFailures: &listingFailures)
         let summary = summary(of: entries)
         try? fileManager.removeItem(at: root)
+        let rootPresent = pathExists(root)
         return SecureCleanupOutcome(
             mode: .session,
             files: summary.files,
             bytes: summary.bytes,
             digest: summary.digest,
-            removed: !pathExists(root)
+            removed: !rootPresent,
+            removalFailures: rootPresent ? 1 : 0,
+            listingFailures: listingFailures
         )
     }
 
@@ -146,8 +188,10 @@ public enum SecureCleanup {
 
     /// Iterative walk. A symlinked directory is listed as a leaf and never
     /// descended into, because `contentsOfDirectory` on the link would walk the
-    /// target outside the workspace.
-    private static func inventory(_ root: URL) -> [Entry] {
+    /// target outside the workspace. Listing or attribute failures are counted
+    /// into `listingFailures` so a receipt cannot present an unreadable subtree
+    /// as an empty one.
+    private static func inventory(_ root: URL, listingFailures: UnsafeMutablePointer<Int>? = nil) -> [Entry] {
         guard pathExists(root), !isSymlink(root) else { return [] }
         var entries: [Entry] = []
         var stack: [(URL, String, Int)] = [(root, "", 0)]
@@ -155,9 +199,15 @@ public enum SecureCleanup {
             let keys: [URLResourceKey] = [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey, .fileSizeKey]
             guard let children = try? fileManager.contentsOfDirectory(
                 at: dir, includingPropertiesForKeys: keys, options: []
-            ) else { continue }
+            ) else {
+                listingFailures?.pointee += 1
+                continue
+            }
             for child in children {
-                guard let values = try? child.resourceValues(forKeys: Set(keys)) else { continue }
+                guard let values = try? child.resourceValues(forKeys: Set(keys)) else {
+                    listingFailures?.pointee += 1
+                    continue
+                }
                 let link = values.isSymbolicLink == true
                 let directory = values.isDirectory == true && !link
                 let regular = values.isRegularFile == true && !link && !directory

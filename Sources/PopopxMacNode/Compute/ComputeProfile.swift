@@ -423,6 +423,15 @@ public struct ComputeSnapshot: Codable, Sendable, Equatable {
     public var totalJobs: Int
     public var zeroRetentionCount: Int
     public var retainedCount: Int
+    /// Terminal counts over the retained records (bounded by the record ring),
+    /// so the health report can compute rates without paging the job cards,
+    /// which are capped at 24.
+    public var completedJobs: Int
+    public var failedJobs: Int
+    public var cancelledJobs: Int
+    /// Wall-clock average over terminal records that carry both `startedAt` and
+    /// `finishedAt`; nil when nothing terminal has timestamps yet.
+    public var averageDurationSeconds: Double?
     public var workers: [ComputeWorkerCard]
     public var jobs: [ComputeJobCard]
     public var erasures: [ComputeErasureReceipt]
@@ -433,6 +442,11 @@ public struct ComputeSnapshot: Codable, Sendable, Equatable {
     /// sandbox once each task's key is zeroized and its directory re-measured.
     public var hardenedProofs: [ZeroResidueProof]
     public var sandboxBoundary: String
+    /// True once `shutdown()` ran: the scheduler refuses new work for the rest
+    /// of this process's life.
+    public var shuttingDown: Bool
+    /// What the boot journal check found (nil when the last stop was clean).
+    public var recovery: ComputeRecoveryReport?
 
     public init(
         enabled: Bool,
@@ -448,6 +462,10 @@ public struct ComputeSnapshot: Codable, Sendable, Equatable {
         totalJobs: Int,
         zeroRetentionCount: Int,
         retainedCount: Int,
+        completedJobs: Int = 0,
+        failedJobs: Int = 0,
+        cancelledJobs: Int = 0,
+        averageDurationSeconds: Double? = nil,
         workers: [ComputeWorkerCard],
         jobs: [ComputeJobCard],
         erasures: [ComputeErasureReceipt],
@@ -455,7 +473,9 @@ public struct ComputeSnapshot: Codable, Sendable, Equatable {
         boundary: String,
         memoryPressure: String,
         hardenedProofs: [ZeroResidueProof] = [],
-        sandboxBoundary: String = HardenedSandbox.boundary
+        sandboxBoundary: String = HardenedSandbox.boundary,
+        shuttingDown: Bool = false,
+        recovery: ComputeRecoveryReport? = nil
     ) {
         self.enabled = enabled
         self.profile = profile
@@ -470,6 +490,10 @@ public struct ComputeSnapshot: Codable, Sendable, Equatable {
         self.totalJobs = totalJobs
         self.zeroRetentionCount = zeroRetentionCount
         self.retainedCount = retainedCount
+        self.completedJobs = completedJobs
+        self.failedJobs = failedJobs
+        self.cancelledJobs = cancelledJobs
+        self.averageDurationSeconds = averageDurationSeconds
         self.workers = workers
         self.jobs = jobs
         self.erasures = erasures
@@ -478,6 +502,8 @@ public struct ComputeSnapshot: Codable, Sendable, Equatable {
         self.memoryPressure = memoryPressure
         self.hardenedProofs = hardenedProofs
         self.sandboxBoundary = sandboxBoundary
+        self.shuttingDown = shuttingDown
+        self.recovery = recovery
     }
 
     public static let boundary =

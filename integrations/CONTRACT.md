@@ -11,6 +11,24 @@ producer: if this file and `Sources/` disagree, `Sources/` is right and this fil
 
 ---
 
+## 0 · Contract document version
+
+| Field | Value |
+| --- | --- |
+| contract id | `popopx-bridge-contract` |
+| contract version | `1.0.0` (semantic; this document) |
+| host node version | `1.0.3` (`NodeVersion.current`, `MacNodeModels.swift:182`) |
+| compatibility | consumers accept **minor** upgrades within major 1; a **major** bump is a breaking change |
+| machine-readable checker | `Sources/PopopxMacNode/Agent/IntegrationContract.swift` — `ContractVersion`, `IntegrationContractValidator`, `IntegrationCompatibilityChecker`, `IntegrationRegistry` |
+
+The version rule is executable, not prose: a registered integration declares a
+`ContractCompatibility` window, and `IntegrationCompatibilityChecker` refuses a document whose
+major differs from the host, whose window excludes the host version, or whose version is newer
+than the host (the host cannot run a contract it has never seen). Older registered versions stay
+in `versionHistory` and keep answering for their consumers; revocation is sticky.
+Changing this document's wire behaviour requires a new contract version plus the corresponding
+`ContractVersion` in code — the two are checked against each other in `IntegrationVersioningTests`.
+
 ## 1 · Transports, and the one port
 
 | Direction | Mechanism | Real endpoint | Source |
@@ -18,7 +36,7 @@ producer: if this file and `Sources/` disagree, `Sources/` is right and this fil
 | bridge → node | HTTP `POST`, JSON, identity encoding | `http://127.0.0.1:18920/api/engine/invoke` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3638-3645` |
 | bridge → node | HTTP `POST` (diagnostics only, see §6) | `http://127.0.0.1:18920/api/command` | `LocalWebConsoleServer.swift:3647-3654` |
 | node → bridge | Server-Sent Events, one long-lived response | `GET /api/events?t=<token>` | `LocalWebConsoleServer.swift:3686-3700` |
-| node → anyone | Outbound webhook with HMAC signature, **off by default** | whatever `sentinel.webhookURL` is set to | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5795-5831` |
+| node → anyone | Outbound webhook with HMAC signature, **off by default** | whatever `sentinel.webhookURL` is set to | `Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:501-540` |
 
 The listener binds loopback only and refuses to serve otherwise
 (`LocalWebConsoleServer.swift:3244,3267-3276,3410-3418,3428-3435`; `NodeWire.consoleHost`,
@@ -82,12 +100,12 @@ The node has **two** parsers and they do not agree, which is why this contract n
 | Parser | Where it runs | Marker position | Empty payload | Unknown serviceId |
 | --- | --- | --- | --- | --- |
 | `NodeWire.parseCommand` — "the one and only parser" (`MacNodeModels.swift:106`) | local console injection | prefix | rejected | rejected |
-| `SBCommandCodec.parse` | inbound SMP chat | anywhere in the line (`MacNodePopopxBridge.swift:656-658`) | accepted (`:667`) | accepted, then refused downstream (`TenBusinessEngines.swift:2077-2091`) |
+| `SBCommandCodec.parse` | inbound SMP chat | anywhere in the line (`MacNodePopopxBridge.swift:656-658`) | accepted (`:667`) | accepted, then refused downstream (`TenBusinessEngines.swift:187-201`) |
 
-Bridges implement the strict column. Aliases from `engine(for:)` (`TenBusinessEngines.swift:2151-2170`)
+Bridges implement the strict column. Aliases from `engine(for:)` (`TenBusinessEngines.swift:347-366`)
 are canonicalised **before** validation, so `warroom` reaches `zero_trust_warroom` while remaining
 invalid as a raw wire id. Actions are matched case-insensitively with spaces folded to `_`
-(`TenBusinessEngines.swift:2172-2175`).
+(`TenBusinessEngines.swift:368-371`).
 
 Machine-readable vectors live in `shared/test/fixtures/wire-vectors.json`. They are consumed by the
 TypeScript tests **and** by `Tests/PopopxMacNodeTests/MacNodeContractTests.swift`, so the two
@@ -96,7 +114,7 @@ runtimes are graded on the same corpus. Do not copy vectors into prose.
 ## 4 · The ten services
 
 `serviceId` is `EngineKind.rawValue` (`MacNodeModels.swift:1207-1217`). Accepted aliases
-(`TenBusinessEngines.swift:2151-2170`):
+(`TenBusinessEngines.swift:347-366`):
 
 | serviceId | aliases | name |
 | --- | --- | --- |
@@ -114,7 +132,7 @@ runtimes are graded on the same corpus. Do not copy vectors into prose.
 ## 5 · Action table
 
 Transcribed from the single routing table that both `execute` and `invoke` share
-(`TenBusinessEngines.swift:2305-2450`). `∅` means an empty action string; the bridge must send the
+(`TenBusinessEngines.swift:415-560`). `∅` means an empty action string; the bridge must send the
 canonical name, and the listed aliases are what the node also accepts.
 
 | serviceId | canonical actions | also accepted |
@@ -132,14 +150,14 @@ canonical name, and the listed aliases are what the node also accepts.
 
 Every engine's `default:` arm returns `unsupported(kind, action, allowed)` with the headline
 `未知动作 · unknown action “…” for …` and `metrics.unknownAction = true`
-(`TenBusinessEngines.swift:2188-2196`).
+(`TenBusinessEngines.swift:298-306`).
 
 ## 6 · What the console cannot do — and the refusal wording
 
 `POST /api/command` wraps bare text into the canonical prefix (`LocalWebConsoleServer.swift:3653-3654`)
 and submits it as a **local** command with `senderPublicKey: "local-console"` and
 `authenticated: false` (`MacNodeModels.swift:115-116`; `PopopxMacNodeApp.swift:361-375,402-404`).
-`execute` then refuses it at its second gate (`TenBusinessEngines.swift:2159-2170`):
+`execute` then refuses it at its second gate (`TenBusinessEngines.swift:269-280`):
 
 ```text
 Refused: the sender key is not on the paired-device whitelist.
@@ -155,8 +173,8 @@ Other refusals worth matching in a plugin:
 
 | Condition | Wording | Source |
 | --- | --- | --- |
-| unknown engine id | `Unknown service identifier “…”. Known ids: …` | `TenBusinessEngines.swift:2139-2152` |
-| engine switched off | `引擎已关闭 · … is switched off.` / `Nothing was executed.` | `TenBusinessEngines.swift:2283-2292` |
+| unknown engine id | `Unknown service identifier “…”. Known ids: …` | `TenBusinessEngines.swift:249-262` |
+| engine switched off | `引擎已关闭 · … is switched off.` / `Nothing was executed.` | `TenBusinessEngines.swift:393-402` |
 | malformed line (SMP path) | `NODE_CMD 段数不足或 serviceId/action 为空` — logged locally, **nothing is replied on the wire** | `MacNodePopopxBridge.swift:2165-2174` |
 | bad token | `401` + `Missing or wrong console token. …` | `LocalWebConsoleServer.swift:83` |
 | wrong method | `405` + `Allow` | `:3661-3671,3742-3744` |
@@ -165,34 +183,34 @@ Other refusals worth matching in a plugin:
 ## 7 · `phantom_sentinel`, and why the bridge denies it
 
 The lockdown really acts. `lockdown` clears the pasteboard with
-`NSPasteboard.general.clearContents()` (`TenBusinessEngines.swift:5814-5822`), probes volumes with
+`NSPasteboard.general.clearContents()` (`TenBusinessEngines+PhantomSentinel.swift:168-176`), probes volumes with
 `diskutil info -all -plist` and unmounts them with `diskutil unmount` / `diskutil unmountDisk`
-(refusing the boot volume, never `--force`, `TenBusinessEngines.swift:6130-6145`), sleeps the
-displays with `/usr/bin/pmset displaysleepnow` (`TenBusinessEngines.swift:5861-5864`) and locks the
-screen with `CGSession -suspend` (`TenBusinessEngines.swift:5865-5872`). All of it is user-space:
-no `sudo`, no `pkexec`, no daemon (`TenBusinessEngines.swift:5810-5872`). Defaults:
+(refusing the boot volume, never `--force`, `TenBusinessEngines+PhantomSentinel.swift:484-499`), sleeps the
+displays with `/usr/bin/pmset displaysleepnow` (`TenBusinessEngines+PhantomSentinel.swift:215-218`) and locks the
+screen with `CGSession -suspend` (`TenBusinessEngines+PhantomSentinel.swift:219-226`). All of it is user-space:
+no `sudo`, no `pkexec`, no daemon (`TenBusinessEngines+PhantomSentinel.swift:164-226`). Defaults:
 clipboard/lock/sleep on, `unmountPaths = []`, webhook empty (`MacNodeModels.swift:1915-1958`).
 
 Every trigger runs through one funnel, `performSentinelLockdown`
-(`TenBusinessEngines.swift:5706`): the SMP path `execute()` (`TenBusinessEngines.swift:2117-2137`),
-the console `invoke()` lock branch (`TenBusinessEngines.swift:2183-2202`) and the `dispatch` arm
-(`TenBusinessEngines.swift:2386-2404`). The order is fixed and covered by `SentinelLockdownTests`:
+(`TenBusinessEngines+PhantomSentinel.swift:60`): the SMP path `execute()` (`TenBusinessEngines.swift:227-247`),
+the console `invoke()` lock branch (`TenBusinessEngines.swift:293-312`) and the `dispatch` arm
+(`TenBusinessEngines.swift:496-514`). The order is fixed and covered by `SentinelLockdownTests`:
 ① the engine switch is re-read from the document on every trigger
-(`TenBusinessEngines.swift:5724`), ② a paired-device caller is re-checked against the pairing
-allowlist and a missing provider fails closed (`TenBusinessEngines.swift:5727-5746`), ③ a cooldown
+(`TenBusinessEngines+PhantomSentinel.swift:78`), ② a paired-device caller is re-checked against the pairing
+allowlist and a missing provider fails closed (`TenBusinessEngines+PhantomSentinel.swift:81-100`), ③ a cooldown
 of `cooldownSeconds` (default 30, clamped to 0–600, `MacNodeModels.swift:1915-1958`) rejects a
-repeat press (`TenBusinessEngines.swift:5966-5975`) unless the trigger carries a one-shot approval
+repeat press (`TenBusinessEngines+PhantomSentinel.swift:320-329`) unless the trigger carries a one-shot approval
 claim. A refused trigger touches nothing — no clipboard, no volume, no webhook, no ledger row — and
-it does not arm the cooldown (`TenBusinessEngines.swift:5977-6016`).
+it does not arm the cooldown (`TenBusinessEngines+PhantomSentinel.swift:331-370`).
 
 Risk tiers: reversible steps (screen lock, display sleep, the signed webhook) run once the gate
 passes and are written to the audit ledger; irreversible steps (clipboard clear, unmount) are
 deferred until the owner approves. The console mints a card
-(`TenBusinessEngines.swift:5786-5808`) whose one-shot HMAC receipt is bound to the action set and
-the current config digest (`TenBusinessEngines.swift:5752-5775`), so editing the sentinel config
+(`TenBusinessEngines+PhantomSentinel.swift:140-162`) whose one-shot HMAC receipt is bound to the action set and
+the current config digest (`TenBusinessEngines+PhantomSentinel.swift:106-129`), so editing the sentinel config
 after approval invalidates it. The local emergency shortcut is the only way to skip the card, and
 it has to be switched on explicitly (`MacNodeModels.swift:1915-1958`). Every accepted trigger
-writes a receipt naming caller, timing and deferred steps (`TenBusinessEngines.swift:5874-5898`).
+writes a receipt naming caller, timing and deferred steps (`TenBusinessEngines+PhantomSentinel.swift:228-252`).
 
 The bridge still refuses lockdown by default, as defense in depth — a remote agent host has no
 owner in front of the Mac to approve a destructive sweep. Bridge-side policy, enforced in
@@ -201,7 +219,7 @@ owner in front of the Mac to approve a destructive sweep. Bridge-side policy, en
 * any action canonicalising into `lockdown`/`lock`/`lock_all`/`sentinel`/`🔒` is refused before any
   network call, unless `allowLockdown: true` **and** a plugin shared secret is presented;
 * the only `phantom_sentinel` action allowed by default is `status`/`probe`, which is report-only
-  (`TenBusinessEngines.swift:6018-6070`);
+  (`TenBusinessEngines+PhantomSentinel.swift:372-424`);
 * a refusal is recorded in the plugin's own log so an operator can see it happened;
 * triggers are `["🔒","LOCK_ALL","lock_all"]` (`MacNodeModels.swift:99`), compared lowercased, and
   an empty action is not a hole over HTTP: the route rejects it before `invoke` sees it
@@ -210,12 +228,12 @@ owner in front of the Mac to approve a destructive sweep. Bridge-side policy, en
 ## 8 · Serialisation
 
 Do not build a second lock. One actor owns all ten engines so that the SMP entry point and the
-console button path share a single scheduler (`TenBusinessEngines.swift:7-9,1945`), and the app
+console button path share a single scheduler (`TenBusinessEngines.swift:7-9,55`), and the app
 routes commands through one task (`PopopxMacNodeApp.swift:165-171`). Commands fan out to subscribers
 through `AsyncStream(bufferingPolicy: .bufferingNewest(64))`
 (`MacNodePopopxBridge.swift:1309-1324`). A plugin therefore keeps at most one in-flight
 `engine/invoke` per node, with one retry, and lets the actor do the rest. The heavy/light render gate
-(`TenBusinessEngines.swift:63-69`) is never on the lockdown path, so a bridge must not present
+(`ENGRenderGate.swift:46-52`) is never on the lockdown path, so a bridge must not present
 render-queue depth as a reason a lock was delayed.
 
 ## 9 · Replies, and the known iOS gap

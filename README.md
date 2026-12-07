@@ -395,6 +395,16 @@ Current releases (**v1.0.2 and later**) are Developer ID signed, notarized and s
 
 ---
 
+## Edge Compute Mesh (P3, opt-in)
+
+The mesh layer turns several Mac nodes into a compute network under one rule: **a remote node never gains this node's trust or permissions automatically.** Discovery, pairing, trust and execution are four separate steps with no shortcuts between them — discovery grants nothing, pairing mints a credential with no execution fields, and a request only runs after the target re-verifies, locally, its own registry trust, the signed request against the paired key, a remote lease that names the exact source/target/tool/engine pair, the P2 capability evaluator (14 ordered deny-by-default gates), and owner approval for sensitive or destructive work.
+
+Run modes are explicit and monotonic downward: **Mode 1 (discovery only) is the default**, Mode 2 (trusted-node management) and Mode 3 (controlled remote execution) require an operator to type an acknowledgement phrase, and there is no automatic upgrade path. Revocation is sticky at every layer (node, lease, capability grant); offline heartbeats only degrade availability and never change trust; an unsafe side effect is never blind-retried — a dispatch whose outcome cannot be confirmed becomes `indeterminate`, and only a keyed retry may resend it. The dispatch ledger, peer registry, checkpoints and hash-chained audit log all follow the hardened-ledger discipline (atomic writes, 0600/0700, corrupted data quarantined, newer schemas read-only).
+
+Status, honestly: the signing, digests, replay windows, state machines and gate chain are production implementations, verified by two full independent node stacks talking over signed `RemoteTaskRequest/Response` envelopes in one process; the live SMP transport adapter and a wire-level cancel frame are **not wired yet** (`PARTIAL`), and plugin execution stays `BLOCKED`. See [`docs/P3_ARCHITECTURE.md`](docs/P3_ARCHITECTURE.md), the threat model in [`docs/P3_THREAT_MODEL.md`](docs/P3_THREAT_MODEL.md), and the full acceptance report in [`docs/P3_FINAL_ENGINEERING_REPORT.md`](docs/P3_FINAL_ENGINEERING_REPORT.md).
+
+---
+
 ## Open Core licensing
 
 One licence covers the whole chain. This repository, the relay servers and the client are three AGPL-3.0 repositories carrying byte-identical licence text:
@@ -418,7 +428,7 @@ In one line: **every byte of code on this chain is AGPL-3.0 and self-hostable; t
 
 - Full AGPL-3.0 text: [`LICENSE`](LICENSE)
 - The bilingual boundary, the §13 explainer, the support tiers — and the 2026-11-21 correction that stopped describing the relay servers, the blind signature and the watermarking as closed products: [`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md)
-- **No hidden core.** The credential algorithm is in popopxmq (`src/Popopx/Messaging/Crypto/BBS.hs`, `Crypto/Entitlement.hs`, specified in `protocol/crypto-registry.md`); the watermark and its extraction are here (`ENGGopWatermark`, `TenBusinessEngines.swift:987-1198`). Nothing in the paid scope is a code gate — the paid scope is data centres, on-call, channels and paperwork.
+- **No hidden core.** The credential algorithm is in popopxmq (`src/Popopx/Messaging/Crypto/BBS.hs`, `Crypto/Entitlement.hs`, specified in `protocol/crypto-registry.md`); the watermark and its extraction are here (`ENGGopWatermark`, `ENGGopWatermark.swift:32-243`). Nothing in the paid scope is a code gate — the paid scope is data centres, on-call, channels and paperwork.
 - **The marks are unregistered**, and the policy conditions nothing about the code: “no sentence here adds a condition on running, studying, modifying or redistributing the source code.” Say “a fork of POPOPX Mac Node”; do not name your build POPOPX.
 
 ---

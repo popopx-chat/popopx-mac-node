@@ -270,11 +270,18 @@ final class MacNodeContractTests: XCTestCase {
         // the two governance routes (`/api/devices/control`, `/api/policy/control`,
         // both POST-only and console-only), and the lease and hardware cards' two
         // routes (`/api/agent/lease`, `/api/hardware/bench`, both POST-only and
-        // console-only), and the pairing card's one-click generate route
-        // (`/api/pairing/generate`, POST-only and console-only).
+        // console-only), the pairing card's one-click generate route
+        // (`/api/pairing/generate`, POST-only and console-only), and the configuration
+        // card's download/upload pair (`/api/config/export`, `/api/config/import`,
+        // both POST-only and console-only), and the engine card's cancel route
+        // (`/api/engine/cancel`, POST-only and console-only), and the P2 agent
+        // pipeline's pair (`/api/agent/invoke` lease-authenticated,
+        // `/api/agent/approval` console-only, both POST-only), and the P3.1 mesh
+        // runtime's three routes (`/api/mesh/status` GET; `/api/mesh/control` and
+        // `/api/mesh/dispatch` POST-only).
         // The tool surface under `/v1/tools/` and the discovery prefix are matched by
         // prefix, not literal, so only their literal endpoints are counted here.
-        XCTAssertEqual(routes.count, 39)
+        XCTAssertEqual(routes.count, 47)
         for route in routes {
             XCTAssertTrue(route.hasPrefix("/"), route)
             XCTAssertFalse(route.contains(".."), route)
@@ -1734,7 +1741,7 @@ final class MacNodeContractTests: XCTestCase {
         let english = try ReadmeProbe(url: root.appendingPathComponent("README.md"))
         let chinese = try ReadmeProbe(url: root.appendingPathComponent("README.zh-CN.md"))
 
-        XCTAssertEqual(english.levelTwoCount, 11, "the document has eleven top-level sections")
+        XCTAssertEqual(english.levelTwoCount, 12, "the document has twelve top-level sections (P3 added the Edge Compute Mesh section)")
         XCTAssertEqual(english.levelTwoCount, chinese.levelTwoCount, "one README gained or lost a section")
         XCTAssertEqual(english.levelThreeCount, 11, "one build guide, the daemon install guide, the optional-model note, plus eight self-audit checks")
         XCTAssertEqual(english.levelThreeCount, chinese.levelThreeCount, "the audit guide no longer mirrors")

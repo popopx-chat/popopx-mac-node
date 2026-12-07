@@ -486,7 +486,7 @@ public actor HardenedSandbox {
         let directory = root.appendingPathComponent(directoryName, isDirectory: true)
         do {
             try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
-            try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: false)
             try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         } catch {
@@ -571,14 +571,33 @@ public actor HardenedSandbox {
         purgeInternal(now: now ?? clock())
     }
 
+    /// Why the last orphan listing failed, or nil when it succeeded. The boot
+    /// wipe discards the proof list, so without this a failed listing would be
+    /// indistinguishable from "no orphans" — an empty result would read as a
+    /// clean sweep instead of a skipped one.
+    public private(set) var lastPurgeListingFailure: String?
+
     private func purgeInternal(now: Date) -> [ZeroResidueProof] {
+        // A root that does not exist yet holds no orphans: that is a completed
+        // sweep, not a skipped one.
+        guard fileManager.fileExists(atPath: root.path) else {
+            lastPurgeListingFailure = nil
+            return []
+        }
         // Hidden entries are included: the root holds only cells this type
         // minted, and a dot-named leftover must not evade the boot wipe.
-        guard let children = try? fileManager.contentsOfDirectory(
-            at: root,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: []
-        ) else { return [] }
+        let children: [URL]
+        do {
+            children = try fileManager.contentsOfDirectory(
+                at: root,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: []
+            )
+            lastPurgeListingFailure = nil
+        } catch {
+            lastPurgeListingFailure = String(describing: error)
+            return []
+        }
         let live = Set(entries.values.map { $0.directory.standardizedFileURL.path })
         var minted: [ZeroResidueProof] = []
         for child in children where !live.contains(child.standardizedFileURL.path) {

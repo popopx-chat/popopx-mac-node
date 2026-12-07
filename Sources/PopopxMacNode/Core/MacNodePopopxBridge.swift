@@ -946,7 +946,7 @@ enum SBQRCode {
 // MARK: - Persistence records
 
 /// One row of `pairing/devices.json`.
-struct SBPairedDevice: Codable {
+struct SBPairedDevice: Codable, Equatable {
     var publicKey: String
     var contactId: String
     var label: String
@@ -1142,12 +1142,20 @@ public actor MacNodePopopxBridge: NodeSignaling {
     private var nodeIdentity: NodeIdentity?
     private var devices: [SBPairedDevice] = []
     private var contactIndex: [String: String] = [:]
+    /// Set when `devices.json` is unreadable, corrupt-but-unevictable, or written
+    /// by a newer schema: the whitelist then refuses to overwrite it.
+    private var devicesReadOnly = false
     private var cachedOffer: PairingOffer?
     private var invitationContactId: String?
     /// Called after `/freceive` has written one inbound file into quarantine. The
     /// console owns what a file is for (an audio memo, in this build), so the
     /// bridge reports the path and does not interpret it.
     private var inboundFileHandler: (@Sendable (URL) async -> Void)?
+    /// Direct road for the reserved cancel action. The command router awaits
+    /// each queued command to completion, and the run a cancel targets is
+    /// exactly such a command — a cancel left on the queue would arrive after
+    /// that run finished. The composition root hands in its route here.
+    private var executionCancelHandler: (@Sendable (NodeCommand) async -> Void)?
     private var nodeProfileName: String?
 
     // MARK: Accounting
@@ -1220,6 +1228,13 @@ public actor MacNodePopopxBridge: NodeSignaling {
     /// the handler receives a path inside quarantine and must re-check it.
     public func setInboundFileHandler(_ handler: (@Sendable (URL) async -> Void)?) {
         inboundFileHandler = handler
+    }
+
+    /// Installs the road a reserved cancel action takes: straight to the
+    /// execution registry through the composition root's route, without
+    /// queueing behind the run it targets.
+    public func setExecutionCancelHandler(_ handler: (@Sendable (NodeCommand) async -> Void)?) {
+        executionCancelHandler = handler
     }
 
     public func start() async {
@@ -1522,10 +1537,17 @@ public actor MacNodePopopxBridge: NodeSignaling {
             publish("设备已在撤销名单中 / device is already revoked", level: .notice, channel: .pairing)
             return
         }
+        let snapshot = devices
+        let indexSnapshot = contactIndex
         devices[index].revoked = true
         devices[index].lastSeenAt = Date()
         contactIndex.removeValue(forKey: devices[index].contactId)
-        persistDevices()
+        guard persistDevices() else {
+            // The disk still authorizes this device; do not claim otherwise.
+            devices = snapshot
+            contactIndex = indexSnapshot
+            return
+        }
         publish(
             "已撤销设备 \(TextKit.truncate(publicKey, to: 16))，其后续指令将被丢弃；"
                 + "SMP 连接本身未拆除 — 如需彻底断开请在聊天端删除该联系人 / device revoked, its commands are now dropped. "
@@ -1669,7 +1691,19 @@ public actor MacNodePopopxBridge: NodeSignaling {
         var identity: SBSigning.Identity?
         var createdNew = false
 
-        if let existing = try? Data(contentsOf: url), !existing.isEmpty {
+        var existingData: Data?
+        do {
+            existingData = try Data(contentsOf: url)
+        } catch {
+            if fileManager.fileExists(atPath: url.path) {
+                // An unreadable key is not an absent key: generating a new one
+                // would overwrite this install's identity on the next write.
+                lastError = "无法读取 node.key，为避免覆盖现有身份已停止生成新密钥 / cannot read node.key; refusing to replace the existing identity"
+                publish("\(lastError ?? "")", level: .error, channel: .pairing)
+                return
+            }
+        }
+        if let existing = existingData, !existing.isEmpty {
             let text = String(decoding: existing, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if let decoded = TextKit.base64URLDecode(text), let restored = SBSigning.restore(seed: decoded) {
                 identity = restored
@@ -1896,16 +1930,8 @@ public actor MacNodePopopxBridge: NodeSignaling {
         guard let process = daemonProcess else { return }
         daemonProcess = nil
         daemonGeneration = 0
-        if process.isRunning {
-            process.terminate()
-            let deadline = Date().addingTimeInterval(5)
-            while process.isRunning, Date() < deadline {
-                try? await Task.sleep(nanoseconds: 100_000_000)
-            }
-            if process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
-                publish("守护进程 5 秒内未退出，已发送 SIGKILL / daemon ignored SIGTERM for 5s, sent SIGKILL", level: .warning)
-            }
+        if await GracefulProcessStop.terminate(process) {
+            publish("守护进程 5 秒内未退出，已发送 SIGKILL / daemon ignored SIGTERM for 5s, sent SIGKILL", level: .warning)
         }
     }
 
@@ -2491,16 +2517,44 @@ public actor MacNodePopopxBridge: NodeSignaling {
             )
             return
         }
+        dispatchOrQueue(NodeCommand(
+            serviceId: parsed.serviceId,
+            action: parsed.action,
+            payload: parsed.payload,
+            senderPublicKey: device.publicKey,
+            receivedAt: receivedAt,
+            authenticated: true
+        ))
+    }
+
+    /// The queue split for one accepted command. A reserved cancel goes to the
+    /// direct handler when one is installed — the command router awaits each
+    /// queued command to completion, and the run a cancel targets is exactly
+    /// such a command. Everything else takes the serial backlog. Keeps the
+    /// bookkeeping `submit` would have done either way; internal so tests can
+    /// drive the split without a live control socket.
+    func dispatchOrQueue(_ command: NodeCommand) {
+        if TenBusinessEngines.isCancellationAction(command.action), let handler = executionCancelHandler {
+            acceptedCommands += 1
+            if let contactId = contactId(for: command.senderPublicKey) {
+                commandTargets[command.id] = contactId
+            }
+            publish(
+                "取消指令直达执行登记表，不经排队 / cancel forwarded to the execution registry without queueing",
+                level: .notice,
+                channel: .bridge,
+                payload: [
+                    "commandId": .string(command.id),
+                    "serviceId": .string(command.serviceId),
+                    "action": .string(command.action)
+                ]
+            )
+            Task { await handler(command) }
+            return
+        }
         submit(
-            NodeCommand(
-                serviceId: parsed.serviceId,
-                action: parsed.action,
-                payload: parsed.payload,
-                senderPublicKey: device.publicKey,
-                receivedAt: receivedAt,
-                authenticated: true
-            ),
-            note: "已接受 \(parsed.serviceId) · \(parsed.action) / command accepted",
+            command,
+            note: "已接受 \(command.serviceId) · \(command.action) / command accepted",
             level: .info,
             channel: .bridge
         )
@@ -2549,7 +2603,20 @@ public actor MacNodePopopxBridge: NodeSignaling {
         retired.used = true
         cachedOffer = retired
         persistOffer(retired)
-        registerDevice(contactId: contactId, label: nil, deviceModel: nil, offerFingerprint: Self.codeFingerprint(offer.code))
+        guard registerDevice(
+            contactId: contactId,
+            label: nil,
+            deviceModel: nil,
+            offerFingerprint: Self.codeFingerprint(offer.code)
+        ) != nil else {
+            publish(
+                "一次性邀请已验证，但设备白名单未能落盘，配对未完成；该邀请已作废，修复磁盘权限后请重新生成配对码 / the invitation verified but the whitelist could not be persisted; pairing did not complete and the one-time code is spent — mint a new pairing code after fixing the disk",
+                level: .error,
+                channel: .pairing,
+                payload: ["contact": .string(TextKit.truncate(contactId, to: 16))]
+            )
+            return false
+        }
         publish(
             "已通过一次性邀请配对设备 \(TextKit.truncate(contactId, to: 16)) / device paired through the one-time invitation",
             level: .success,
@@ -2618,13 +2685,15 @@ public actor MacNodePopopxBridge: NodeSignaling {
         return "PPXDEV1-\(Digest.short(Data(contactId.utf8), length: 32))"
     }
 
+    /// Paired only after the whitelist actually reached the disk: a pairing the
+    /// next launch cannot restore is not a pairing.
     @discardableResult
     private func registerDevice(
         contactId: String,
         label: String?,
         deviceModel: String?,
         offerFingerprint: String?
-    ) -> SBPairedDevice {
+    ) -> SBPairedDevice? {
         if let existing = devices.first(where: { $0.contactId == contactId }) {
             contactIndex[existing.contactId] = existing.publicKey
             return existing
@@ -2641,7 +2710,11 @@ public actor MacNodePopopxBridge: NodeSignaling {
         )
         devices.append(device)
         contactIndex[contactId] = device.publicKey
-        persistDevices()
+        guard persistDevices() else {
+            devices.removeAll { $0.publicKey == device.publicKey }
+            contactIndex.removeValue(forKey: contactId)
+            return nil
+        }
         return device
     }
 
@@ -2651,28 +2724,62 @@ public actor MacNodePopopxBridge: NodeSignaling {
         // disk write.
         let shouldPersist = devices[index].lastSeenAt.map { date.timeIntervalSince($0) > 5 } ?? true
         devices[index].lastSeenAt = date
-        if shouldPersist { persistDevices() }
+        if shouldPersist { _ = persistDevices() }
     }
 
     private func loadDevices() {
-        guard let document = SBStore.read(SBDeviceDocument.self, at: AppPaths.pairedDevicesFile) else { return }
-        devices = document.devices
-        contactIndex = Dictionary(document.devices.map { ($0.contactId, $0.publicKey) }) { first, _ in first }
-        if !devices.isEmpty {
-            publish(
-                "已载入 \(activeDevices().count) 台已配对设备 / restored the paired-device whitelist",
-                level: .info,
-                channel: .pairing
-            )
+        let ledger = FilePairingDeviceLedger(url: AppPaths.pairedDevicesFile)
+        do {
+            let loaded = try ledger.load()
+            devicesReadOnly = loaded.readOnly
+            applyDevices(loaded.state.devices)
+            if let warning = loaded.warning {
+                lastError = warning
+                publish(warning, level: .warning, channel: .pairing)
+            }
+            if !devices.isEmpty {
+                publish(
+                    "已载入 \(activeDevices().count) 台已配对设备 / restored the paired-device whitelist",
+                    level: .info,
+                    channel: .pairing
+                )
+            }
+        } catch {
+            // An unsafe or unreadable path must not be overwritten either: keep
+            // the bytes, start fail-closed, and block writes until a human looks.
+            devicesReadOnly = true
+            applyDevices([])
+            lastError = SBChatWire.sanitized("无法读取 devices.json / device whitelist unreadable: \(error)")
+            publish("\(lastError ?? "")", level: .error, channel: .pairing)
         }
     }
 
-    private func persistDevices() {
-        let document = SBDeviceDocument(revision: NodeVersion.schemaRevision, updatedAt: Date(), devices: devices)
-        if !SBStore.write(document, to: AppPaths.pairedDevicesFile, fileProtection: true) {
-            lastError = SBChatWire.sanitized("无法写入 devices.json / whitelist persistence failed")
+    /// Returns `false` when the write did not land. On success the merged state
+    /// (which may contain rows this process did not know) replaces memory.
+    @discardableResult
+    private func persistDevices() -> Bool {
+        guard !devicesReadOnly else {
+            lastError = SBChatWire.sanitized(
+                "设备名单处于只读状态，拒绝覆盖 / device ledger is read-only; refusing to overwrite it"
+            )
             publish("\(lastError ?? "")", level: .error, channel: .pairing)
+            return false
         }
+        let ledger = FilePairingDeviceLedger(url: AppPaths.pairedDevicesFile)
+        do {
+            let merged = try ledger.save(PairingDeviceLedgerState(devices: devices))
+            applyDevices(merged.devices)
+            return true
+        } catch {
+            lastError = SBChatWire.sanitized("无法写入 devices.json / whitelist persistence failed: \(error)")
+            publish("\(lastError ?? "")", level: .error, channel: .pairing)
+            return false
+        }
+    }
+
+    private func applyDevices(_ rows: [SBPairedDevice]) {
+        devices = rows
+        contactIndex = Dictionary(rows.map { ($0.contactId, $0.publicKey) }) { first, _ in first }
     }
 
     // MARK: - Offers

@@ -28,25 +28,24 @@ public struct AssistantApprovalSigner: Sendable {
     public static let receiptLength = 32
 
     public let key: Data
+    /// False when the key exists only in memory; see `ApprovalKeyFile`.
+    public let persisted: Bool
 
-    public init(key: Data) {
+    public init(key: Data, persisted: Bool = true) {
         self.key = key
+        self.persisted = persisted
     }
 
     /// Loads the durable key, creating it on first use with 0600 permissions.
     /// Losing the key only invalidates proposals that were still pending; they
     /// expire anyway.
     public static func loadOrCreate(at url: URL) -> AssistantApprovalSigner {
-        let data = (try? Data(contentsOf: url)) ?? Data()
-        if data.count >= 16 { return AssistantApprovalSigner(key: data) }
-        let fresh = AssistantApprovalSigner(key: PrivacyApprovalSigner.randomKey())
-        try? FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try? fresh.key.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        return fresh
+        switch ApprovalKeyFile.loadOrCreate(at: url, generate: PrivacyApprovalSigner.randomKey) {
+        case let .loaded(data):
+            return AssistantApprovalSigner(key: data)
+        case let .created(data, persisted):
+            return AssistantApprovalSigner(key: data, persisted: persisted)
+        }
     }
 
     public func receipt(id: String, binding: AssistantApprovalBinding) -> String {

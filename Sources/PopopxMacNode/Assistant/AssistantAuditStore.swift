@@ -78,9 +78,17 @@ public actor AssistantAuditStore: AssistantAuditWriting {
     public static let maximumStoredEntries = 500
     public static let stateKeyBriefing = "scheduler.briefing.last"
     public static let stateKeyPatrol = "scheduler.patrol.last"
+    /// Schema version recorded in SQLite's `user_version` header. v0 (unset) is
+    /// every database written before 2026-12-07; the v0→v1 migration only
+    /// creates the tables that were already created eagerly and stamps the
+    /// version, so existing rows are never touched.
+    public static let schemaVersion = 1
 
     private var database: OpaquePointer?
     private var lastError = ""
+    private var migrationLog = ""
+    private var schemaReadOnly = false
+    private var foundSchemaVersion = 0
     private let path: String
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
@@ -102,29 +110,32 @@ public actor AssistantAuditStore: AssistantAuditWriting {
         }
         database = handle
         sqlite3_busy_timeout(handle, 1_000)
-        for statement in [
-            """
-            CREATE TABLE IF NOT EXISTS assistant_audit (
-                id TEXT PRIMARY KEY,
-                at REAL NOT NULL,
-                channel TEXT NOT NULL,
-                event TEXT NOT NULL,
-                detail TEXT NOT NULL,
-                outcome TEXT NOT NULL
-            );
-            """,
-            "CREATE INDEX IF NOT EXISTS idx_assistant_audit_at ON assistant_audit(at DESC);",
-            """
-            CREATE TABLE IF NOT EXISTS assistant_state (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL,
-                updated REAL NOT NULL
-            );
-            """
-        ] {
-            if lastError.isEmpty, let message = Self.execute(statement, on: handle) {
-                lastError = message
+
+        guard let found = Self.userVersion(on: handle) else {
+            lastError = "cannot read schema user_version: \(String(cString: sqlite3_errmsg(handle)))"
+            sqlite3_close(handle)
+            database = nil
+            return
+        }
+        foundSchemaVersion = Int(found)
+        guard found <= Int32(Self.schemaVersion) else {
+            // A newer build wrote this database. Rows must stay untouched, so the
+            // store keeps serving reads and refuses every write.
+            schemaReadOnly = true
+            lastError = "audit schema v\(found) is newer than supported v\(Self.schemaVersion); refusing writes"
+            return
+        }
+        if found < Int32(Self.schemaVersion) {
+            if let message = Self.migrate(from: found, to: Int32(Self.schemaVersion), on: handle) {
+                // Fail closed: an unknown schema state must not accept writes.
+                // The migration rolled back, user_version is unchanged, and the
+                // next launch retries automatically.
+                lastError = "audit schema migration v\(found)→v\(Self.schemaVersion) failed: \(message)"
+                schemaReadOnly = true
+                return
             }
+            foundSchemaVersion = Self.schemaVersion
+            migrationLog = "assistant audit schema migrated v\(found) → v\(Self.schemaVersion)"
         }
     }
 
@@ -135,6 +146,12 @@ public actor AssistantAuditStore: AssistantAuditWriting {
     public var healthy: Bool { database != nil }
     public var failureReason: String { database != nil ? "" : lastError }
     public var filePath: String { path }
+    /// True when the database carries a schema newer than this build (or a
+    /// failed migration): reads keep working, every write is refused.
+    public var isReadOnlyForSchema: Bool { schemaReadOnly }
+    public var schemaVersionFound: Int { foundSchemaVersion }
+    public var schemaMigrationLog: String { migrationLog }
+    public var persistenceError: String { lastError }
 
     public func close() {
         if let database { sqlite3_close(database) }
@@ -145,7 +162,7 @@ public actor AssistantAuditStore: AssistantAuditWriting {
 
     public func record(_ row: AssistantAuditRow) async {
         let detail = AssistantRedaction.scrub(row.detail)
-        guard let database else { return }
+        guard let database, !schemaReadOnly else { return }
         let sql = "INSERT OR REPLACE INTO assistant_audit (id, at, channel, event, detail, outcome) VALUES (?, ?, ?, ?, ?, ?);"
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else {
@@ -218,7 +235,7 @@ public actor AssistantAuditStore: AssistantAuditWriting {
     }
 
     public func setState(_ key: String, value: String, at: Date = Date()) async {
-        guard let database, !key.isEmpty else { return }
+        guard let database, !schemaReadOnly, !key.isEmpty else { return }
         let sql = "INSERT OR REPLACE INTO assistant_state (key, value, updated) VALUES (?, ?, ?);"
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else {
@@ -241,6 +258,57 @@ public actor AssistantAuditStore: AssistantAuditWriting {
 
     public func setStateDate(_ key: String, date: Date) async {
         await setState(key, value: String(date.timeIntervalSince1970), at: date)
+    }
+
+    // MARK: - Schema migration
+
+    private static let schemaStatements = [
+        """
+        CREATE TABLE IF NOT EXISTS assistant_audit (
+            id TEXT PRIMARY KEY,
+            at REAL NOT NULL,
+            channel TEXT NOT NULL,
+            event TEXT NOT NULL,
+            detail TEXT NOT NULL,
+            outcome TEXT NOT NULL
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_assistant_audit_at ON assistant_audit(at DESC);",
+        """
+        CREATE TABLE IF NOT EXISTS assistant_state (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated REAL NOT NULL
+        );
+        """
+    ]
+
+    private static func userVersion(on handle: OpaquePointer) -> Int32? {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "PRAGMA user_version;", -1, &statement, nil) == SQLITE_OK else {
+            return nil
+        }
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return sqlite3_column_int(statement, 0)
+    }
+
+    /// v0 (the unversioned legacy shape) → current. One transaction: a failure
+    /// rolls the header back to v0 and leaves every row exactly as it was, so
+    /// the next launch runs the same migration again.
+    private static func migrate(from found: Int32, to target: Int32, on handle: OpaquePointer) -> String? {
+        guard found == 0 else { return "no migration path from v\(found) to v\(target)" }
+        if let message = execute("BEGIN IMMEDIATE;", on: handle) { return message }
+        func abort(_ message: String) -> String {
+            _ = execute("ROLLBACK;", on: handle)
+            return message
+        }
+        for statement in schemaStatements {
+            if let message = execute(statement, on: handle) { return abort(message) }
+        }
+        if let message = execute("PRAGMA user_version = \(target);", on: handle) { return abort(message) }
+        if let message = execute("COMMIT;", on: handle) { return abort(message) }
+        return nil
     }
 
     // MARK: - SQLite plumbing

@@ -134,7 +134,7 @@ final class AgentLeaseTests: XCTestCase {
         let first = try await manager.issue(label: "One", ttlSeconds: 3_600, allowedEngines: ["edge_compute_mesh"])
         _ = try await manager.issue(label: "Two", ttlSeconds: 86_400, allowedEngines: ["shadow_cos"])
 
-        let revoked = await manager.revoke(id: first.lease.id)
+        let revoked = try await manager.revoke(id: first.lease.id)
         XCTAssertEqual(revoked?.state, "revoked")
         do {
             _ = try await manager.authorize(token: first.token, engine: .edgeComputeMesh)
@@ -143,9 +143,9 @@ final class AgentLeaseTests: XCTestCase {
             guard case .revoked = error else { return XCTFail("unexpected error \(error)") }
         }
 
-        let count = await manager.revokeAll()
+        let count = try await manager.revokeAll()
         XCTAssertEqual(count, 1, "the second lease was the only live one")
-        let secondWave = await manager.revokeAll()
+        let secondWave = try await manager.revokeAll()
         XCTAssertEqual(secondWave, 0)
         let snapshot = await manager.snapshot()
         XCTAssertEqual(snapshot.activeCount, 0)
@@ -260,7 +260,7 @@ final class AgentLeaseTests: XCTestCase {
         )
         let admitted = try await manager.authorize(token: issued.token, engine: .edgeComputeMesh)
         XCTAssertEqual(admitted.state, "active")
-        _ = await manager.revoke(id: issued.lease.id)
+        _ = try await manager.revoke(id: issued.lease.id)
         do {
             _ = try await manager.authorize(token: issued.token, engine: .edgeComputeMesh)
             XCTFail("the re-check at dispatch must refuse a revoked lease")

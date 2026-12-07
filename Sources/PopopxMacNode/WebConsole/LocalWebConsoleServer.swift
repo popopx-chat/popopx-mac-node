@@ -37,6 +37,14 @@ import AppKit
 /// because the browser never sees a Swift `Error`.
 public enum WEBConsoleError: Error, Equatable, Sendable {
     case unauthorized
+    /// Too many failed authentications in a row. `retryAfter` is whole seconds
+    /// for the `Retry-After` header; the credential is not even evaluated
+    /// while the window is open.
+    case rateLimited(retryAfter: Int)
+    /// A `Host` or `Origin` that is not a loopback name. The console serves
+    /// 127.0.0.1 only, so any other authority reached it through a rewritten
+    /// DNS answer (rebinding) or a hostile cross-origin request.
+    case foreignAuthority(String)
     case notFound(String)
     case addressNotLoopback(String)
     case portOutOfRange
@@ -55,10 +63,30 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
     case noPairingOffer
     case unknownEngine(String)
     case badEngine(String)
+    /// A configuration document the node refused to import — not an export of
+    /// this format, a schema newer than this build supports, or a document that
+    /// failed validation. Always 400: the uploaded body is the problem.
+    case configurationRefused(String)
     /// An external Agent Host presented a lease that does not authorize this
     /// request. Always 403: expiry, revocation and an out-of-scope engine are
     /// distinct messages but the same wall.
     case leaseRefused(String)
+    /// The P2 agent pipeline refused on a security gate: a denied or expired
+    /// approval, a replay, a revoked grant or a read-only ledger. Always 403.
+    case agentRefused(String)
+    /// A keyed retry that is not safe to run again (in-flight duplicate, unsafe
+    /// repeated side effect) or a rejected schedule. Always 409.
+    case agentConflict(String)
+    /// The engine itself failed or timed out under the pipeline. 502.
+    case agentFailed(String)
+    /// No agent pipeline is assembled in this build. 503.
+    case agentUnavailable(String)
+    /// No mesh runtime is assembled in this build. 503.
+    case meshUnavailable(String)
+    /// The mesh runtime or one of its security gates refused. 403.
+    case meshRefused(String)
+    /// The mesh request itself was malformed or named something unknown. 400.
+    case meshInvalid(String)
     case sendFailed(String)
     case connectionClosed
     case writerClosed
@@ -66,17 +94,27 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
     var httpStatus: Int {
         switch self {
         case .unauthorized: return 401
+        case .rateLimited: return 429
+        case .foreignAuthority: return 403
         case .notFound: return 404
         case .payloadTooLarge: return 413
         case .missingContentLength: return 411
         case .unsupportedEncoding: return 501
         case .targetTooLong: return 414
         case .oversizedHead: return 400
-        case .malformedHeaders, .emptyBody, .undecodableBody, .unknownEngine, .badEngine: return 400
+        case .malformedHeaders, .emptyBody, .undecodableBody, .unknownEngine, .badEngine,
+             .configurationRefused: return 400
         case .unsupportedMethod: return 405
         case .notListening: return 503
         case .noPairingOffer, .alreadyListening: return 409
         case .leaseRefused: return 403
+        case .agentRefused: return 403
+        case .agentConflict: return 409
+        case .agentFailed: return 502
+        case .agentUnavailable: return 503
+        case .meshUnavailable: return 503
+        case .meshRefused: return 403
+        case .meshInvalid: return 400
         case .addressNotLoopback, .portOutOfRange, .listenerFailed, .sendFailed,
              .connectionClosed, .writerClosed: return 500
         }
@@ -86,6 +124,10 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
         switch self {
         case .unauthorized:
             return "Missing or expired console session. Open the console from the app's menu bar, or send the \(NodeWire.consoleTokenHeader) header."
+        case .rateLimited(let retryAfter):
+            return "Too many failed console authentications. Retry in \(retryAfter) seconds."
+        case .foreignAuthority(let detail):
+            return "Refusing a request for a non-loopback authority (\(detail))"
         case .notFound(let path):
             return "No console route at \(path)"
         case .addressNotLoopback(let detail):
@@ -122,8 +164,24 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
             return "Unknown engine identifier: \(value)"
         case .badEngine(let detail):
             return "Malformed engine request: \(detail)"
+        case .configurationRefused(let detail):
+            return "Configuration import refused: \(detail)"
         case .leaseRefused(let detail):
             return "Lease refused (403): \(detail)"
+        case .agentRefused(let detail):
+            return "Agent pipeline refused (403): \(detail)"
+        case .agentConflict(let detail):
+            return "Agent pipeline conflict (409): \(detail)"
+        case .agentFailed(let detail):
+            return "Agent engine failed (502): \(detail)"
+        case .agentUnavailable(let detail):
+            return "Agent pipeline unavailable (503): \(detail)"
+        case .meshUnavailable(let detail):
+            return "Mesh runtime unavailable (503): \(detail)"
+        case .meshRefused(let detail):
+            return "Mesh refused (403): \(detail)"
+        case .meshInvalid(let detail):
+            return "Mesh request refused (400): \(detail)"
         case .sendFailed(let detail):
             return "Write failed: \(detail)"
         case .connectionClosed, .writerClosed:
@@ -8817,6 +8875,55 @@ public actor LocalWebConsoleServer {
     /// sha256(cookie secret) → expiry.
     private var sessions: [String: Date] = [:]
 
+    // MARK: - Authentication throttle
+
+    /// The first few failures only cost a 401, so a mistyped exchange code or a
+    /// stale browser tab never locks the owner out. From `authFailureFreeAttempts`
+    /// on, each further failure opens a window during which the credential is
+    /// not evaluated at all: 2^(n-5) seconds, capped. A success resets the count.
+    static let authFailureFreeAttempts = 5
+    static let authBlockBaseDelay: TimeInterval = 1
+    static let authBlockMaxDelay: TimeInterval = 60
+
+    private var authFailureCount = 0
+    private var authBlockedUntil: Date?
+
+    /// Gates every console route. Throws 429 while the window is open; otherwise
+    /// runs the credential check and prices each failure into the next window.
+    private func admit(_ request: WEBHTTPRequest) throws {
+        try refuseIfThrottled()
+        guard authorized(request) else {
+            noteAuthenticationFailure()
+            throw WEBConsoleError.unauthorized
+        }
+        noteAuthenticationSuccess()
+    }
+
+    /// Also used by the `?c=` exchange road: a brute-forced code counts too.
+    private func refuseIfThrottled(now: Date = Date()) throws {
+        guard let until = authBlockedUntil else { return }
+        guard now < until else {
+            authBlockedUntil = nil
+            return
+        }
+        throw WEBConsoleError.rateLimited(
+            retryAfter: max(1, Int(until.timeIntervalSince(now).rounded(.up)))
+        )
+    }
+
+    private func noteAuthenticationFailure(now: Date = Date()) {
+        authFailureCount += 1
+        guard authFailureCount >= Self.authFailureFreeAttempts else { return }
+        let exponent = Double(authFailureCount - Self.authFailureFreeAttempts)
+        let delay = min(Self.authBlockBaseDelay * pow(2, exponent), Self.authBlockMaxDelay)
+        authBlockedUntil = now.addingTimeInterval(delay)
+    }
+
+    private func noteAuthenticationSuccess() {
+        authFailureCount = 0
+        authBlockedUntil = nil
+    }
+
     // MARK: Life and death
 
     public init(facade: any NodeConsoleFacade,
@@ -9176,6 +9283,7 @@ public actor LocalWebConsoleServer {
                        path: String,
                        connection: WEBConnection,
                        writer: WEBWriter) async throws -> WEBHTTPResponse? {
+        try Self.assertLocalAuthority(request)
         if path == ConsoleRoute.index {
             guard Self.allows(request.method, for: path) else {
                 throw WEBConsoleError.unsupportedMethod(request.method)
@@ -9184,9 +9292,12 @@ public actor LocalWebConsoleServer {
             // to the clean path. The redirect's `Location` carries no credential,
             // which is the whole point — a token in `Location` lands in history.
             if let code = request.queryValue(Self.exchangeQueryName), !code.isEmpty {
+                try refuseIfThrottled()
                 guard let cookie = redeemExchangeCode(code) else {
+                    noteAuthenticationFailure()
                     throw WEBConsoleError.unauthorized
                 }
+                noteAuthenticationSuccess()
                 let banner = Data("console session established".utf8)
                 return WEBHTTPResponse(status: 302,
                                        reason: "Found",
@@ -9198,12 +9309,10 @@ public actor LocalWebConsoleServer {
                                            + [("Set-Cookie", cookie)],
                                        body: banner)
             }
-            guard authorized(request) else {
-                // No redirect to a tokenised URL and no banner naming one: a bare
-                // navigation simply gets the wall. The owner opens the console
-                // from the menu bar, which mints an exchange code instead.
-                throw WEBConsoleError.unauthorized
-            }
+            // No redirect to a tokenised URL and no banner naming one: a bare
+            // navigation simply gets the wall (or 429 while throttled). The owner
+            // opens the console from the menu bar, which mints an exchange code.
+            try admit(request)
             // A page loaded with a bearer (a pasted `?t=` URL or an explicit
             // header) also receives a session cookie, so its subresources can
             // drop the query credential and the token can leave the address bar.
@@ -9217,12 +9326,10 @@ public actor LocalWebConsoleServer {
             || path.hasPrefix(ConsoleRoute.discoveryPrefix) else {
             throw WEBConsoleError.notFound(path)
         }
-        // Every API route, without exception, passes `authorized()`: the bearer
-        // token, or an HttpOnly session cookie minted from a one-time exchange
-        // code. Same gate for page, API and SSE — no "localhost is special".
-        guard authorized(request) else {
-            throw WEBConsoleError.unauthorized
-        }
+        // Every API route, without exception, passes the same admission gate:
+        // the bearer token or an HttpOnly session cookie, plus the failure
+        // throttle. No "localhost is special".
+        try admit(request)
         guard Self.allows(request.method, for: path) else {
             throw WEBConsoleError.unsupportedMethod(request.method)
         }
@@ -9241,16 +9348,41 @@ public actor LocalWebConsoleServer {
 
         case ConsoleRoute.health:
             let snapshot = await facade.snapshot()
+            let listeningNow = listening && !stopped
+            let loopbackNow = listener?.parameters.requiredLocalEndpoint.map { Self.isLoopback($0) } ?? false
+            let uptimeNow = max(0, Int(Date().timeIntervalSince(bootDate)))
+            let runtime = NodeHealthRuntime(
+                listening: listeningNow,
+                loopback: loopbackNow,
+                consolePort: boundConsolePort,
+                viewers: channels.count,
+                uptimeSeconds: uptimeNow
+            )
+            // R-51: the health page carries the runtime's own mesh snapshot —
+            // the same managed instance the control routes reach. A facade with
+            // no mesh answers nil here instead of inventing one.
+            let meshStatus: MeshRuntimeStatus?
+            switch await facade.meshRuntimeStatus() {
+            case let .success(snapshot): meshStatus = snapshot
+            case .failure: meshStatus = nil
+            }
             let health = WEBHealth(
-                ok: listening && !stopped,
+                ok: listeningNow,
                 service: AppPaths.appName,
                 version: NodeVersion.current.semanticString,
                 node: snapshot.node.displayName,
                 consolePort: boundConsolePort,
-                loopback: listener?.parameters.requiredLocalEndpoint.map { Self.isLoopback($0) } ?? false,
+                loopback: loopbackNow,
                 viewers: channels.count,
-                uptimeSeconds: max(0, Int(Date().timeIntervalSince(bootDate))),
-                serverTime: Date()
+                uptimeSeconds: uptimeNow,
+                serverTime: Date(),
+                diagnostics: NodeHealthMonitor.assess(
+                    snapshot: snapshot,
+                    runtime: runtime,
+                    disk: ResourceMonitor.DiskSample.live(),
+                    schedulers: await facade.schedulerDiagnostics()
+                ),
+                mesh: meshStatus
             )
             return try json(health)
 
@@ -9301,6 +9433,40 @@ public actor LocalWebConsoleServer {
             let submitted: NodeSettings = try decode(NodeSettings.self, from: request)
             return try json(await facade.updateSettings(submitted))
 
+        case ConsoleRoute.configExport:
+            // Owner-initiated download. The document is produced by the facade and
+            // already free of every `NodeConfiguration.sensitivePaths` value; the
+            // reply is raw JSON so the browser saves exactly those bytes. A facade
+            // that cannot produce one answers 400, never an empty file.
+            let document: Data
+            do {
+                document = try await facade.exportConfiguration()
+            } catch let error as NodeConfigurationError {
+                throw WEBConsoleError.configurationRefused(error.description)
+            }
+            return response(
+                document,
+                type: "application/json; charset=utf-8",
+                status: 200,
+                extraHeaders: [("Content-Disposition", "attachment; filename=\"popopx-node-config.json\"")]
+            )
+
+        case ConsoleRoute.configImport:
+            // The uploaded body *is* the document; there is no wrapper field a
+            // caller could use to put a different schema behind the envelope.
+            guard !request.body.isEmpty else { throw WEBConsoleError.emptyBody }
+            do {
+                let outcome = try await facade.importConfiguration(request.body)
+                return try json(WEBConfigurationImportResponse(
+                    ok: true,
+                    revision: outcome.settings.revision,
+                    preservedLocalSecrets: outcome.preservedLocalSecrets,
+                    warnings: outcome.report.warnings.map { "\($0.key): \($0.message)" }
+                ))
+            } catch let error as NodeConfigurationError {
+                throw WEBConsoleError.configurationRefused(error.description)
+            }
+
         case ConsoleRoute.engineToggle:
             let body: WEBEngineToggleRequest = try decode(WEBEngineToggleRequest.self, from: request)
             guard let kind = EngineKind(rawValue: body.kind) else {
@@ -9318,6 +9484,18 @@ public actor LocalWebConsoleServer {
             }
             let action = body.action.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !action.isEmpty else { throw WEBConsoleError.badEngine("action is required") }
+            // A caller that wants the run to be cancellable supplies its own id;
+            // without one the console still runs the call, it just has nothing
+            // to hand `/api/engine/cancel` afterwards.
+            let executionID: UUID
+            if let rawID = body.executionId?.trimmingCharacters(in: .whitespacesAndNewlines), !rawID.isEmpty {
+                guard let parsed = UUID(uuidString: rawID) else {
+                    throw WEBConsoleError.badEngine("executionId is not a UUID")
+                }
+                executionID = parsed
+            } else {
+                executionID = UUID()
+            }
             // An external Agent Host scopes itself with a lease; presenting one
             // makes expiry, revocation and the engine allow-list hard gates. The
             // console itself carries the per-launch bearer and sends no lease.
@@ -9339,7 +9517,63 @@ public actor LocalWebConsoleServer {
                     throw WEBConsoleError.leaseRefused(error.message)
                 }
             }
-            return try json(await facade.invokeEngine(kind, action: action, payload: body.payload ?? [:]))
+            return try json(await facade.invokeEngine(
+                kind,
+                action: action,
+                payload: body.payload ?? [:],
+                executionID: executionID
+            ))
+
+        case ConsoleRoute.engineCancel:
+            // Cancelling is addressed by the caller's own execution id, so the
+            // request carries no engine name: the registry is node-wide and the
+            // id alone selects the run. An id that is not in flight is a valid
+            // request with a `notInFlight` answer, not a 404 — a cancel racing
+            // completion is ordinary.
+            let body: WEBEngineCancelRequest = try decode(WEBEngineCancelRequest.self, from: request)
+            let rawID = body.executionId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let executionID = UUID(uuidString: rawID) else {
+                throw WEBConsoleError.badEngine("executionId is not a UUID")
+            }
+            let outcome = await facade.cancelEngineExecution(executionID)
+            let detail: String
+            switch outcome {
+            case .cancelled: detail = "执行已取消 / execution cancelled"
+            case .notInFlight: detail = "该执行不在运行 / no such execution is in flight"
+            case .retired: detail = "句柄已退役 / the handle is retired"
+            case .unsupported: detail = "该门面不支持取消 / this facade cannot cancel executions"
+            }
+            return try json(WEBEngineCancelResponse(
+                ok: outcome == .cancelled,
+                outcome: outcome.rawValue,
+                detail: detail
+            ))
+
+        case ConsoleRoute.meshStatus:
+            switch await facade.meshRuntimeStatus() {
+            case let .success(status):
+                return try json(status)
+            case let .failure(error):
+                throw Self.meshError(error)
+            }
+
+        case ConsoleRoute.meshControl:
+            let body: MeshControlRequest = try decode(MeshControlRequest.self, from: request)
+            switch await facade.meshControl(body) {
+            case let .success(report):
+                return try json(report)
+            case let .failure(error):
+                throw Self.meshError(error)
+            }
+
+        case ConsoleRoute.meshDispatch:
+            let body: MeshDispatchWireRequest = try decode(MeshDispatchWireRequest.self, from: request)
+            switch await facade.meshDispatch(body) {
+            case let .success(report):
+                return try json(report)
+            case let .failure(error):
+                throw Self.meshError(error)
+            }
 
         case ConsoleRoute.privacyAuthorize:
             // The one console-only privacy route: it raises the TCC dialog, which no
@@ -9613,6 +9847,72 @@ public actor LocalWebConsoleServer {
             )
             return try json(await facade.agentLeaseControl(control))
 
+        case ConsoleRoute.agentInvoke:
+            // The P2 pipeline's one entry point. The route only shapes and
+            // bounds the body; every gate (lease, capability, tool, approval,
+            // idempotency, scheduling, receipt) lives in the pipeline, so a
+            // caller cannot route around one by calling this endpoint.
+            let body: AgentPipelineInvokeRequest = try decode(AgentPipelineInvokeRequest.self, from: request)
+            let requestId = body.requestId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !requestId.isEmpty, requestId.count <= 80 else {
+                throw WEBConsoleError.badEngine("requestId 必填且不超过 80 字符 / requestId is required and capped at 80 chars")
+            }
+            let agentId = body.agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !agentId.isEmpty, agentId.count <= 120 else {
+                throw WEBConsoleError.badEngine("agentId 必填且不超过 120 字符 / agentId is required and capped at 120 chars")
+            }
+            let fingerprint = body.deviceFingerprint.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !fingerprint.isEmpty, fingerprint.count <= 200 else {
+                throw WEBConsoleError.badEngine("deviceFingerprint 必填且不超过 200 字符 / deviceFingerprint is required and capped at 200 chars")
+            }
+            let lease = body.lease.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !lease.isEmpty, lease.count <= 128 else {
+                throw WEBConsoleError.badEngine("lease 必填且不超过 128 字符 / the lease is required and capped at 128 chars")
+            }
+            let toolId = body.toolId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !toolId.isEmpty, toolId.count <= 120 else {
+                throw WEBConsoleError.badEngine("toolId 必填且不超过 120 字符 / toolId is required and capped at 120 chars")
+            }
+            let key = body.idempotencyKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let key, key.count > 128 {
+                throw WEBConsoleError.badEngine("幂等键过长 / the idempotency key is too long")
+            }
+            let invocation = AgentPipelineInvokeRequest(
+                requestId: requestId,
+                agentId: agentId,
+                deviceFingerprint: fingerprint,
+                lease: lease,
+                toolId: toolId,
+                arguments: body.arguments,
+                idempotencyKey: (key?.isEmpty ?? true) ? nil : key
+            )
+            switch await facade.agentInvoke(invocation) {
+            case let .success(report):
+                return try json(report)
+            case let .failure(error):
+                throw Self.consoleError(for: error)
+            }
+
+        case ConsoleRoute.agentApproval:
+            // Console-only owner surface. A decision must name one pending
+            // request; the receipt stays inside the gate and is redeemed by the
+            // requester on its next invoke, so the page never holds one.
+            let body: AgentApprovalControlRequest = try decode(AgentApprovalControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["list", "approve", "approved", "deny", "denied"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知审批指令 / unknown approval verb: \(verb)")
+            }
+            let requestId = (body.requestId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if verb != "list" {
+                guard !requestId.isEmpty, requestId.count <= 120 else {
+                    throw WEBConsoleError.badEngine("requestId 必填且不超过 120 字符 / requestId is required and capped at 120 chars")
+                }
+            }
+            return try json(await facade.agentApprovalControl(AgentApprovalControlRequest(
+                verb: verb,
+                requestId: requestId.isEmpty ? nil : requestId
+            )))
+
         case ConsoleRoute.hardwareBenchControl:
             // Console-only, loopback-only. The manager serialises runs, so two
             // clicks cannot pull two generation rounds out of the daemon at once.
@@ -9861,13 +10161,105 @@ public actor LocalWebConsoleServer {
         return response(Data(outcome.body.utf8), type: "application/json; charset=utf-8", status: outcome.status)
     }
 
+    /// RFC 7230 §5.4 plus a rebinding guard. The listener is loopback-only, but
+    /// a hostile page can still reach it by resolving its own name to 127.0.0.1;
+    /// a browser then sends that name in `Host` (and its site in `Origin`).
+    /// Both must be a loopback authority, and the check runs before the
+    /// credential gate so a foreign authority never gets a 401 oracle.
+    static func assertLocalAuthority(_ request: WEBHTTPRequest) throws {
+        if let host = request.header("Host"), !host.isEmpty {
+            guard isLoopbackAuthority(host) else {
+                throw WEBConsoleError.foreignAuthority("Host: \(TextKit.truncate(host, to: 60))")
+            }
+        } else if request.version == "HTTP/1.1" {
+            throw WEBConsoleError.malformedHeaders
+        }
+        if let origin = request.header("Origin"), !origin.isEmpty {
+            guard isLoopbackOrigin(origin) else {
+                throw WEBConsoleError.foreignAuthority("Origin: \(TextKit.truncate(origin, to: 60))")
+            }
+        }
+    }
+
+    /// `host[:port]` with a loopback name. IPv6 must be bracketed, as the Host
+    /// grammar requires.
+    static func isLoopbackAuthority(_ raw: String) -> Bool {
+        var text = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if text.hasPrefix("[") {
+            guard let close = text.firstIndex(of: "]") else { return false }
+            let host = String(text[text.startIndex...close])
+            let rest = text[text.index(after: close)...]
+            guard rest.isEmpty || rest.hasPrefix(":") else { return false }
+            if !rest.isEmpty {
+                guard rest.dropFirst().allSatisfy(\.isNumber), !rest.dropFirst().isEmpty else { return false }
+            }
+            return host == "[::1]"
+        }
+        if let colon = text.lastIndex(of: ":") {
+            let host = String(text[..<colon])
+            let port = String(text[text.index(after: colon)...])
+            guard !port.isEmpty, port.allSatisfy(\.isNumber) else { return false }
+            text = host
+        }
+        return text == "127.0.0.1" || text == "localhost"
+    }
+
+    static func isLoopbackOrigin(_ raw: String) -> Bool {
+        let text = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        for scheme in ["http://", "https://"] where text.hasPrefix(scheme) {
+            return isLoopbackAuthority(String(text.dropFirst(scheme.count)))
+        }
+        return false
+    }
+
     /// Read routes answer `GET`/`HEAD`, mutation routes answer `POST`, nothing
     /// answers `OPTIONS`: the page is same-origin by construction, so a preflight
     /// can only come from somebody else's document, and the answer to that is no.
+    /// Maps a pipeline refusal onto the console's status taxonomy. Security
+    /// gates are 403, unsafe retries 409, engine faults 502 and a missing
+    /// pipeline 503 — a caller can tell "you cannot" from "it broke".
+    static func consoleError(for error: AgentPipelineError) -> WEBConsoleError {
+        switch error {
+        case let .unknownTool(detail), let .taskRefused(detail), let .toolRefused(detail),
+             let .resultInvalid(detail), let .idempotencyConflict(detail):
+            return .badEngine(detail)
+        case let .leaseRefused(detail):
+            return .leaseRefused(detail)
+        case let .capabilityDenied(_, detail),
+             let .approvalRefused(detail), let .approvalExpired(detail),
+             let .approvalReplay(detail), let .ledgerReadOnly(detail):
+            return .agentRefused(detail)
+        case let .idempotencyRefused(detail), let .schedulingRefused(detail):
+            return .agentConflict(detail)
+        case let .engineUnavailable(detail):
+            return .agentUnavailable(detail)
+        case let .engineRefused(detail), let .executionTimedOut(detail), let .executionCancelled(detail):
+            return .agentFailed(detail)
+        }
+    }
+
+    /// Mesh refusals keep the typed error's class: security/permission gates
+    /// answer 403, malformed or unknown requests 400, a missing runtime 503.
+    static func meshError(_ failure: MeshSurfaceFailure) -> WEBConsoleError {
+        switch failure {
+        case let .unavailable(detail):
+            return .meshUnavailable(detail)
+        case let .refused(detail, category):
+            switch category {
+            case .permission, .securityViolation:
+                return .meshRefused(detail)
+            default:
+                return .meshInvalid(detail)
+            }
+        }
+    }
+
     static func allows(_ method: String, for path: String) -> Bool {
         let readable: Set<String> = [
             ConsoleRoute.index, ConsoleRoute.snapshot, ConsoleRoute.events,
             ConsoleRoute.pairingQR, ConsoleRoute.health,
+            // The mesh card is a cached-status poll; every mutating verb stays POST.
+            ConsoleRoute.meshStatus,
             // The discovery card is the one capability read a navigation could legitimately
             // want, and it costs a cached answer. `/scan` stays POST-only: it waits.
             ConsoleRoute.discoveryCapabilities
@@ -9886,7 +10278,8 @@ public actor LocalWebConsoleServer {
     static func allowHeader(for path: String) -> String {
         let readable: Set<String> = [
             ConsoleRoute.index, ConsoleRoute.snapshot, ConsoleRoute.events,
-            ConsoleRoute.pairingQR, ConsoleRoute.health, ConsoleRoute.discoveryCapabilities
+            ConsoleRoute.pairingQR, ConsoleRoute.health, ConsoleRoute.meshStatus,
+            ConsoleRoute.discoveryCapabilities
         ]
         if path.hasPrefix(ConsoleRoute.toolPrefix) { return "POST" }
         return readable.contains(path) ? "GET, HEAD" : "POST"
@@ -9962,6 +10355,9 @@ public actor LocalWebConsoleServer {
         pairs.append(("Cache-Control", "no-store"))
         if case .unsupportedMethod = error {
             pairs.append(("Allow", Self.allowHeader(for: path)))
+        }
+        if case let .rateLimited(retryAfter) = error {
+            pairs.append(("Retry-After", String(retryAfter)))
         }
         // A malformed or oversized stream cannot be trusted to still be framed
         // correctly, and a 5xx means we are done with this socket anyway.
@@ -10042,6 +10438,7 @@ public actor LocalWebConsoleServer {
         case 411: return "Length Required"
         case 413: return "Content Too Large"
         case 414: return "URI Too Long"
+        case 429: return "Too Many Requests"
         case 500: return "Internal Server Error"
         case 501: return "Not Implemented"
         case 503: return "Service Unavailable"
@@ -10068,7 +10465,8 @@ public actor LocalWebConsoleServer {
     // MARK: - Payload documents
 
     /// Local `GET /api/health` body: the console's own liveness. The snapshot is
-    /// the document of record for anything about the node.
+    /// the document of record for anything about the node; `diagnostics` is the
+    /// P1-07 redacted projection of it (see `NodeHealthMonitor`).
     public struct WEBHealth: Codable, Sendable {
         public let ok: Bool
         public let service: String
@@ -10079,11 +10477,25 @@ public actor LocalWebConsoleServer {
         public let viewers: Int
         public let uptimeSeconds: Int
         public let serverTime: Date
+        public let diagnostics: NodeHealthReport
+        /// R-51: the assembled runtime's snapshot (lifecycle, mode, audit chain,
+        /// revocation propagation); nil when this build has no mesh runtime.
+        public let mesh: MeshRuntimeStatus?
     }
 
     public struct WEBStatus: Codable, Sendable {
         public let ok: Bool
         public let detail: String
+    }
+
+    /// `POST /api/config/import` — enough for the card to settle without a
+    /// second round trip. Deliberately does not echo the settings document: the
+    /// local secret was preserved, not re-sent, and nothing here needs it back.
+    struct WEBConfigurationImportResponse: Codable, Sendable {
+        let ok: Bool
+        let revision: Int
+        let preservedLocalSecrets: [String]
+        let warnings: [String]
     }
 
     struct WEBErrorBody: Codable {
@@ -10100,6 +10512,16 @@ public actor LocalWebConsoleServer {
         /// Present only when an external Agent Host calls. A presented lease is a
         /// hard gate (403 on expiry, revocation or an out-of-scope engine).
         let lease: String?
+        /// The caller's own execution id; supplying it is what makes the run
+        /// addressable by `/api/engine/cancel` later.
+        let executionId: String?
+    }
+
+    struct WEBEngineCancelRequest: Codable { let executionId: String }
+    struct WEBEngineCancelResponse: Encodable {
+        let ok: Bool
+        let outcome: String
+        let detail: String
     }
     struct WEBCommandRequest: Codable { let text: String }
     struct WEBPrivacyAuthorizeResponse: Encodable {

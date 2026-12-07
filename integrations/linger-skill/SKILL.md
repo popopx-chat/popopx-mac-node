@@ -212,17 +212,17 @@ code 同时出现在返回值和日志行里。
 | --- | --- |
 | wire grammar, two separators, non-empty parts, grapheme budget | `Sources/PopopxMacNode/Models/MacNodeModels.swift:106-139` |
 | the ten `EngineKind` raw values | `Sources/PopopxMacNode/Models/MacNodeModels.swift:1207-1217` |
-| the single routing table both paths share | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2305-2450` |
-| service aliases, canonicalised before validation | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2151-2170` |
-| one lockdown funnel: switch → whitelist → cooldown → approval | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5706-5808` |
-| real side effects: pasteboard, unmount, display sleep, screen lock | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:5814-5822,5861-5872,6130-6145` |
+| the single routing table both paths share | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:415-560` |
+| service aliases, canonicalised before validation | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:261-280` |
+| one lockdown funnel: switch → whitelist → cooldown → approval | `Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:60-162` |
+| real side effects: pasteboard, unmount, display sleep, screen lock | `Sources/PopopxMacNode/Engines/PhantomSentinel/TenBusinessEngines+PhantomSentinel.swift:168-176,3971-3982,4240-4255` |
 | executable route and its `{ kind, action, payload }` body | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3638-3645,3878-3882` |
 | diagnostic-only `/api/command` | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3647-3654` |
 | loopback bind, fixed port, no WebSocket | `Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift:3244,3256,3292-3298` |
 | token: 24 random bytes per launch, `X-PPX-Token` or `?t=`, never printed | `Sources/PopopxMacNode/Models/MacNodeModels.swift:4698`; `Sources/PopopxMacNodeApp/PopopxMacNodeApp.swift:4511-4521` |
 | body truncated at 1 800 characters | `Sources/PopopxMacNode/Models/MacNodeModels.swift:1196-1200` |
 | lock triggers compared lowercased | `Sources/PopopxMacNode/Models/MacNodeModels.swift:99` |
-| the paired-device refusal wording | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:2159-2170` |
+| the paired-device refusal wording | `Sources/PopopxMacNode/Engines/TenBusinessEngines.swift:269-280` |
 
 The kernel this card assumes: `@popopx/node-bridge` at `integrations/shared`. The policy gate is
 `assertSendable`, reached only through the barrel, so no call path can bypass it.

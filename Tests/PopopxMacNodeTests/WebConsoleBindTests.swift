@@ -244,6 +244,122 @@ final class WebConsoleBindTests: XCTestCase {
         XCTAssertEqual(framed, [true, true, true], "a body without Content-Length cannot be framed")
     }
 
+    func test_repeatedAuthFailuresTripA429WithRetryAfter() async throws {
+        // A loopback process that keeps guessing must pay a growing penalty, or
+        // the console token is a 32-byte secret with an unbounded oracle in
+        // front of it. The first few misses stay ordinary 401s so a stale tab
+        // never locks the owner out.
+        let server = LocalWebConsoleServer(facade: PrivacyConsoleFacade(box: DecisionBox()), port: 19031)
+        try await server.start()
+        let token = await server.token
+        var statuses: [Int] = []
+        for _ in 1...5 {
+            statuses.append(request(port: 19031, method: "GET", path: ConsoleRoute.health, token: nil)?.status ?? -1)
+        }
+        XCTAssertEqual(statuses, [401, 401, 401, 401, 401], "the first misses are ordinary walls")
+
+        let blocked = request(port: 19031, method: "GET", path: ConsoleRoute.health, token: nil)
+        XCTAssertEqual(blocked?.status, 429, "the sixth consecutive failure must be throttled")
+        let retryAfter = Int(blocked?.headers["retry-after"] ?? "") ?? 0
+        XCTAssertGreaterThanOrEqual(retryAfter, 1, "a 429 without Retry-After leaves the client no path")
+
+        let valid = request(port: 19031, method: "GET", path: ConsoleRoute.health, token: token)
+        XCTAssertEqual(valid?.status, 429, "the window is enforced before the credential is even read")
+        await server.stop()
+    }
+
+    func test_aSuccessfulCallClearsTheAuthenticationThrottle() async throws {
+        let server = LocalWebConsoleServer(facade: PrivacyConsoleFacade(box: DecisionBox()), port: 19032)
+        try await server.start()
+        let token = await server.token
+
+        for _ in 1...4 {
+            XCTAssertEqual(request(port: 19032, method: "GET", path: ConsoleRoute.health, token: nil)?.status, 401)
+        }
+        XCTAssertEqual(request(port: 19032, method: "GET", path: ConsoleRoute.health, token: token)?.status, 200)
+        for _ in 1...4 {
+            XCTAssertEqual(
+                request(port: 19032, method: "GET", path: ConsoleRoute.health, token: nil)?.status, 401,
+                "a success must restart the failure count, not merely pause it"
+            )
+        }
+        await server.stop()
+    }
+
+    func test_healthCarriesARedactedDiagnosticsReport() async throws {
+        // P1-07: `/api/health` answers with the node's redacted projection, and
+        // the answer is still behind the bearer — diagnostics are not a side door.
+        let server = LocalWebConsoleServer(facade: PrivacyConsoleFacade(box: DecisionBox()), port: 19041)
+        try await server.start()
+        let token = await server.token
+        let anonymous = request(port: 19041, method: "GET", path: ConsoleRoute.health, token: nil)
+        let authed = request(port: 19041, method: "GET", path: ConsoleRoute.health, token: token)
+        await server.stop()
+
+        XCTAssertEqual(anonymous?.status, 401)
+        let body = try XCTUnwrap(authed?.body)
+        XCTAssertEqual(authed?.status, 200)
+        XCTAssertTrue(body.contains("\"diagnostics\""), "the health body lost its diagnostics section")
+        XCTAssertTrue(body.contains("\"schema_version\":1"), "the report must carry its schema: \(body)")
+        XCTAssertTrue(body.contains("\"scheduler\""))
+        XCTAssertTrue(body.contains("\"dependencies\""))
+        XCTAssertFalse(body.contains(token), "the bearer token reached the health body")
+    }
+
+    func test_foreignHostAndOriginAreRefusedBeforeTheCredential() async throws {
+        // Loopback binding alone does not stop a hostile page: rebinding makes
+        // its own name resolve to 127.0.0.1, and the browser then sends that
+        // name in Host/Origin. Both must be refused ahead of the credential
+        // gate, so a foreign authority never even learns whether a token works.
+        let box = DecisionBox()
+        let server = LocalWebConsoleServer(facade: PrivacyConsoleFacade(box: box), port: 19033)
+        try await server.start()
+        let token = await server.token
+
+        func send(_ head: String, body: String = "") -> WireResponse? {
+            guard let client = try? WireClient(port: 19033) else { return nil }
+            defer { client.hangUp() }
+            var text = head
+            if body.isEmpty {
+                text += "\r\n"
+            } else {
+                text += "Content-Length: \(body.utf8.count)\r\n\r\n\(body)"
+            }
+            guard (try? client.send(text)) != nil else { return nil }
+            return client.respond()
+        }
+
+        let decisionBody = #"{"domain":"calendar","id":"ppx-pr-1","verb":"approve"}"#
+        let foreignOrigin = send(
+            "POST \(ConsoleRoute.privacyDecision) HTTP/1.1\r\n"
+                + "Host: 127.0.0.1:19033\r\nOrigin: https://evil.example\r\n"
+                + "\(NodeWire.consoleTokenHeader): \(token)\r\nConnection: close\r\n",
+            body: decisionBody
+        )
+        XCTAssertEqual(foreignOrigin?.status, 403, "a cross-origin write must not reach the node")
+        XCTAssertEqual(box.all, [])
+
+        let foreignHost = send(
+            "GET \(ConsoleRoute.snapshot) HTTP/1.1\r\n"
+                + "Host: evil.example:19033\r\n\(NodeWire.consoleTokenHeader): \(token)\r\nConnection: close\r\n"
+        )
+        XCTAssertEqual(foreignHost?.status, 403, "a rebinding host name must be refused")
+
+        let missingHost = send(
+            "GET \(ConsoleRoute.snapshot) HTTP/1.1\r\n"
+                + "\(NodeWire.consoleTokenHeader): \(token)\r\nConnection: close\r\n"
+        )
+        XCTAssertEqual(missingHost?.status, 400, "HTTP/1.1 without Host is malformed")
+
+        let control = send(
+            "GET \(ConsoleRoute.snapshot) HTTP/1.1\r\n"
+                + "Host: 127.0.0.1:19033\r\nOrigin: http://127.0.0.1:19033\r\n"
+                + "\(NodeWire.consoleTokenHeader): \(token)\r\nConnection: close\r\n"
+        )
+        XCTAssertEqual(control?.status, 200, "the loopback-origin control must pass")
+        await server.stop()
+    }
+
     func test_eventStreamStaysOpenAndCarriesFrames() async throws {
         // A console that answers requests can still have a dead live channel. The
         // read pump used to fall into `teardown()` the moment a socket became an
@@ -983,5 +1099,526 @@ extension WebConsoleBindTests {
                       "the device list paints the fingerprint, so the poll must carry it")
         XCTAssertTrue(snapshot?.body.contains("PPXKEY-alice-0001") == true,
                       "the other paired device stays in the list")
+    }
+}
+
+// MARK: - The console configuration export / import routes
+
+/// Holds the one settings document the routes read and rewrite. The facade
+/// below runs the real `NodeConfiguration` codec against it, so these cases
+/// exercise the shipped envelope and validation instead of a mock of them.
+private final class ConfigRouteBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var document: NodeSettings
+    private var importCount = 0
+
+    init(document: NodeSettings) { self.document = document }
+
+    var current: NodeSettings { lock.lock(); defer { lock.unlock() }; return document }
+    var imports: Int { lock.lock(); defer { lock.unlock() }; return importCount }
+
+    func record(_ outcome: ConfigurationImportOutcome) {
+        lock.lock(); document = outcome.settings; importCount += 1; lock.unlock()
+    }
+}
+
+private struct ConfigRouteFacade: NodeConsoleFacade {
+    let box: ConfigRouteBox
+
+    func exportConfiguration() async throws -> Data {
+        try NodeConfiguration.exportDocument(box.current)
+    }
+
+    func importConfiguration(_ data: Data) async throws -> ConfigurationImportOutcome {
+        let outcome = try NodeConfiguration.importDocument(data, into: box.current)
+        box.record(outcome)
+        return outcome
+    }
+
+    func snapshot() async -> ConsoleSnapshot {
+        fatalError("the configuration routes do not read the snapshot")
+    }
+    func events() -> AsyncStream<ConsoleEvent> { AsyncStream { $0.finish() } }
+    func startInstall() async {}
+    func cancelInstall() async {}
+    func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {}
+    func rotatePairing() async -> PairingOffer? { nil }
+    func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
+    func revokePairing(publicKey: String) async {}
+    func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
+    func submitWireCommand(_ text: String) async -> CommandResult {
+        fatalError("the configuration routes do not run commands")
+    }
+    func invokeEngine(_ kind: EngineKind, action: String, payload: [String: JSONValue]) async -> CommandResult {
+        fatalError("the configuration routes do not run engines")
+    }
+    func openInFinder(path: String) async {}
+}
+
+extension WebConsoleBindTests {
+    private func configServer(port: UInt16) -> (LocalWebConsoleServer, ConfigRouteBox) {
+        var document = NodeSettings()
+        document.nodeName = "Owner Mac"
+        document.sentinel.webhookSecret = "local-secret-must-not-leave"
+        document.revision = 7
+        let box = ConfigRouteBox(document: document)
+        return (LocalWebConsoleServer(facade: ConfigRouteFacade(box: box), port: port), box)
+    }
+
+    func test_configExportShipsADocumentWithNoSecretInIt() async throws {
+        let (server, box) = configServer(port: 19051)
+        try await server.start()
+        let token = await server.token
+        let reply = post(port: 19051, path: ConsoleRoute.configExport, body: "{}", token: token)
+        let anonymous = post(port: 19051, path: ConsoleRoute.configExport, body: "{}", token: nil)
+        let navigation = request(port: 19051, method: "GET", path: ConsoleRoute.configExport, token: token)
+        await server.stop()
+
+        XCTAssertEqual(reply?.status, 200, reply?.body ?? "nil")
+        XCTAssertEqual(anonymous?.status, 401, "a configuration download is never anonymous")
+        XCTAssertEqual(navigation?.status, 405, "a download must not happen on a navigation")
+        XCTAssertTrue(reply?.headers["content-disposition"]?.contains("filename=\"popopx-node-config.json\"") == true,
+                      "the browser needs a file name: \(reply?.headers ?? [:])")
+        XCTAssertEqual(reply?.headers["cache-control"], "no-store")
+
+        let body = try XCTUnwrap(reply?.body)
+        XCTAssertFalse(body.contains(box.current.sentinel.webhookSecret),
+                       "the export carried the local secret")
+        let root = try XCTUnwrap(try json(body))
+        XCTAssertEqual(root["format"] as? String, NodeConfiguration.exportFormat)
+        XCTAssertEqual(root["schema_version"] as? Int, NodeConfiguration.exportSchemaVersion)
+        XCTAssertEqual(root["secrets_stripped"] as? [String], ["sentinel.webhookSecret"])
+        let settings = try XCTUnwrap(root["settings"] as? [String: Any])
+        XCTAssertEqual(settings["nodeName"] as? String, "Owner Mac")
+        let sentinel = try XCTUnwrap(settings["sentinel"] as? [String: Any])
+        XCTAssertEqual(sentinel["webhookSecret"] as? String, "",
+                       "the secret slot is blanked in the shipped bytes, not masked")
+    }
+
+    func test_configImportAppliesValidDocumentsAndRefusesBadOnes() async throws {
+        let (server, box) = configServer(port: 19052)
+        try await server.start()
+        let token = await server.token
+
+        // A document produced by the node's own exporter with one portable value
+        // changed: exactly what another Mac's console would download.
+        var incoming = NodeSettings()
+        incoming.nodeName = "Imported Mac"
+        incoming.revision = 42
+        let document = try NodeConfiguration.exportDocument(incoming)
+
+        let applied = post(port: 19052, path: ConsoleRoute.configImport,
+                           body: String(decoding: document, as: UTF8.self), token: token)
+        let futureSchema = post(port: 19052, path: ConsoleRoute.configImport,
+                                body: "{\"format\":\"popopx-node-config\",\"schema_version\":99,\"settings\":{}}",
+                                token: token)
+        let malformed = post(port: 19052, path: ConsoleRoute.configImport,
+                             body: "{\"hello\":\"world\"}", token: token)
+        let empty = post(port: 19052, path: ConsoleRoute.configImport, body: "", token: token)
+        await server.stop()
+
+        XCTAssertEqual(applied?.status, 200, applied?.body ?? "nil")
+        let root = try XCTUnwrap(try json(applied?.body))
+        XCTAssertEqual(root["ok"] as? Bool, true)
+        XCTAssertEqual(root["revision"] as? Int, 8, "the import is restamped above the local revision")
+        XCTAssertEqual(root["preservedLocalSecrets"] as? [String], ["sentinel.webhookSecret"],
+                       "the local secret is kept, never replaced by the document's empty slot")
+        XCTAssertEqual(box.imports, 1)
+        XCTAssertEqual(box.current.nodeName, "Imported Mac", "the portable value was not persisted")
+        XCTAssertEqual(box.current.sentinel.webhookSecret, "local-secret-must-not-leave",
+                       "import must never blank this Mac's local secret")
+        XCTAssertEqual(box.current.revision, 8)
+
+        XCTAssertEqual(futureSchema?.status, 400, "a newer schema must be refused, not half-applied")
+        XCTAssertTrue(futureSchema?.body.contains("schema") == true, futureSchema?.body ?? "nil")
+        XCTAssertEqual(malformed?.status, 400, "a non-document is a request-body problem")
+        XCTAssertEqual(empty?.status, 400, "an empty upload is not a document")
+        XCTAssertEqual(box.imports, 1, "refused documents must not touch the store")
+        XCTAssertEqual(box.current.revision, 8, "a refusal leaves the revision alone")
+    }
+}
+
+// MARK: - The engine execution cancel route
+
+/// Records the execution ids the console handed to the facade, which is the
+/// whole contract of `/api/engine/invoke` with an `executionId`.
+private final class EngineExecutionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: [UUID] = []
+
+    func note(_ id: UUID) { lock.lock(); seen.append(id); lock.unlock() }
+    var ids: [UUID] { lock.lock(); defer { lock.unlock() }; return seen }
+}
+
+private struct CancelableEngineFacade: NodeConsoleFacade {
+    let box: EngineExecutionBox
+
+    func invokeEngine(
+        _ kind: EngineKind,
+        action: String,
+        payload: [String: JSONValue],
+        executionID: UUID
+    ) async -> CommandResult {
+        box.note(executionID)
+        return CommandResult(engine: kind, ok: true, headline: "invoked \(action)")
+    }
+
+    func cancelEngineExecution(_ executionID: UUID) async -> EngineCancellationOutcome {
+        box.ids.contains(executionID) ? .cancelled : .notInFlight
+    }
+
+    func snapshot() async -> ConsoleSnapshot {
+        fatalError("the engine routes do not read the snapshot")
+    }
+    func events() -> AsyncStream<ConsoleEvent> { AsyncStream { $0.finish() } }
+    func startInstall() async {}
+    func cancelInstall() async {}
+    func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {}
+    func rotatePairing() async -> PairingOffer? { nil }
+    func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
+    func revokePairing(publicKey: String) async {}
+    func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
+    func submitWireCommand(_ text: String) async -> CommandResult {
+        fatalError("the engine routes do not run commands")
+    }
+    func invokeEngine(_ kind: EngineKind, action: String, payload: [String: JSONValue]) async -> CommandResult {
+        fatalError("the console always supplies an execution id")
+    }
+    func openInFinder(path: String) async {}
+}
+
+extension WebConsoleBindTests {
+    func test_engineCancelRouteCancelsTheInvokedExecutionId() async throws {
+        let box = EngineExecutionBox()
+        let port: UInt16 = 19053
+        let server = LocalWebConsoleServer(facade: CancelableEngineFacade(box: box), port: port)
+        try await server.start()
+        let token = await server.token
+        let executionID = UUID().uuidString
+
+        let invoked = post(
+            port: port, path: ConsoleRoute.engineInvoke,
+            body: "{\"kind\":\"chrono_ark\",\"action\":\"list\",\"executionId\":\"\(executionID)\"}",
+            token: token
+        )
+        let cancelled = post(
+            port: port, path: ConsoleRoute.engineCancel,
+            body: "{\"executionId\":\"\(executionID)\"}", token: token
+        )
+        let unknown = post(
+            port: port, path: ConsoleRoute.engineCancel,
+            body: "{\"executionId\":\"\(UUID().uuidString)\"}", token: token
+        )
+        let malformedInvoke = post(
+            port: port, path: ConsoleRoute.engineInvoke,
+            body: "{\"kind\":\"chrono_ark\",\"action\":\"list\",\"executionId\":\"not-a-uuid\"}",
+            token: token
+        )
+        let malformedCancel = post(
+            port: port, path: ConsoleRoute.engineCancel,
+            body: "{\"executionId\":\"nope\"}", token: token
+        )
+        let anonymous = post(
+            port: port, path: ConsoleRoute.engineCancel,
+            body: "{\"executionId\":\"\(executionID)\"}", token: nil
+        )
+        let navigation = request(port: port, method: "GET", path: ConsoleRoute.engineCancel, token: token)
+        await server.stop()
+
+        XCTAssertEqual(invoked?.status, 200, invoked?.body ?? "nil")
+        XCTAssertEqual(box.ids.first?.uuidString.lowercased(), executionID.lowercased(),
+                       "the route must forward the caller's execution id, or cancel can never find the run")
+
+        let cancelledRoot = try XCTUnwrap(try json(cancelled?.body), cancelled?.body ?? "nil")
+        XCTAssertEqual(cancelled?.status, 200)
+        XCTAssertEqual(cancelledRoot["ok"] as? Bool, true)
+        XCTAssertEqual(cancelledRoot["outcome"] as? String, "cancelled")
+
+        let unknownRoot = try XCTUnwrap(try json(unknown?.body), unknown?.body ?? "nil")
+        XCTAssertEqual(unknown?.status, 200, "a cancel that races completion is a valid request, not a 404")
+        XCTAssertEqual(unknownRoot["ok"] as? Bool, false)
+        XCTAssertEqual(unknownRoot["outcome"] as? String, "notInFlight")
+
+        XCTAssertEqual(malformedInvoke?.status, 400, "a non-UUID execution id must die at the route boundary")
+        XCTAssertEqual(malformedCancel?.status, 400)
+        XCTAssertTrue(malformedInvoke?.body.contains("executionId") == true, malformedInvoke?.body ?? "nil")
+        XCTAssertEqual(anonymous?.status, 401, "cancelling needs the console bearer")
+        XCTAssertEqual(navigation?.status, 405, "cancelling a run must not happen on a navigation")
+    }
+}
+
+// MARK: - P2 agent pipeline routes
+
+/// A facade that forwards the two new routes into a real `AgentExecutionPipeline`
+/// built from real components. Everything the production NodeConsole does with
+/// the outcome (hub announcements) is presentation; the gate results below are
+/// what the route contract has to preserve.
+final class PipelineRouteFacade: NodeConsoleFacade, @unchecked Sendable {
+    let pipeline: AgentExecutionPipeline
+    let approvals: AgentApprovalGate
+
+    init(pipeline: AgentExecutionPipeline, approvals: AgentApprovalGate) {
+        self.pipeline = pipeline
+        self.approvals = approvals
+    }
+
+    func snapshot() async -> ConsoleSnapshot { fatalError("the agent routes do not read the snapshot") }
+    func events() -> AsyncStream<ConsoleEvent> { AsyncStream { $0.finish() } }
+    func startInstall() async {}
+    func cancelInstall() async {}
+    func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {}
+    func rotatePairing() async -> PairingOffer? { nil }
+    func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
+    func revokePairing(publicKey: String) async {}
+    func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
+    func submitWireCommand(_ text: String) async -> CommandResult {
+        fatalError("the agent routes do not run commands")
+    }
+    func invokeEngine(_ kind: EngineKind, action: String, payload: [String: JSONValue]) async -> CommandResult {
+        fatalError("the agent routes go through the pipeline, not the engine facade")
+    }
+    func openInFinder(path: String) async {}
+
+    func agentInvoke(_ request: AgentPipelineInvokeRequest) async -> Result<AgentPipelineInvokeReport, AgentPipelineError> {
+        let invocation = AgentInvocationRequest(
+            requestID: request.requestId,
+            agentID: request.agentId,
+            deviceFingerprint: request.deviceFingerprint,
+            leaseToken: request.lease,
+            toolID: request.toolId,
+            arguments: request.arguments,
+            idempotencyKey: request.idempotencyKey
+        )
+        do {
+            switch try await pipeline.invoke(invocation) {
+            case let .completed(taskID, executionID, result, receiptID, guarantee):
+                return .success(AgentPipelineInvokeReport(
+                    outcome: "completed",
+                    taskId: taskID,
+                    executionId: executionID,
+                    receiptId: receiptID,
+                    guarantee: guarantee.rawValue,
+                    result: result
+                ))
+            case let .waitingApproval(taskID, approvalRequestID):
+                return .success(AgentPipelineInvokeReport(
+                    outcome: "waitingApproval",
+                    taskId: taskID,
+                    approvalRequestId: approvalRequestID
+                ))
+            case let .deduplicated(receipt):
+                return .success(AgentPipelineInvokeReport(
+                    outcome: "deduplicated",
+                    executionId: receipt.executionID,
+                    receiptId: receipt.id,
+                    guarantee: receipt.guarantee.rawValue
+                ))
+            }
+        } catch let error as AgentPipelineError {
+            return .failure(error)
+        } catch {
+            return .failure(.engineRefused(String(describing: error)))
+        }
+    }
+
+    func agentApprovalControl(_ request: AgentApprovalControlRequest) async -> AgentApprovalControlReport {
+        let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch verb {
+        case "list":
+            return AgentApprovalControlReport(ok: true, verb: verb, detail: "pending", pending: await approvals.pending())
+        case "approve", "approved", "deny", "denied":
+            let requestID = (request.requestId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !requestID.isEmpty else {
+                return AgentApprovalControlReport(ok: false, verb: verb, detail: "requestId is required", pending: await approvals.pending())
+            }
+            do {
+                let receipt = try await approvals.decide(requestID: requestID, verb: verb)
+                return AgentApprovalControlReport(
+                    ok: true,
+                    verb: verb,
+                    detail: receipt == nil ? "denied" : "approved",
+                    pending: await approvals.pending()
+                )
+            } catch {
+                return AgentApprovalControlReport(ok: false, verb: verb, detail: "\(error)", pending: await approvals.pending())
+            }
+        default:
+            return AgentApprovalControlReport(ok: false, verb: verb, detail: "unknown verb", pending: await approvals.pending())
+        }
+    }
+}
+
+extension WebConsoleBindTests {
+    private func makeAgentRoutePipeline(risk: ToolRiskLevel = .readOnly) async throws -> (facade: PipelineRouteFacade, leaseToken: String) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agent-route-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+
+        let capabilities = AgentCapabilityRegistry(
+            ledgerURL: directory.appendingPathComponent("agents.json")
+        )
+        _ = try await capabilities.registerAgent(id: "agent.alpha", name: "Alpha")
+        let leases = AgentLeaseManager(ledgerURL: directory.appendingPathComponent("leases.json"))
+        let issued = try await leases.issue(
+            label: "route-test",
+            ttlSeconds: 3600,
+            allowedEngines: [EngineKind.shadowCos.rawValue]
+        )
+        _ = try await capabilities.issueGrant(
+            agentID: "agent.alpha",
+            deviceFingerprint: "device-aaa",
+            leaseID: issued.lease.id,
+            capability: AgentCapability(
+                engines: [.shadowCos],
+                tools: ["engine.shadow_cos.briefing"],
+                operations: ["engine.invoke"],
+                budget: AgentResourceBudget(maxRunsPerHour: 100, maxRuntimeSeconds: 120, maxPayloadBytes: 65_536)
+            )
+        )
+        let tools = ToolRegistry(ledgerURL: directory.appendingPathComponent("tools.json"))
+        _ = try await tools.register(ToolDescriptor(
+            id: "engine.shadow_cos.briefing",
+            name: "Shadow COS briefing",
+            version: "1.0.0",
+            summary: "Runs one briefing",
+            inputSchema: ToolParameterSchema(
+                required: ["topic"],
+                properties: ["topic": ToolPropertySchema(type: "string", minLength: 1, maxLength: 80)]
+            ),
+            engineScope: .shadowCos,
+            engineAction: "briefing",
+            risk: risk,
+            timeoutSeconds: 10
+        ))
+        let approvals = AgentApprovalGate()
+        let dedup = DeduplicationStore(ledgerURL: directory.appendingPathComponent("dedup.json"))
+        let tasks = AgentTaskStore(ledgerURL: directory.appendingPathComponent("tasks.json"))
+        let scheduler = EngineScheduler(maximumConcurrency: 2, maximumCost: 16, defaultTimeoutSeconds: 600)
+        let engine = FakeAgentEngine()
+        let pipeline = AgentExecutionPipeline(
+            capabilities: capabilities,
+            tools: tools,
+            approvals: approvals,
+            dedup: dedup,
+            tasks: tasks,
+            leases: leases,
+            scheduler: scheduler,
+            engineProvider: { _ in engine },
+            waitGraceSeconds: 1
+        )
+        return (PipelineRouteFacade(pipeline: pipeline, approvals: approvals), issued.token)
+    }
+
+    private func agentInvokeBody(requestID: String, lease: String, toolID: String) -> String {
+        "{\"requestId\":\"\(requestID)\",\"agentId\":\"agent.alpha\",\"deviceFingerprint\":\"device-aaa\","
+            + "\"lease\":\"\(lease)\",\"toolId\":\"\(toolID)\",\"arguments\":{\"topic\":\"morning\"}}"
+    }
+
+    func test_agentInvokeRouteRunsTheRealPipelineEndToEnd() async throws {
+        let setup = try await makeAgentRoutePipeline()
+        let port: UInt16 = 19061
+        let server = LocalWebConsoleServer(facade: setup.facade, port: port)
+        try await server.start()
+        let token = await server.token
+
+        let body = agentInvokeBody(requestID: "route-req-1", lease: setup.leaseToken, toolID: "engine.shadow_cos.briefing")
+        let ok = post(port: port, path: ConsoleRoute.agentInvoke, body: body, token: token)
+        let unknownTool = post(
+            port: port, path: ConsoleRoute.agentInvoke,
+            body: agentInvokeBody(requestID: "route-req-2", lease: setup.leaseToken, toolID: "engine.shadow_cos.nope"),
+            token: token
+        )
+        let missingLease = post(
+            port: port, path: ConsoleRoute.agentInvoke,
+            body: "{\"requestId\":\"route-req-3\",\"agentId\":\"agent.alpha\",\"deviceFingerprint\":\"device-aaa\",\"lease\":\"\",\"toolId\":\"engine.shadow_cos.briefing\",\"arguments\":{}}",
+            token: token
+        )
+        let anonymous = post(port: port, path: ConsoleRoute.agentInvoke, body: body, token: nil)
+        let navigation = request(port: port, method: "GET", path: ConsoleRoute.agentInvoke, token: token)
+        await server.stop()
+
+        XCTAssertEqual(ok?.status, 200, ok?.body ?? "nil")
+        let root = try XCTUnwrap(try json(ok?.body), ok?.body ?? "nil")
+        XCTAssertEqual(root["outcome"] as? String, "completed")
+        XCTAssertFalse((root["taskId"] as? String ?? "").isEmpty, "a completed call must name its task")
+        XCTAssertFalse((root["receiptId"] as? String ?? "").isEmpty, "every completed call carries a receipt")
+        XCTAssertEqual(root["guarantee"] as? String, "atLeastOnce")
+        XCTAssertEqual((root["result"] as? [String: Any])?["ok"] as? Bool, true)
+
+        XCTAssertEqual(unknownTool?.status, 400, "an unregistered tool is a request problem")
+        XCTAssertEqual(missingLease?.status, 400, "the lease is mandatory at the route boundary")
+        XCTAssertEqual(anonymous?.status, 401, "the pipeline routes need the console bearer")
+        XCTAssertEqual(navigation?.status, 405, "an agent invoke must not happen on a navigation")
+    }
+
+    func test_agentApprovalRouteDecidesPendingRequests() async throws {
+        let setup = try await makeAgentRoutePipeline(risk: .sensitive)
+        let port: UInt16 = 19062
+        let server = LocalWebConsoleServer(facade: setup.facade, port: port)
+        try await server.start()
+        let token = await server.token
+
+        let firstBody = agentInvokeBody(requestID: "route-approval-1", lease: setup.leaseToken, toolID: "engine.shadow_cos.briefing")
+        let first = post(port: port, path: ConsoleRoute.agentInvoke, body: firstBody, token: token)
+        let firstRoot = try XCTUnwrap(try json(first?.body), first?.body ?? "nil")
+        XCTAssertEqual(first?.status, 200)
+        XCTAssertEqual(firstRoot["outcome"] as? String, "waitingApproval")
+        let approvalID = try XCTUnwrap(firstRoot["approvalRequestId"] as? String)
+
+        let list = post(port: port, path: ConsoleRoute.agentApproval, body: "{\"verb\":\"list\"}", token: token)
+        let listRoot = try XCTUnwrap(try json(list?.body), list?.body ?? "nil")
+        XCTAssertEqual(list?.status, 200)
+        let pending = listRoot["pending"] as? [[String: Any]]
+        XCTAssertEqual(pending?.count, 1)
+        XCTAssertEqual(pending?.first?["id"] as? String, approvalID)
+
+        let approve = post(
+            port: port, path: ConsoleRoute.agentApproval,
+            body: "{\"verb\":\"approve\",\"requestId\":\"\(approvalID)\"}",
+            token: token
+        )
+        let approveRoot = try XCTUnwrap(try json(approve?.body), approve?.body ?? "nil")
+        XCTAssertEqual(approveRoot["ok"] as? Bool, true)
+        XCTAssertEqual(approveRoot["detail"] as? String, "approved")
+
+        let replay = post(port: port, path: ConsoleRoute.agentInvoke, body: firstBody, token: token)
+        let replayRoot = try XCTUnwrap(try json(replay?.body), replay?.body ?? "nil")
+        XCTAssertEqual(replay?.status, 200, replay?.body ?? "nil")
+        XCTAssertEqual(replayRoot["outcome"] as? String, "completed", "the same request id redeems the approval and runs")
+
+        let secondBody = agentInvokeBody(requestID: "route-approval-2", lease: setup.leaseToken, toolID: "engine.shadow_cos.briefing")
+        let second = post(port: port, path: ConsoleRoute.agentInvoke, body: secondBody, token: token)
+        let secondRoot = try XCTUnwrap(try json(second?.body), second?.body ?? "nil")
+        let secondApprovalID = try XCTUnwrap(secondRoot["approvalRequestId"] as? String)
+
+        let deny = post(
+            port: port, path: ConsoleRoute.agentApproval,
+            body: "{\"verb\":\"deny\",\"requestId\":\"\(secondApprovalID)\"}",
+            token: token
+        )
+        let denyRoot = try XCTUnwrap(try json(deny?.body), deny?.body ?? "nil")
+        XCTAssertEqual(denyRoot["ok"] as? Bool, true)
+        XCTAssertEqual(denyRoot["detail"] as? String, "denied")
+
+        let afterDeny = post(port: port, path: ConsoleRoute.agentInvoke, body: secondBody, token: token)
+        let unknownVerb = post(port: port, path: ConsoleRoute.agentApproval, body: "{\"verb\":\"maybe\"}", token: token)
+        let anonymous = post(port: port, path: ConsoleRoute.agentApproval, body: "{\"verb\":\"list\"}", token: nil)
+        await server.stop()
+
+        XCTAssertEqual(afterDeny?.status, 403, afterDeny?.body ?? "nil")
+        XCTAssertTrue(afterDeny?.body.contains("denied") == true, afterDeny?.body ?? "nil")
+        XCTAssertEqual(unknownVerb?.status, 400)
+        XCTAssertEqual(anonymous?.status, 401)
+    }
+
+    func test_pipelineRefusalsMapOntoDistinctHTTPStatuses() {
+        XCTAssertEqual(LocalWebConsoleServer.consoleError(for: .unknownTool("x")).httpStatus, 400)
+        XCTAssertEqual(LocalWebConsoleServer.consoleError(for: .leaseRefused("x")).httpStatus, 403)
+        XCTAssertEqual(LocalWebConsoleServer.consoleError(for: .approvalReplay("x")).httpStatus, 403)
+        XCTAssertEqual(LocalWebConsoleServer.consoleError(for: .idempotencyRefused("x")).httpStatus, 409)
+        XCTAssertEqual(LocalWebConsoleServer.consoleError(for: .schedulingRefused("x")).httpStatus, 409)
+        XCTAssertEqual(LocalWebConsoleServer.consoleError(for: .engineUnavailable("x")).httpStatus, 503)
+        XCTAssertEqual(LocalWebConsoleServer.consoleError(for: .executionTimedOut("x")).httpStatus, 502)
     }
 }
