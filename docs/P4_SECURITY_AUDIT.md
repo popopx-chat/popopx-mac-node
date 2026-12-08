@@ -2,7 +2,9 @@
 
 日期：2026-12-08
 方法：源码精读 + 现有测试证据引用 + 子进程/线面普查（非第三方渗透、非模糊测试）。
-状态：本地审计 **DONE**；CI **NOT VERIFIED**（R-12）；未提交（任务书 §21）。
+状态：本地审计 **DONE**；ROUND_P4_1 复核见 §23（R3/R4/R5，无新增 FAIL）；
+CI：P3.1 基线 Run 47943578564 **success**（954 executed / 1 skipped / 0 failures，
+headSha `3286603`）；p4 增量未推送、CI NOT VERIFIED（R-12 只对增量成立）。
 
 ## 0. 裁决总表
 
@@ -254,7 +256,8 @@ HTML 字符串，`unsafe-inline` 会掩盖这次错误——渲染纪律是本�
 - 无浏览器点击验证（P4-10 无 UI；phase H 面板未做真实浏览器五态）。
 - mesh 测试为进程内双端，**不是**分布式验证（跨机 BLOCKED）。
 - 未做内存占用、soak、断网/断电等运行期韧性分析。
-- CI 未运行：全部结论的复现命令均为本地 `swift test` 过滤器。
+- CI 只验证了 P3.1 基线（Run 47943578564）；本轮增量的复现命令均为
+  本地 `swift test` 过滤器，增量本身 CI NOT VERIFIED（R-12）。
 
 ## 22. 如何验证（证据复现）
 
@@ -271,4 +274,53 @@ swift test --filter ConsoleCSRFTests
 swift test --filter UpdateCenterTests
 swift test --filter WorkflowTests
 swift test --filter RemoteDataSecurityTests
+swift test --filter AgentApprovalPersistenceTests
+swift test --filter ConsoleWebSocketBoundaryTests
+swift test --filter SecretCustodyTests
+swift test --filter WorkspaceInteractionTests
 ```
+
+## 23. ROUND_P4_1 复核补充（R3/R4/R5）
+
+本轮修复**加强**了既有裁决，未削弱任何一项；总表 18 PASS / 2 PARTIAL / 0 FAIL
+不变，"保持封锁"（§18、§19）不变。
+
+### 23.1 审计点 6（审批重放/有效期）— 加强，仍 PASS
+
+R3 把审批门从纯内存升级为**持久账本 + 启动失效**（`AgentApprovalStore`，
+SQLite 0600/0700、symlink 拒写、未来 schema 只读）：启动事务把遗留
+`pending` 请求与未消费回执全部标 `invalidated`（审计事件 `bootInvalidate`），
+跨重启同 id 重提被拒（`duplicateRequest`），新审批必须按当前任务与参数
+摘要重新签发；持久化只用于**失效**，从不用于恢复。
+`AgentApprovalPersistenceTests` 用同一 store 上的两个门实例钉死
+「绝不复用旧回执」方向。这直接扩写了 §6 的防重放保证：不只在进程内
+一次性，跨进程生命周期也不可复活。残余：`ledgerReadOnly` 情形下
+fail-closed（propose/decide 被拒），拒绝受理是安全方向。
+
+### 23.2 审计点 13（密钥路径与沙箱）— 加强，仍 PASS
+
+R5 新增**只读托管审计**（`SecretCustody`）：对 12 个密钥面（配对/节点
+私钥、设备白名单、console-token、7 类 vault 密钥、sealed 目录、mesh
+keys）做 stat-only 检查（lstat、`mode & 0o077`、属主、symlink），接入
+诊断面板（probe `secret_custody`，`SecretCustodyTests` 9 项）。判定是
+元数据级：**不**读取内容、**不**声称静态加密（R-57）；`field.key`
+按设计不存在（备份排除密钥类，报告注明）。§13 的沙箱与零化结论不变。
+
+### 23.3 控制面 Upgrade 边界（R4）— 新证据，无裁决变化
+
+普查结论：节点自身**没有** WebSocket 服务端；全仓唯一 `ws://` 是
+外部 popopx-chat daemon 作为客户端拨出（不经本节点入站面）。为把
+「未来有人加 WS 路由」的默认值钉成拒绝，控制台在所有路由**之前**
+对带 `Upgrade` 头的请求一律 400 拒绝（`websocketUnsupported`），并写
+`logs/console-security.jsonl`（动作 `wsUpgradeRefused-unauthorized` /
+`wsUpgradeRefused-noEndpoint`，写失败计入 `failureCount`）；
+`ConsoleWebSocketBoundaryTests` 6 项钉死拒绝、审计与「拒绝先于任何
+控制/审批/引擎副作用」。SSE（`/api/events`）保持唯一长连接入站通道，
+fail-closed 语义见 §8/§14 既有套件。残余 R-56：Upgrade 判定是
+头部令牌启发式，且端点结构性不存在——本项是实现前置约束，不是漏洞。
+
+### 23.4 新增残余风险
+
+R-55（审计写失败只计数不上报 UI）、R-56（Upgrade 启发式）、
+R-57（托管审计仅元数据）已登记于 `UPGRADE_RISK_REGISTER.md`。
+本轮全量测试：1271 executed / 0 failures（1242 + 29，恒等式成立）。
