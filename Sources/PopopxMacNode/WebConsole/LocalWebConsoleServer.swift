@@ -11757,14 +11757,17 @@ public actor LocalWebConsoleServer {
                 }
                 noteAuthenticationSuccess()
                 let banner = Data("console session established".utf8)
+                // The concatenated literal array blew the CI toolchain's
+                // type-check budget; statements keep the expression small.
+                var headers = Self.securityHeaders(nonce: Self.makeNonce())
+                headers.append(("Cache-Control", "no-store"))
+                headers.append(("Content-Length", String(banner.count)))
+                headers.append(("Location", ConsoleRoute.index))
+                headers.append(("Set-Cookie", cookie))
                 return WEBHTTPResponse(status: 302,
                                        reason: "Found",
                                        typeHeader: "text/plain; charset=utf-8",
-                                       headers: Self.securityHeaders(nonce: Self.makeNonce())
-                                           + [("Cache-Control", "no-store")]
-                                           + [("Content-Length", String(banner.count))]
-                                           + [("Location", ConsoleRoute.index)]
-                                           + [("Set-Cookie", cookie)],
+                                       headers: headers,
                                        body: banner)
             }
             // No redirect to a tokenised URL and no banner naming one: a bare
