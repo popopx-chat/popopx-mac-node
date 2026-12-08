@@ -1,7 +1,7 @@
 # UPGRADE_RISK_REGISTER — popopx-mac-node 升级风险登记
 
 > 依据 upprompt1207.md 阶段 A。等级：S1 严重 / S2 高 / S3 中 / S4 低。
-> 状态随实施更新。最后更新：2026-12-08（**ROUND_P4_2 RC 收口**：CSP 收紧为每响应 nonce（审计点 20 由 PARTIAL 升为 PASS）；R-55 **关闭**——审计写失败抬升为 `/api/health` 的 `consoleSecurity` + 控制台降级横幅 + 诊断探针 `console_security_audit`；R-56/R-57 维持原记录；CI 分层验证——P3.1 基线 Run 47943578564（954/1 skipped/0，headSha `3286603`）、P4 增量 Run 47984176647（1271/1 skipped/0，headSha `57aa0ed`），本轮 Run 48016181460（1279/1 skipped/0，headSha `b09bdfb`，11/11 步骤）；`ci.yml`/`branch-ci.yml` 新增 `.app` 打包与测试计数 ≥1279 门禁。此前 **ROUND_P4_1**：R3 审批账本 + 启动失效、R4 Upgrade 拒绝面（R-55/R-56）、R5 密钥托管探针（R-57）、R2 收件箱联动；再前 **P3.1 收口**：MeshRuntime 装配、签名取消协议、撤销传播、TOFU 修复；R-40 维持 BLOCKED）。
+> 状态随实施更新。最后更新：2026-12-08（**ROUND_P4_2 RC 收口**：CSP 收紧为每响应 nonce（审计点 20 由 PARTIAL 升为 PASS）；R-55 **关闭**——审计写失败抬升为 `/api/health` 的 `consoleSecurity` + 控制台降级横幅 + 诊断探针 `console_security_audit`；R-56/R-57 维持原记录；CI 分层验证——P3.1 基线 Run 47943578564（954/1 skipped/0，headSha `3286603`）、P4 增量 Run 47984176647（1271/1 skipped/0，headSha `57aa0ed`），本轮 Run 48016181460（1279/1 skipped/0，headSha `b09bdfb`，11/11 步骤）；`ci.yml` 新增 `.app` 打包与测试计数 ≥1279 门禁（临时的 `branch-ci.yml` 同期同步，已随 PR 前收口删除）。此前 **ROUND_P4_1**：R3 审批账本 + 启动失效、R4 Upgrade 拒绝面（R-55/R-56）、R5 密钥托管探针（R-57）、R2 收件箱联动；再前 **P3.1 收口**：MeshRuntime 装配、签名取消协议、撤销传播、TOFU 修复；R-40 维持 BLOCKED）。
 
 | ID | 风险 | 等级 | 现状证据 | 缓解措施 | 状态 |
 | --- | --- | --- | --- | --- | --- |
