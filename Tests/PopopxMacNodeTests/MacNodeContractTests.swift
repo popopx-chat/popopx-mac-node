@@ -276,12 +276,25 @@ final class MacNodeContractTests: XCTestCase {
         // both POST-only and console-only), and the engine card's cancel route
         // (`/api/engine/cancel`, POST-only and console-only), and the P2 agent
         // pipeline's pair (`/api/agent/invoke` lease-authenticated,
-        // `/api/agent/approval` console-only, both POST-only), and the P3.1 mesh
+        // `/api/agent/approval` console-only, both POST-only), the P3.1 mesh
         // runtime's three routes (`/api/mesh/status` GET; `/api/mesh/control` and
-        // `/api/mesh/dispatch` POST-only).
+        // `/api/mesh/dispatch` POST-only), and the P4-01 agent workspace's four
+        // routes (`/api/agent/registry`, `/api/agent/grant`, `/api/agent/tasks`,
+        // `/api/agent/templates`, all POST-only and console-only), and the P4-02
+        // workflow surface's one route (`/api/workflow/control`, POST-only and
+        // console-only; steps reuse the agent pipeline), and the P4-03 engine
+        // history route (`/api/engine/history`, POST-only and console-only), and
+        // the P4-04 knowledge surface's two routes (`/api/knowledge/control` and
+        // `/api/knowledge/upload`, both POST-only and console-only), and the P4-07
+        // notification inbox (`/api/notifications/control`, POST-only), and the
+        // P4-08 backup surface (`/api/backup/control`, `/api/backup/create`, both
+        // POST-only), the P4-09 metrics control (`/api/metrics/control`,
+        // POST-only), and the P4-10 developer metadata surface
+        // (`/api/dev/tools`, POST-only; list + registration dry run only —
+        // plugin execution stays blocked).
         // The tool surface under `/v1/tools/` and the discovery prefix are matched by
         // prefix, not literal, so only their literal endpoints are counted here.
-        XCTAssertEqual(routes.count, 47)
+        XCTAssertEqual(routes.count, 60)
         for route in routes {
             XCTAssertTrue(route.hasPrefix("/"), route)
             XCTAssertFalse(route.contains(".."), route)

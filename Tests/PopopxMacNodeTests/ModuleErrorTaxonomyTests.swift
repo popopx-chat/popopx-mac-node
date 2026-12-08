@@ -230,6 +230,14 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
 
             ("ModelPullError.badEndpoint", ModelPullError.badEndpoint, .securityViolation),
             ("ModelPullError.http", ModelPullError.http(503), .externalDependency),
+            ("NotificationError.invalidRequest", NotificationError.invalidRequest("x"), .userInput),
+            ("NotificationError.ledgerReadOnly", NotificationError.ledgerReadOnly("ro"), .permission),
+            ("NotificationError.persistence", NotificationError.persistence("disk"), .nonRetryable),
+            ("BackupError.unknownSnapshot", BackupError.unknownSnapshot("b.json"), .userInput),
+            ("BackupError.corrupted", BackupError.corrupted("bad"), .securityViolation),
+            ("BackupError.futureSchema", BackupError.futureSchema("v2"), .securityViolation),
+            ("BackupError.limitExceeded", BackupError.limitExceeded("big"), .resourceExhausted),
+            ("BackupError.persistence", BackupError.persistence("disk"), .nonRetryable),
 
             ("OpaquePairingError.tampered", OpaquePairingError.tampered, .securityViolation),
             ("OpaquePairingError.entropyUnavailable", OpaquePairingError.entropyUnavailable, .resourceExhausted),
@@ -283,6 +291,7 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
         "Sources/PopopxMacNode/Assistant/Inkling2MiniAdapter.swift::InklingAdapterError",
         "Sources/PopopxMacNode/Assistant/LocalVoiceMemoPipeline.swift::VoiceTranscriptionError",
         "Sources/PopopxMacNode/Assistant/MailTransport.swift::MailTransportError",
+        "Sources/PopopxMacNode/Backup/NodeBackupModels.swift::BackupError",
         "Sources/PopopxMacNode/CalendarNegotiation/ScheduleNegotiationFrames.swift::ScheduleNegotiationError",
         "Sources/PopopxMacNode/Compute/ComputeJobJournal.swift::ComputeJobJournalError",
         "Sources/PopopxMacNode/Compute/ComputeProfile.swift::ComputeError",
@@ -328,6 +337,7 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
         "Sources/PopopxMacNode/HubBridges/MCP/MCPProtocol.swift::MCPRpcError",
         "Sources/PopopxMacNode/HubBridges/MQTT/MQTTPacket.swift::MQTTCodecError",
         "Sources/PopopxMacNode/HubBridges/SmartHome/HomeAssistantClient.swift::HomeAssistantError",
+        "Sources/PopopxMacNode/Knowledge/KnowledgeModels.swift::KnowledgeError",
         "Sources/PopopxMacNode/Mesh/CheckpointStore.swift::MeshCheckpointError",
         "Sources/PopopxMacNode/Mesh/MeshAuditLog.swift::MeshAuditError",
         "Sources/PopopxMacNode/Mesh/MeshCancelProtocol.swift::MeshCancelValidationError",
@@ -346,6 +356,7 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
         "Sources/PopopxMacNode/Mesh/RemoteTaskProtocol.swift::RemoteTaskValidationError",
         "Sources/PopopxMacNode/Models/MacNodeModels.swift::NodeFailure",
         "Sources/PopopxMacNode/Models/MacNodeModels.swift::MeshSurfaceFailure",
+        "Sources/PopopxMacNode/Notifications/NodeNotificationModels.swift::NotificationError",
         "Sources/PopopxMacNode/Operations/ModelExperience.swift::ModelPullError",
         "Sources/PopopxMacNode/Pairing/OpaquePairingCodec.swift::OpaquePairingError",
         "Sources/PopopxMacNode/Pairing/PairingDeviceLedger.swift::PairingDeviceLedgerError",
@@ -354,5 +365,6 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
         "Sources/PopopxMacNode/Updates/UpdateModels.swift::Failure",
         "Sources/PopopxMacNode/Updates/UpdateModels.swift::UpdateTransportError",
         "Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift::WEBConsoleError",
+        "Sources/PopopxMacNode/Workflow/WorkflowStore.swift::WorkflowStoreError",
     ]
 }
