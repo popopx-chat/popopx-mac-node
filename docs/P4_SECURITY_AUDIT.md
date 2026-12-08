@@ -374,8 +374,8 @@ Upgrade 检测仍是头令牌启发式（结构性拒绝优先，不存在升级
 ### 24.4 计数与 CI
 
 全量 **1279 executed / 0 failures**（1271 + CSP 5 + 审计告警 3 − 0）。
-`ci.yml` 与 `branch-ci.yml` 新增未签名 `.app` 打包步骤与测试计数门禁
-（≥ 1279 且 0 failures），防止「空跑绿」；本轮 Run **48016181460** success
+`ci.yml` 新增未签名 `.app` 打包步骤与测试计数门禁（≥ 1279 且 0 failures），
+防止「空跑绿」（临时的 `branch-ci.yml` 只用于分支推送期，已随 PR 前收口删除）；本轮 Run **48016181460** success
 （headSha `b09bdfb`，1279 executed / 1 skipped / 0 failures，11/11 步骤；
 首轮 48015690789 的 CI 类型检查红与修复见 `P4_FINAL_ENGINEERING_REPORT.md`
 §16.3）。

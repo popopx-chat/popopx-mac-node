@@ -362,13 +362,16 @@ soak、内存峰值。
   Upgrade 拒绝 → health `state="degraded"`、failures ≥ 1、探针 failed；
   可写目录对照 → 行真实落盘、`state="ok"`；未装配面 → 块省略、探针 skipped。
 
-### 16.3 CI 门禁补齐（`ci.yml` 与 `branch-ci.yml` 同步）
+### 16.3 CI 门禁补齐（`ci.yml` 落地；临时 `branch-ci.yml` 已于 PR 前删除）
 
 - 新增真实打包步骤：`Scripts/build_dmg.sh --single-arch arm64 --emit-app`
   组装未签名 `.app` 并断言可执行文件存在（签名/公证仍归 release.yml）。
 - 新增测试计数门禁：解析 `swift test` 输出，最大 `Executed N tests` 必须
   ≥ **1279**，且任何 failure 计数 > 0 即红（`pipefail` 保住 swift test 的 RC）。
-- `branch-ci.yml` 仍只服务 `p4-productization`，合并回 `main` 前必须删除。
+- `branch-ci.yml` 只服务 `p4-productization` 的推送验证，**已于 PR 前收口删除**
+  （本次清理提交，删除前其头部双语标注「合并回 main 前删除」、风险册 R-12 与
+  本节同步在案）；删除后分支推送不再触发 CI，最终 tip 的云端门禁由 PR 触发的
+  `ci.yml`（push/PR → main）承担。
 - 本轮 CI 实况（不掩盖红）：首轮 Run **48015690789**（headSha `f9747eb`）
   红在 Build tests——macOS-15 的 swiftc 对 302 重定向的五元头数组拼接报
   「unable to type-check this expression in reasonable time」；本机新工具链
