@@ -110,7 +110,17 @@ final class WorkflowTests: XCTestCase {
         )
         let definitionsURL = directory.appendingPathComponent("workflows/definitions.json")
         let runsURL = directory.appendingPathComponent("workflows/runs.json")
-        let store = WorkflowStore(definitionsURL: definitionsURL, runsURL: runsURL)
+        // Fixed ledger clock: scheduler tests feed fake `tick(now:)` instants,
+        // and `evaluate` treats a definition whose `createdAt` is after today's
+        // occurrence as not due. `save` stamps `createdAt` from this clock — with
+        // the real clock, "created now" outruns the fixed instants the moment
+        // the wall clock passes 2026-12-08T09:00Z and the tick tests go red
+        // forever. The anchor matches the `definition()` default.
+        let store = WorkflowStore(
+            definitionsURL: definitionsURL,
+            runsURL: runsURL,
+            now: { Date(timeIntervalSince1970: 1_790_000_000) }
+        )
         let coordinator: WorkflowCoordinator
         if let sleeper {
             coordinator = WorkflowCoordinator(

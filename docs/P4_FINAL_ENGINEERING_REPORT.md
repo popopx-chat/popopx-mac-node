@@ -394,4 +394,20 @@ soak、内存峰值。
 系统通知中心弹窗与点击、真实跨 Mac Mesh 执行（BLOCKED）、插件沙箱执行
 （BLOCKED）、Apple Developer ID 签名/公证（NOT RUN）。
 
+### 16.5 PR 前收口复验（工作流清理 + 时钟炸弹修复）
+
+- 删除临时 `branch-ci.yml`（删除前其头部双语标注「合并回 main 前删除」、
+  本节与 R-12 同步在案）；`ci.yml` 保持 `.app` 打包与计数 ≥1279 门禁不变。
+- 门禁复验抓出**先于本轮的测试时钟炸弹**：`WorkflowTests` 的调度用例给
+  `tick(now:)` 喂固定的 2026-12-08T09:00Z 前后时刻，而 `WorkflowStore.save`
+  用真实时钟盖 `createdAt`；真实时间越过 09:00Z 后，`evaluate` 的「创建晚于
+  今日触发点等待明日」守卫把调度判成 `.notDue`——一例 XCTUnwrap 红、一例
+  `first[0]` 越界使测试进程崩溃。2026-12-08 13:36Z 起本地确定性复现
+  （单测 20/20 红、类跑 3/3 红）；同日 08:0x–08:5xZ 的两轮全绿与 CI
+  48016181460 均在 09:00Z 前，证明缺陷先于本轮、非本轮引入。
+- 机制修复（不重试测试、不降断言）：测试 harness 的 `WorkflowStore` 注入
+  固定账本时钟（锚 2026-09-21T14:13:20Z，与 `definition()` 默认一致），
+  使伪造 tick 时刻永远晚于 `createdAt`；`WorkflowTests` 46/46、全量
+  1279/0 复绿。
+
 — 报告完 —
