@@ -74,6 +74,11 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
     /// The P2 agent pipeline refused on a security gate: a denied or expired
     /// approval, a replay, a revoked grant or a read-only ledger. Always 403.
     case agentRefused(String)
+    /// A session-cookie-authenticated mutation did not echo the synchronizer
+    /// token embedded in the served page. Always 403: the cookie alone is
+    /// ambient and a cross-site form can replay it; an explicit bearer
+    /// credential is exempt.
+    case csrfRefused(String)
     /// A keyed retry that is not safe to run again (in-flight duplicate, unsafe
     /// repeated side effect) or a rejected schedule. Always 409.
     case agentConflict(String)
@@ -109,6 +114,7 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
         case .noPairingOffer, .alreadyListening: return 409
         case .leaseRefused: return 403
         case .agentRefused: return 403
+        case .csrfRefused: return 403
         case .agentConflict: return 409
         case .agentFailed: return 502
         case .agentUnavailable: return 503
@@ -170,6 +176,8 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
             return "Lease refused (403): \(detail)"
         case .agentRefused(let detail):
             return "Agent pipeline refused (403): \(detail)"
+        case .csrfRefused(let detail):
+            return "Cookie session refused (403): \(detail). Reload the console page so it can embed a fresh synchronizer token."
         case .agentConflict(let detail):
             return "Agent pipeline conflict (409): \(detail)"
         case .agentFailed(let detail):
@@ -1326,6 +1334,122 @@ input:focus,select:focus,textarea:focus{
     <div class="engines" id="engines"></div>
   </div>
 
+  <section class="panel" style="margin-top:12px">
+    <div class="panel__head"><h3 data-i18n="ehTitle"></h3><span class="tag" id="eh-badge">—</span></div>
+    <p class="panel__sub" data-i18n="ehDesc"></p>
+    <div class="btn-row">
+      <button class="btn btn--ghost" id="eh-refresh" onclick="PPX.engineHistory(true)" data-i18n="ehRefresh"></button>
+    </div>
+    <p class="field__note" id="eh-warning" hidden></p>
+    <div id="eh-history"></div>
+  </section>
+
+  <section class="panel" style="margin-top:12px">
+    <div class="panel__head"><h3 data-i18n="wfTitle"></h3><span class="tag" id="wf-badge">—</span></div>
+    <p class="panel__sub" data-i18n="wfDesc"></p>
+    <div class="btn-row">
+      <button class="btn btn--ghost" id="wf-refresh" onclick="PPX.workflowList(true)" data-i18n="wfRefresh"></button>
+    </div>
+    <p class="field__note" id="wf-warning" hidden></p>
+    <div id="wf-defs"></div>
+    <hr class="hair">
+    <span class="field__label" data-i18n="wfRunsTitle"></span>
+    <div id="wf-runs"></div>
+  </section>
+
+  <section class="panel" style="margin-top:12px">
+    <div class="panel__head"><h3 data-i18n="knTitle"></h3><span class="tag" id="kn-badge">—</span></div>
+    <p class="panel__sub" data-i18n="knDesc"></p>
+    <div class="btn-row">
+      <button class="btn btn--ghost" id="kn-refresh" onclick="PPX.knowledgeList(true)" data-i18n="knRefresh"></button>
+    </div>
+    <p class="field__note" id="kn-warning" hidden></p>
+    <div class="grid grid--split">
+      <div class="stack">
+        <span class="field__label" data-i18n="knCollections"></span>
+        <div id="kn-collections"></div>
+        <hr class="hair">
+        <span class="field__label" data-i18n="knNewCollection"></span>
+        <label class="field">
+          <span class="field__label" data-i18n="knCollectionID"></span>
+          <input id="kn-cid" type="text" dir="ltr" spellcheck="false" maxlength="64" placeholder="manuals">
+        </label>
+        <label class="field">
+          <span class="field__label" data-i18n="knCollectionName"></span>
+          <input id="kn-cname" type="text" maxlength="80">
+        </label>
+        <label class="field">
+          <span class="field__label" data-i18n="knCollectionSummary"></span>
+          <input id="kn-csummary" type="text" maxlength="400">
+        </label>
+        <div class="btn-row">
+          <button class="btn btn--mini" onclick="PPX.knowledgeCreate()" data-i18n="knCreate"></button>
+        </div>
+        <hr class="hair">
+        <span class="field__label" data-i18n="knImport"></span>
+        <label class="field">
+          <span class="field__label" data-i18n="knTargetCollection"></span>
+          <select id="kn-target"></select>
+        </label>
+        <label class="field">
+          <span class="field__label" data-i18n="knDocTitle"></span>
+          <input id="kn-title" type="text" maxlength="160">
+        </label>
+        <label class="field">
+          <span class="field__label" data-i18n="knDocText"></span>
+          <textarea id="kn-text" rows="4"></textarea>
+        </label>
+        <div class="btn-row">
+          <button class="btn btn--mini" onclick="PPX.knowledgeImportText()" data-i18n="knImportText"></button>
+          <button class="btn btn--tiny" onclick="PPX.knowledgePick()" data-i18n="knImportFile"></button>
+          <input type="file" id="kn-file" style="display:none" onchange="PPX.knowledgeFile(this)">
+        </div>
+        <label class="field">
+          <span class="field__label" data-i18n="knFolderPath"></span>
+          <input id="kn-folder" type="text" dir="ltr" spellcheck="false" maxlength="1024" placeholder="…/notes">
+        </label>
+        <div class="btn-row">
+          <button class="btn btn--tiny" onclick="PPX.knowledgeFolder()" data-i18n="knImportFolder"></button>
+        </div>
+        <p class="field__note" data-i18n="knDocHint"></p>
+      </div>
+      <div class="stack">
+        <label class="field">
+          <span class="field__label" data-i18n="knQuery"></span>
+          <input id="kn-query" type="text" maxlength="200">
+        </label>
+        <div class="btn-row">
+          <button class="btn btn--primary" onclick="PPX.knowledgeSearch()" data-i18n="knSearch"></button>
+        </div>
+        <div id="kn-hits"></div>
+        <hr class="hair">
+        <div class="btn-row">
+          <button class="btn btn--bad" onclick="PPX.knowledgeEraseAll()" data-i18n="knEraseAll"></button>
+        </div>
+        <p class="field__note" data-i18n="knEraseNote"></p>
+      </div>
+    </div>
+    <hr class="hair">
+    <span class="field__label" data-i18n="knDocs"></span>
+    <div id="kn-docs"></div>
+  </section>
+
+  <section class="panel" style="margin-top:12px">
+    <div class="panel__head"><h3 data-i18n="mtTitle"></h3><span class="tag" id="mt-badge">—</span></div>
+    <p class="panel__sub" data-i18n="mtDesc"></p>
+    <div class="grid grid--stats" id="mt-stats"></div>
+    <p class="field__note" id="mt-warning" hidden></p>
+    <div class="btn-row">
+      <button class="btn btn--ghost" id="mt-refresh" onclick="PPX.metricsStatus(true)" data-i18n="mtRefresh"></button>
+      <button class="btn btn--tiny" onclick="PPX.metricsCopy()" data-i18n="mtCopy"></button>
+      <button class="btn btn--tiny" id="mt-reset" onclick="PPX.metricsReset()" data-i18n="mtReset"></button>
+    </div>
+    <p class="field__note" data-i18n="mtResetNote"></p>
+    <hr class="hair">
+    <span class="field__label" data-i18n="mtSamplesTitle"></span>
+    <div class="list" id="mt-samples"></div>
+  </section>
+
   <div class="grid grid--split" style="margin-top:12px">
     <div class="stack">
       <section class="panel">
@@ -1803,6 +1927,120 @@ input:focus,select:focus,textarea:focus{
 
   <div class="panel" style="margin-top:12px">
     <div class="panel__head">
+      <h3 data-i18n="wsTitle"></h3>
+      <span class="tag tag--off" id="ws-badge">—</span>
+    </div>
+    <p class="panel__sub" data-i18n="wsDesc"></p>
+    <div class="grid grid--stats" id="ws-stats"></div>
+    <div class="btn-row" style="margin-top:8px">
+      <button class="btn btn--tiny" onclick="PPX.wsRefresh(true)" data-i18n="wsRefresh"></button>
+    </div>
+    <p class="field__note" data-i18n="wsIdentityNote"></p>
+    <div class="fields">
+      <label class="field">
+        <span class="field__label" data-i18n="wsExecAgentField"></span>
+        <input id="ws-exec-agent" type="text" dir="ltr" spellcheck="false" maxlength="80" placeholder="agent.openclaw">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="wsFingerprintField"></span>
+        <input id="ws-exec-fingerprint" type="text" dir="ltr" spellcheck="false" maxlength="128" placeholder="mac-mini-device-fp">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="wsLeaseTokenField"></span>
+        <input id="ws-exec-lease" type="password" dir="ltr" spellcheck="false" maxlength="128" placeholder="ppxlease-…">
+      </label>
+    </div>
+    <hr class="hair">
+    <div class="grid grid--split">
+      <div class="stack">
+        <span class="field__label" data-i18n="wsAgentTitle"></span>
+        <div class="fields">
+          <label class="field">
+            <span class="field__label" data-i18n="wsAgentIdField"></span>
+            <input id="ws-register-id" type="text" dir="ltr" spellcheck="false" maxlength="80" placeholder="agent.openclaw">
+          </label>
+          <label class="field">
+            <span class="field__label" data-i18n="wsAgentNameField"></span>
+            <input id="ws-register-name" type="text" dir="ltr" spellcheck="false" maxlength="80" placeholder="OpenClaw">
+          </label>
+        </div>
+        <div class="btn-row" style="margin-top:8px">
+          <button class="btn btn--mini" onclick="PPX.wsRegister()" data-i18n="wsRegister"></button>
+        </div>
+        <p class="field__note" data-i18n="wsRegisterNote"></p>
+        <div class="panel__head">
+          <span class="field__label" data-i18n="wsAgentsTitle"></span>
+          <span class="tag" id="ws-agents-tag">0</span>
+        </div>
+        <div class="list" id="ws-agents"><div class="empty" data-i18n="wsAgentsEmpty"></div></div>
+      </div>
+      <div class="stack">
+        <div class="panel__head">
+          <span class="field__label" data-i18n="wsApprovalsTitle"></span>
+          <span class="tag" id="ws-approvals-tag">0</span>
+        </div>
+        <div class="list" id="ws-approvals"><div class="empty" data-i18n="wsApprovalsEmpty"></div></div>
+        <p class="field__note" data-i18n="wsApprovalsNote"></p>
+      </div>
+    </div>
+    <hr class="hair">
+    <div class="grid grid--split">
+      <div class="stack">
+        <span class="field__label" data-i18n="wsGrantIssueTitle"></span>
+        <div class="fields">
+          <label class="field">
+            <span class="field__label" data-i18n="wsGrantAgentField"></span>
+            <input id="ws-grant-agent" type="text" dir="ltr" spellcheck="false" maxlength="80" placeholder="agent.openclaw">
+          </label>
+          <label class="field">
+            <span class="field__label" data-i18n="wsGrantFingerprintField"></span>
+            <input id="ws-grant-fingerprint" type="text" dir="ltr" spellcheck="false" maxlength="128" placeholder="mac-mini-device-fp">
+          </label>
+          <label class="field">
+            <span class="field__label" data-i18n="wsGrantLeaseField"></span>
+            <input id="ws-grant-lease" type="text" dir="ltr" spellcheck="false" maxlength="80" placeholder="lease-id">
+          </label>
+          <label class="field">
+            <span class="field__label" data-i18n="wsGrantRunsField"></span>
+            <input id="ws-grant-runs" type="number" dir="ltr" min="1" max="100000" value="60">
+          </label>
+        </div>
+        <span class="field__label" data-i18n="wsEnginesField"></span>
+        <div id="ws-grant-engines"></div>
+        <span class="field__label" data-i18n="wsToolsField"></span>
+        <div id="ws-grant-tools"></div>
+        <div class="btn-row" style="margin-top:8px">
+          <button class="btn btn--mini" onclick="PPX.wsIssueGrant()" data-i18n="wsGrantIssue"></button>
+        </div>
+        <p class="field__note" data-i18n="wsGrantNote"></p>
+      </div>
+      <div class="stack">
+        <div class="panel__head">
+          <span class="field__label" data-i18n="wsGrantsTitle"></span>
+          <span class="tag" id="ws-grants-tag">0</span>
+        </div>
+        <div class="list" id="ws-grants"><div class="empty" data-i18n="wsGrantsEmpty"></div></div>
+        <p class="field__note" data-i18n="wsGrantsNote"></p>
+      </div>
+    </div>
+    <hr class="hair">
+    <div class="panel__head">
+      <span class="field__label" data-i18n="wsTasksTitle"></span>
+      <span class="tag" id="ws-tasks-tag">0</span>
+    </div>
+    <div class="list" id="ws-tasks"><div class="empty" data-i18n="wsTasksEmpty"></div></div>
+    <p class="field__note" data-i18n="wsTasksNote"></p>
+    <hr class="hair">
+    <div class="panel__head">
+      <span class="field__label" data-i18n="wsTemplatesTitle"></span>
+      <span class="tag" id="ws-templates-tag">0</span>
+    </div>
+    <div class="list" id="ws-templates"><div class="empty" data-i18n="wsTemplatesEmpty"></div></div>
+    <p class="field__note" data-i18n="wsTemplatesNote"></p>
+  </div>
+
+  <div class="panel" style="margin-top:12px">
+    <div class="panel__head">
       <h3 data-i18n="hbTitle"></h3>
       <span class="tag" id="hb-badge">—</span>
     </div>
@@ -2010,6 +2248,58 @@ input:focus,select:focus,textarea:focus{
     <p class="field__note" data-i18n="opWatchNote"></p>
   </div>
 
+  <section class="panel" style="margin-top:12px">
+    <div class="panel__head">
+      <h3 data-i18n="ntTitle"></h3>
+      <span class="tag" id="nt-badge">—</span>
+    </div>
+    <p class="panel__sub" data-i18n="ntDesc"></p>
+    <div class="btn-row">
+      <button class="btn btn--ghost" id="nt-refresh" onclick="PPX.notificationsList(true)" data-i18n="ntRefresh"></button>
+      <button class="btn btn--tiny" id="nt-test" onclick="PPX.notificationsTest()" data-i18n="ntTest"></button>
+      <button class="btn btn--tiny" id="nt-clear" onclick="PPX.notificationsClear()" data-i18n="ntClear"></button>
+    </div>
+    <p class="field__note" id="nt-warning" hidden></p>
+    <div id="nt-switch"></div>
+    <div class="field-row">
+      <label class="field">
+        <span class="field__label" data-i18n="ntRetention"></span>
+        <input id="nt-days" type="number" min="1" max="30" step="1" dir="ltr" value="7">
+      </label>
+      <button class="btn btn--tiny" onclick="PPX.notificationsRetention()" data-i18n="ntApply"></button>
+    </div>
+    <hr class="hair">
+    <span class="field__label" data-i18n="ntMuteTitle"></span>
+    <div id="nt-categories"></div>
+    <hr class="hair">
+    <span class="field__label" data-i18n="ntRecordsTitle"></span>
+    <div id="nt-records"></div>
+  </section>
+
+  <section class="panel" style="margin-top:12px">
+    <div class="panel__head">
+      <h3 data-i18n="bkTitle"></h3>
+      <span class="tag" id="bk-badge">—</span>
+    </div>
+    <p class="panel__sub" data-i18n="bkDesc"></p>
+    <div class="btn-row">
+      <button class="btn btn--mini" id="bk-export" onclick="PPX.exportConfig()" data-i18n="bkExport"></button>
+      <button class="btn btn--mini" id="bk-import" onclick="PPX.importConfig()" data-i18n="bkImport"></button>
+      <input type="file" id="bk-file" accept="application/json,.json" style="display:none" onchange="PPX.pickConfig(this)">
+    </div>
+    <p class="field__note" id="bk-note" hidden></p>
+    <p class="field__note" data-i18n="bkGateNote"></p>
+    <hr class="hair">
+    <span class="field__label" data-i18n="bkSnapshotsTitle"></span>
+    <div class="btn-row">
+      <button class="btn btn--mini" id="bk-create" onclick="PPX.backupCreate()" data-i18n="bkCreate"></button>
+      <button class="btn btn--ghost" id="bk-refresh" onclick="PPX.backupList(true)" data-i18n="bkSnapRefresh"></button>
+    </div>
+    <p class="field__note" id="bk-snap-warning" hidden></p>
+    <div id="bk-snapshots"></div>
+    <p class="field__note" data-i18n="bkExcludedNote"></p>
+  </section>
+
   <div class="savebar">
     <div class="savebar__state">
       <span class="savebar__text" id="hv-save-text" data-i18n="saved"></span>
@@ -2098,6 +2388,11 @@ var TOKEN = (function () {
   return String(m);
 })();
 
+/* The session's synchronizer token, injected by the listener when it serves
+   this document. A cookie-authenticated POST/PUT/PATCH must echo it in the
+   X-PPX-CSRF header; the static document keeps the empty literal. */
+var CSRF = /*PPX_CSRF*/"";
+
 var ROUTE = {
   snapshot: "/api/snapshot",
   events: "/api/events",
@@ -2109,6 +2404,8 @@ var ROUTE = {
   // One click, one fresh offer plus its SVG: a second/third phone pairs while
   // devices are already bound, and the page paints without a second request.
   pairingGenerate: "/api/pairing/generate",
+  configExport: "/api/config/export",
+  configImport: "/api/config/import",
   settings: "/api/settings",
   engineToggle: "/api/engine/toggle",
   engineInvoke: "/api/engine/invoke",
@@ -2180,6 +2477,33 @@ var ROUTE = {
   // The Agent lease card's one console-only path: issue / revoke / revokeAll.
   // The plaintext token exists only in the issue answer; the ledger keeps hashes.
   agentLeaseControl: "/api/agent/lease",
+  // P4-01 agent workspace: the registry, grants, task center and template
+  // catalog, plus the P2 pipeline entry and approval inbox everything runs
+  // through. The page never mints an approval receipt; it only names a request.
+  agentRegistry: "/api/agent/registry",
+  agentGrant: "/api/agent/grant",
+  agentTasks: "/api/agent/tasks",
+  agentTemplates: "/api/agent/templates",
+  agentInvoke: "/api/agent/invoke",
+  agentApproval: "/api/agent/approval",
+  workflowControl: "/api/workflow/control",
+  // P4-04: the local knowledge base. Both routes are POST-only; upload names
+  // its target in the query and carries the raw file bytes as the body.
+  knowledgeControl: "/api/knowledge/control",
+  knowledgeUpload: "/api/knowledge/upload",
+  // P4-07: the local notification inbox. Delivery state (including a denied
+  // macOS permission) is part of every answer, so the page shows why no
+  // banner appeared instead of claiming one did.
+  notificationsControl: "/api/notifications/control",
+  // P4-08: snapshots over the ledger/config files, and the one-click create.
+  // Restore and erase need an explicit confirm in the request.
+  backupControl: "/api/backup/control",
+  backupCreate: "/api/backup/create",
+  // P4-09: the node's own counters and gauge samples, plus the plain-text
+  // rendering assembled on the node.
+  metricsControl: "/api/metrics/control",
+  // P4-03: the engines card's read-only history of direct calls.
+  engineHistory: "/api/engine/history",
   // The hardware card's one console-only path: the loopback self-check and the
   // on-device benchmark whose report is stamped measured_on_device.
   hardwareBenchControl: "/api/hardware/bench"
@@ -2302,6 +2626,152 @@ var I18N = {
   deployFailed: { zh: "无法启动部署", en: "Could not start the deploy" },
   deployCancel: { zh: "已请求取消", en: "Cancellation requested" },
   deployCancelFailed: { zh: "取消失败", en: "Cancellation failed" },
+  deployIdle: { zh: "部署未在运行", en: "The deploy is not running" },
+  bkTitle: { zh: "配置备份与诊断", en: "Configuration backup & diagnostics" },
+  bkDesc: { zh: "导出当前配置（不含任何密钥），或用之前导出的文件恢复。", en: "Export the current configuration (no secrets included), or restore from a file you exported earlier." },
+  bkExport: { zh: "导出配置", en: "Export configuration" },
+  bkImport: { zh: "从文件恢复", en: "Restore from file" },
+  bkExported: { zh: "配置已导出", en: "Configuration exported" },
+  bkExportFailed: { zh: "导出失败", en: "Export failed" },
+  bkImported: { zh: "配置已恢复", en: "Configuration restored" },
+  bkImportRefused: { zh: "配置被拒绝，未导入", en: "Configuration refused; nothing imported" },
+  bkImportFailed: { zh: "恢复失败", en: "Restore failed" },
+  bkKeptSecrets: { zh: "保留本机密钥项", en: "Local secrets kept" },
+  bkWarnings: { zh: "导入警告", en: "Import warnings" },
+  bkTooLarge: { zh: "文件超过 8 MiB 上限，未上传", en: "File exceeds the 8 MiB cap; nothing uploaded" },
+  bkReadFailed: { zh: "无法读取所选文件", en: "Could not read the selected file" },
+  bkGateNote: { zh: "导入只会写入白名单字段：密钥与长期令牌绝不随文件而来，也无法被文件覆盖。", en: "Import writes whitelisted fields only: secrets and long-lived tokens never travel in the file and cannot be overwritten by one." },
+  bkSnapshotsTitle: { zh: "本机快照（账本与配置）", en: "On-disk snapshots (ledgers & config)" },
+  bkCreate: { zh: "立即创建快照", en: "Create snapshot now" },
+  bkSnapRefresh: { zh: "刷新快照", en: "Refresh snapshots" },
+  bkVerify: { zh: "校验", en: "Verify" },
+  bkConfirmVerify: { zh: "再次点击执行校验", en: "Click again to verify" },
+  bkRestore: { zh: "恢复", en: "Restore" },
+  bkConfirmRestore: { zh: "确认覆盖恢复", en: "Confirm restore (overwrites)" },
+  bkErase: { zh: "删除", en: "Erase" },
+  bkConfirmErase: { zh: "确认删除快照", en: "Confirm erase" },
+  bkRestart: { zh: "恢复将在节点重启后生效", en: "The restore takes effect after the node restarts" },
+  bkEmpty: { zh: "还没有快照", en: "No snapshots yet" },
+  bkSnapshotCreated: { zh: "快照已创建", en: "Snapshot created" },
+  bkVerified: { zh: "校验通过", en: "Verification passed" },
+  bkRestored: { zh: "已恢复", en: "Restored" },
+  bkErased: { zh: "快照已删除", en: "Snapshot erased" },
+  bkError: { zh: "备份操作失败", en: "The backup action failed" },
+  bkColName: { zh: "快照", en: "Snapshot" },
+  bkColItems: { zh: "项目", en: "Items" },
+  bkColBytes: { zh: "大小", en: "Size" },
+  bkColCreated: { zh: "创建于", en: "Created" },
+  bkColActions: { zh: "操作", en: "Actions" },
+  bkExcludedNote: { zh: "快照不含配对私钥、设备撤销名单、控制台令牌、助手数据库、引擎文件与 Mesh 密钥；恢复永远无法撤销一台设备的撤销。", en: "Snapshots exclude pairing keys, the device revocation list, the console token, the assistant database, engine files and mesh keys; a restore can never undo a revocation." },
+  mtTitle: { zh: "运行指标（只读计数）", en: "Runtime metrics (read-only counters)" },
+  mtDesc: { zh: "任务、工作流与引擎回执的真实累计计数，加上每 60 秒一条的审批与调度队列采样；数字只存在本机。", en: "Real cumulative counts from tasks, workflows and engine receipts, plus one approval and queue-depth sample every 60 seconds; the numbers stay on this Mac." },
+  mtRefresh: { zh: "刷新指标", en: "Refresh metrics" },
+  mtCopy: { zh: "复制指标文本", en: "Copy report" },
+  mtReset: { zh: "重置计数", en: "Reset counters" },
+  mtResetArmed: { zh: "再次点击确认清零（不可撤销）", en: "Click again to zero the counters (cannot be undone)" },
+  mtResetDone: { zh: "计数已清零", en: "Counters zeroed" },
+  mtResetNote: { zh: "重置会把全部计数与采样清零并写回磁盘，不可撤销。", en: "Reset zeroes every counter and sample on disk; it cannot be undone." },
+  mtReadOnly: { zh: "指标账本为只读：重置会被拒绝", en: "The metrics ledger is read-only; reset will be refused" },
+  mtError: { zh: "指标请求失败", en: "The metrics request failed" },
+  mtSamplesTitle: { zh: "采样（审批 / 调度队列）", en: "Samples (approvals / scheduler queue)" },
+  mtEmptySamples: { zh: "尚无采样；工作流轮询每 60 秒写入一条", en: "No samples yet; the workflow ticker writes one every 60 seconds" },
+  mtTaskTotal: { zh: "创建任务", en: "Tasks created" },
+  mtTaskFailed: { zh: "失败任务", en: "Tasks failed" },
+  mtTaskCancelled: { zh: "取消任务", en: "Tasks cancelled" },
+  mtWorkflows: { zh: "工作流执行", en: "Workflow runs" },
+  mtEngines: { zh: "引擎调用", en: "Engine invocations" },
+  mtApproval: { zh: "待审批", en: "Awaiting approval" },
+  mtQueue: { zh: "调度队列", en: "Scheduler queue" },
+  ntTitle: { zh: "本地通知", en: "Local notifications" },
+  ntDesc: { zh: "控制台事件按级别进入本机收件箱，并尝试发出一条 macOS 通知；记录只含类别、级别与消息，不含事件负载。权限被拒会显示为一条状态，而不是假装已送达。", en: "Console events enter the local inbox by level and one macOS notification is attempted; records carry only the category, level and message — never the event payload. A denied permission is shown as a state instead of pretending a banner appeared." },
+  ntRefresh: { zh: "刷新通知", en: "Refresh inbox" },
+  ntTest: { zh: "发送测试通知", en: "Send test notification" },
+  ntTestSent: { zh: "测试通知已记录", en: "Test notification recorded" },
+  ntClear: { zh: "清空收件箱", en: "Clear inbox" },
+  ntClearArmed: { zh: "再次点击确认清空收件箱", en: "Click again to clear the inbox" },
+  ntCleared: { zh: "收件箱已清空", en: "Inbox cleared" },
+  ntEnabled: { zh: "本地通知总开关", en: "Local notifications master switch" },
+  ntEnabledSaved: { zh: "通知开关已保存", en: "Notification switch saved" },
+  ntRetention: { zh: "保留天数（1–30）", en: "Retention days (1–30)" },
+  ntApply: { zh: "应用", en: "Apply" },
+  ntRetentionRange: { zh: "保留天数需在 1–30 之间", en: "Retention must be between 1 and 30 days" },
+  ntRetentionSaved: { zh: "保留期已应用", en: "Retention applied" },
+  ntMuteTitle: { zh: "按类别静音（关闭开关即静音）", en: "Mute by category (switch off = muted)" },
+  ntMutedNow: { zh: "已静音该类别", en: "Category muted" },
+  ntUnmutedNow: { zh: "已恢复该类别", en: "Category unmuted" },
+  ntRecordsTitle: { zh: "收件箱", en: "Inbox" },
+  ntEmpty: { zh: "收件箱为空", en: "The inbox is empty" },
+  ntColTime: { zh: "时间", en: "Time" },
+  ntColCategory: { zh: "类别", en: "Category" },
+  ntColLevel: { zh: "级别", en: "Level" },
+  ntColMessage: { zh: "消息", en: "Message" },
+  ntColDelivery: { zh: "投递", en: "Delivery" },
+  ntDelivered: { zh: "已投递", en: "Delivered" },
+  ntMuted: { zh: "已静音（仅入账）", en: "Muted (recorded only)" },
+  ntPermissionDenied: { zh: "权限被拒", en: "Permission denied" },
+  ntUnavailable: { zh: "未投递：无系统投递器", en: "Not delivered: no OS deliverer" },
+  ntFailed: { zh: "投递失败", en: "Delivery failed" },
+  ntReadOnly: { zh: "通知账本为只读：改动会被拒绝", en: "The notification ledger is read-only; changes will be refused" },
+  ntError: { zh: "通知请求失败", en: "The notification request failed" },
+  ntDelivery: { zh: "投递状态", en: "Delivery state" },
+  knTitle: { zh: "知识库", en: "Knowledge base" },
+  knDesc: { zh: "全部内容只保存在本机：无嵌入服务、无网络调用、无模型；检索为关键词匹配（中文按单字与双字切分），命中一律标记为不可信数据。", en: "Everything stays on this Mac: no embedding service, no network call, no model. Search is keyword matching (CJK split into unigrams and bigrams) and every hit is marked as untrusted data." },
+  knRefresh: { zh: "刷新知识库", en: "Refresh knowledge" },
+  knCollections: { zh: "集合", en: "Collections" },
+  knNewCollection: { zh: "新建集合", en: "New collection" },
+  knCollectionID: { zh: "集合 ID（小写字母、数字、点、横线、下划线）", en: "Collection ID (lowercase letters, digits, dot, dash, underscore)" },
+  knCollectionName: { zh: "集合名称", en: "Collection name" },
+  knCollectionSummary: { zh: "集合说明（可选）", en: "Collection summary (optional)" },
+  knCreate: { zh: "保存集合", en: "Save collection" },
+  knImport: { zh: "导入", en: "Import" },
+  knTargetCollection: { zh: "目标集合", en: "Target collection" },
+  knDocTitle: { zh: "文档标题（可选，默认用文件名或来源标签）", en: "Document title (optional; defaults to the file name or origin label)" },
+  knDocText: { zh: "文档文本", en: "Document text" },
+  knImportText: { zh: "导入文本", en: "Import text" },
+  knImportFile: { zh: "导入文件", en: "Import file" },
+  knFolderPath: { zh: "本机目录（只导入该层文件，不跟随符号链接）", en: "Local folder (top-level files only; symlinks are not followed)" },
+  knImportFolder: { zh: "导入目录", en: "Import folder" },
+  knDocHint: { zh: "文件类型：txt、md、markdown、json、csv、log、pdf；单文件 ≤ 8 MiB。", en: "File types: txt, md, markdown, json, csv, log, pdf; one file ≤ 8 MiB." },
+  knQuery: { zh: "检索词", en: "Query" },
+  knSearch: { zh: "检索", en: "Search" },
+  knEraseAll: { zh: "清空知识库", en: "Erase everything" },
+  knEraseNote: { zh: "擦除不可撤销；删除集合会连同其文档一起移除。", en: "Erasure cannot be undone; deleting a collection removes its documents with it." },
+  knDocs: { zh: "文档", en: "Documents" },
+  knError: { zh: "知识库请求失败", en: "The knowledge request failed" },
+  knUnavailable: { zh: "知识库不可用", en: "The knowledge base is not available" },
+  knReadOnly: { zh: "知识库账本为只读：写入会被拒绝", en: "The knowledge ledger is read-only; writes will be refused" },
+  knEmptyCollections: { zh: "还没有集合", en: "No collections yet" },
+  knEmptyDocs: { zh: "还没有文档", en: "No documents yet" },
+  knEmptyHits: { zh: "没有命中", en: "No matches" },
+  knColHit: { zh: "命中片段", en: "Match" },
+  knColScore: { zh: "得分", en: "Score" },
+  knColTrust: { zh: "可信度", en: "Trust" },
+  knTrust: { zh: "不可信内容", en: "Untrusted content" },
+  knColCollection: { zh: "集合", en: "Collection" },
+  knColDocs: { zh: "文档数", en: "Documents" },
+  knColActions: { zh: "操作", en: "Actions" },
+  knConfirm: { zh: "再次点击确认", en: "Click again to confirm" },
+  knEraseCollection: { zh: "删除集合", en: "Delete collection" },
+  knColDoc: { zh: "文档", en: "Document" },
+  knColSource: { zh: "来源", en: "Source" },
+  knColChars: { zh: "字符数", en: "Characters" },
+  knColChunks: { zh: "分块数", en: "Chunks" },
+  knColImported: { zh: "导入时间", en: "Imported" },
+  knRemove: { zh: "删除", en: "Remove" },
+  knNeedID: { zh: "先填写集合 ID", en: "Enter a collection ID first" },
+  knNeedCollection: { zh: "先选择集合", en: "Select a collection first" },
+  knNeedText: { zh: "先填写文档文本", en: "Enter the document text first" },
+  knNeedFolder: { zh: "先填写目录路径", en: "Enter the folder path first" },
+  knNeedQuery: { zh: "先填写检索词", en: "Enter a query first" },
+  knFileTooLarge: { zh: "文件超过 8 MiB 上限，未上传", en: "File exceeds the 8 MiB cap; nothing uploaded" },
+  knFileRead: { zh: "无法读取所选文件", en: "Could not read the selected file" },
+  knSaved: { zh: "集合已保存", en: "Collection saved" },
+  knImported: { zh: "导入完成", en: "Import finished" },
+  knUploaded: { zh: "文件已导入", en: "File imported" },
+  knSearchDone: { zh: "检索完成", en: "Search finished" },
+  knRemoved: { zh: "文档已删除", en: "Document removed" },
+  knErased: { zh: "已删除", en: "Erased" },
+  knConfirmEraseAll: { zh: "再次点击将清空整个知识库", en: "Click again to erase the whole knowledge base" },
   installDone: { zh: "本地引擎已就绪", en: "Local engines are ready" },
   installFailedWhy: { zh: "上次部署失败", en: "Last deploy failed" },
   planTitle: { zh: "模型推荐阶梯", en: "Recommended model ladder" },
@@ -2382,6 +2852,7 @@ var I18N = {
   devicesEmpty: { zh: "还没有设备完成扫码配对。", en: "No device has completed the QR handshake yet." },
   revoke: { zh: "撤销", en: "Revoke" },
   revokeDone: { zh: "设备已撤销", en: "Device revoked" },
+  revokeMissing: { zh: "没有可撤销的设备，链上未变化", en: "No live device was revoked; nothing changed" },
   revokeFailed: { zh: "撤销失败", en: "Revoke failed" },
   revokedRow: { zh: "已撤销", en: "revoked" },
   deviceModel: { zh: "机型", en: "Model" },
@@ -2426,6 +2897,54 @@ var I18N = {
   requires: { zh: "依赖", en: "needs" },
   needsModels: { zh: "需要本地模型", en: "needs local models" },
   deterministicFlag: { zh: "确定性 · 不经模型", en: "deterministic · no model" },
+  ehTitle: { zh: "执行回执", en: "Execution receipts" },
+  ehDesc: { zh: "每条直达引擎调用（控制台、配对手机、Agent、调度器）都会落一条不含内容的回执，并持久化在节点账本中。", en: "Every direct engine call (console, paired phone, agent, scheduler) leaves a content-free receipt persisted in the node ledger." },
+  ehRefresh: { zh: "刷新回执", en: "Refresh receipts" },
+  ehEmpty: { zh: "还没有执行回执。", en: "No execution receipts yet." },
+  ehUnavailable: { zh: "本节点未装配引擎执行历史。", en: "Engine execution history is not wired on this node." },
+  ehError: { zh: "读取执行回执失败", en: "Could not load execution receipts" },
+  ehReadOnly: { zh: "历史账本为只读（更新的 schema），只显示内存中的回执。", en: "The history ledger is read-only (newer schema); only in-memory receipts are shown." },
+  ehTime: { zh: "时间", en: "Time" },
+  ehEngine: { zh: "引擎", en: "Engine" },
+  ehAction: { zh: "动作", en: "Action" },
+  ehSource: { zh: "来源", en: "Source" },
+  ehCaller: { zh: "调用方", en: "Caller" },
+  ehResult: { zh: "结果", en: "Result" },
+  ehDuration: { zh: "耗时", en: "Duration" },
+  ehOk: { zh: "成功", en: "Succeeded" },
+  ehFailed: { zh: "失败", en: "Failed" },
+  ehSrcConsole: { zh: "控制台", en: "Console" },
+  ehSrcPhone: { zh: "配对手机", en: "Paired phone" },
+  ehSrcAgent: { zh: "Agent", en: "Agent" },
+  ehSrcScheduler: { zh: "调度器", en: "Scheduler" },
+  wfTitle: { zh: "工作流", en: "Workflows" },
+  wfDesc: { zh: "定义由 Agent 或 API 维护；本面板列出定义与最近运行。手动运行会停在等待执行身份，直到持有租约的执行者接手 —— 本页从不携带租约。", en: "Definitions are maintained by agents or the API; this panel lists definitions and recent runs. A manual run parks at awaiting identity until a lease-holding executor picks it up — this page never carries a lease." },
+  wfRefresh: { zh: "刷新工作流", en: "Refresh workflows" },
+  wfDefsEmpty: { zh: "还没有工作流定义。", en: "No workflow definitions yet." },
+  wfRunsTitle: { zh: "最近运行", en: "Recent runs" },
+  wfRunsEmpty: { zh: "还没有运行记录。", en: "No runs yet." },
+  wfError: { zh: "读取工作流失败", en: "Could not load workflows" },
+  wfUnavailable: { zh: "本节点未装配工作流引擎。", en: "The workflow engine is not wired on this node." },
+  wfRun: { zh: "运行", en: "Run" },
+  wfCancel: { zh: "取消", en: "Cancel" },
+  wfResume: { zh: "恢复", en: "Resume" },
+  wfSteps: { zh: "步", en: "steps" },
+  wfManual: { zh: "手动", en: "Manual" },
+  wfSchedule: { zh: "计划", en: "Schedule" },
+  wfColWorkflow: { zh: "工作流", en: "Workflow" },
+  wfColTrigger: { zh: "触发", en: "Trigger" },
+  wfColState: { zh: "状态", en: "State" },
+  wfColProgress: { zh: "进度", en: "Progress" },
+  wfColUpdated: { zh: "更新", en: "Updated" },
+  wfStateAwaitingIdentity: { zh: "等待执行身份", en: "Awaiting identity" },
+  wfStateRunning: { zh: "运行中", en: "Running" },
+  wfStateWaitingApproval: { zh: "等待审批", en: "Waiting approval" },
+  wfStateInterrupted: { zh: "已中断", en: "Interrupted" },
+  wfStateSucceeded: { zh: "成功", en: "Succeeded" },
+  wfStateFailed: { zh: "失败", en: "Failed" },
+  wfStateCancelled: { zh: "已取消", en: "Cancelled" },
+  wfTriggerSchedule: { zh: "计划触发", en: "Scheduled" },
+  wfTriggerMissed: { zh: "补跑", en: "Missed run" },
   toggleOn: { zh: "已开启", en: "Switched on" },
   toggleOff: { zh: "已关闭", en: "Switched off" },
   toggleFailed: { zh: "开关请求失败", en: "Switch request failed" },
@@ -3121,6 +3640,84 @@ var I18N = {
   alLabelRequired: { zh: "请填写用途标签", en: "give the lease a label" },
   alEngineRequired: { zh: "至少选择一个可调用引擎", en: "pick at least one allowed engine" },
   alFailed: { zh: "租约操作失败", en: "the lease action failed" },
+  /* ---- P4-01 agent workspace: registry, grants, approvals, tasks, templates ---- */
+  wsTitle: { zh: "Agent 工作台 · 注册、授权、审批与任务", en: "Agent workspace · registry, grants, approvals and tasks" },
+  wsDesc: { zh: "从注册、授权到执行与回执的一条龙入口：每个动作都走真实的管线与台账，页面不保存任何回执或令牌。", en: "One place from registration and grants through execution and receipts: every action goes through the real pipeline and ledgers, and the page never stores a receipt or a token." },
+  wsRefresh: { zh: "刷新工作台", en: "Refresh workspace" },
+  wsIdentityNote: { zh: "执行身份：模板执行用这里的 Agent、设备指纹和租约令牌；令牌只在签发时显示一次。", en: "Execution identity: template runs use the agent, device fingerprint and lease token above; the token is shown only once at issue time." },
+  wsExecAgentField: { zh: "执行 Agent", en: "Executing agent" },
+  wsFingerprintField: { zh: "设备指纹", en: "Device fingerprint" },
+  wsLeaseTokenField: { zh: "租约令牌", en: "Lease token" },
+  wsAgentTitle: { zh: "注册与生命周期", en: "Registration and lifecycle" },
+  wsAgentIdField: { zh: "Agent ID", en: "Agent ID" },
+  wsAgentNameField: { zh: "显示名称", en: "Display name" },
+  wsRegister: { zh: "注册 Agent", en: "Register agent" },
+  wsRegisterNote: { zh: "注册只是台账记录：可执行性来自授权，执行仍由管线逐门校验。", en: "Registration is only a ledger entry: executability comes from a grant, and the pipeline still checks every gate." },
+  wsAgentsTitle: { zh: "Agent 列表", en: "Agents" },
+  wsAgentsEmpty: { zh: "还没有注册的 Agent", en: "No agents registered yet" },
+  wsApprovalsTitle: { zh: "审批收件箱", en: "Approval inbox" },
+  wsApprovalsEmpty: { zh: "没有待审批的请求", en: "Nothing is waiting for a decision" },
+  wsApprovalsNote: { zh: "批准只登记服务端回执；请求方须以同一 requestId 重新提交，管线才会核销回执并继续执行。", en: "Approving registers a server-side receipt only; the requester must resubmit the same requestId for the pipeline to redeem it and continue." },
+  wsGrantIssueTitle: { zh: "签发能力授权", en: "Issue a capability grant" },
+  wsGrantAgentField: { zh: "目标 Agent", en: "Target agent" },
+  wsGrantFingerprintField: { zh: "绑定设备指纹", en: "Bound device fingerprint" },
+  wsGrantLeaseField: { zh: "绑定租约 ID", en: "Bound lease ID" },
+  wsGrantRunsField: { zh: "每小时上限", en: "Runs per hour" },
+  wsEnginesField: { zh: "允许的引擎", en: "Allowed engines" },
+  wsToolsField: { zh: "允许的工具（来自可用模板）", en: "Allowed tools (from available templates)" },
+  wsGrantIssue: { zh: "签发授权", en: "Issue grant" },
+  wsGrantNote: { zh: "高风险工具会自动要求机主审批；授权版本随签发/吊销递增，旧回执立即失效。", en: "Risky tools force an owner approval; the grant version bumps on every issue or revoke, so stale receipts die at once." },
+  wsGrantsTitle: { zh: "授权列表", en: "Grants" },
+  wsGrantsEmpty: { zh: "还没有签发过授权", en: "No grants issued yet" },
+  wsGrantsNote: { zh: "吊销即时生效：下一次能力评估即拒绝。", en: "Revocation is immediate: the next capability evaluation refuses." },
+  wsTasksTitle: { zh: "任务中心", en: "Task center" },
+  wsTasksEmpty: { zh: "还没有任务记录", en: "No task records yet" },
+  wsTasksNote: { zh: "只读投影；本进程启动前遗留的非终态任务会被标记，需要人工决定如何处置。", en: "A read-only projection; non-terminal tasks left by a previous process are flagged for an explicit operator decision." },
+  wsTemplatesTitle: { zh: "任务模板", en: "Task templates" },
+  wsTemplatesEmpty: { zh: "没有可用模板", en: "No templates available" },
+  wsTemplatesNote: { zh: "模板只填表单，不是授权：执行仍经过租约、能力、审批与回执。", en: "A template only fills a form; execution still passes lease, capability, approval and receipt." },
+  wsLoaded: { zh: "工作台已刷新", en: "workspace refreshed" },
+  wsFailed: { zh: "工作台操作失败", en: "the workspace action failed" },
+  wsBadgePending: { zh: "待审批", en: "pending" },
+  wsBadgeReady: { zh: "工作台就绪", en: "workspace ready" },
+  wsStatAgents: { zh: "Agent", en: "Agents" },
+  wsStatAgentsNote: { zh: "台账中的注册记录", en: "registered ledger records" },
+  wsStatGrants: { zh: "有效授权", en: "Live grants" },
+  wsStatGrantsNote: { zh: "未吊销的授权", en: "grants not revoked" },
+  wsStatPending: { zh: "待审批", en: "Pending" },
+  wsStatPendingNote: { zh: "等待机主决定", en: "waiting for the owner" },
+  wsStatTasks: { zh: "非终态任务", en: "Open tasks" },
+  wsStatTasksNote: { zh: "含需人工处置的标记", en: "includes needs-attention flags" },
+  wsStatusActive: { zh: "运行中", en: "active" },
+  wsStatusSuspended: { zh: "已暂停", en: "suspended" },
+  wsStatusRevoked: { zh: "已吊销", en: "revoked" },
+  wsSuspend: { zh: "暂停", en: "Suspend" },
+  wsActivate: { zh: "恢复", en: "Activate" },
+  wsRevoke: { zh: "吊销", en: "Revoke" },
+  wsGrantsCount: { zh: "授权", en: "grants" },
+  wsRegisterRequired: { zh: "请填写 Agent ID 与名称", en: "agent id and name are required" },
+  wsGrantIdentityRequired: { zh: "请填写目标 Agent、设备指纹与租约 ID", en: "agent, fingerprint and lease id are required" },
+  wsGrantScopeRequired: { zh: "请至少勾选一个引擎或工具", en: "pick at least one engine or tool" },
+  wsRun: { zh: "执行", en: "Run" },
+  wsArgRequired: { zh: "该参数必填", en: "this argument is required" },
+  wsExecIdentityRequired: { zh: "先填写执行 Agent 与设备指纹", en: "fill the executing agent and fingerprint first" },
+  wsNoLeaseToken: { zh: "先签发租约并把令牌填入执行身份", en: "issue a lease and paste its token into the execution identity first" },
+  wsApprovalNeeded: { zh: "已进入审批队列", en: "queued for owner approval" },
+  wsExecDone: { zh: "执行完成", en: "run completed" },
+  wsDeduplicated: { zh: "幂等重放：返回原回执，未重复执行", en: "idempotent replay: original receipt returned, nothing re-ran" },
+  wsStateQueued: { zh: "排队中", en: "queued" },
+  wsStateWaiting: { zh: "等待审批", en: "waiting approval" },
+  wsStateRunning: { zh: "执行中", en: "running" },
+  wsStateSucceeded: { zh: "成功", en: "succeeded" },
+  wsStateFailed: { zh: "失败", en: "failed" },
+  wsStateCancelled: { zh: "已取消", en: "cancelled" },
+  wsStateTimedOut: { zh: "超时", en: "timed out" },
+  wsNeedsAttention: { zh: "需人工处置", en: "needs attention" },
+  wsRiskSensitive: { zh: "高风险", en: "risky" },
+  wsRiskReadOnly: { zh: "只读", en: "read-only" },
+  wsApprove: { zh: "批准", en: "Approve" },
+  wsDeny: { zh: "拒绝", en: "Deny" },
+  wsExpiresTag: { zh: "到期", en: "expires" },
   /* ---- Local hardware self-check and on-device benchmark ---- */
   hbTitle: { zh: "本机硬件自检与实测跑分", en: "On-device hardware check and benchmark" },
   hbDesc: { zh: "一键探测 127.0.0.1:11434 上的 Ollama 与本地模型，并用真实芯片、统一内存与实测延迟生成带 measured_on_device 标记的报告。", en: "One click probes Ollama on 127.0.0.1:11434 and the configured local model, then records the real chip, unified memory and measured latency into a report stamped measured_on_device." },
@@ -3431,6 +4028,33 @@ var S = {
   pendingRevoke: null,
   engineKeys: "",
   engineRows: {},
+  ehLoading: false,
+  ehReport: null,
+  ehError: null,
+  wfLoading: false,
+  wfReport: null,
+  wfError: null,
+  knLoading: false,
+  knReport: null,
+  knError: null,
+  knHits: null,
+  knPendingRemove: "",
+  knPendingErase: "",
+  knEraseAllArmed: false,
+  mtLoading: false,
+  mtReport: null,
+  mtError: null,
+  mtResetArmed: false,
+  ntLoading: false,
+  ntReport: null,
+  ntError: null,
+  ntClearArmed: false,
+  bkSnapLoading: false,
+  bkSnapReport: null,
+  bkSnapError: null,
+  bkPendingVerify: "",
+  bkPendingRestore: "",
+  bkPendingErase: "",
   gauge: null,
   drillResult: null,
   booted: false
@@ -3534,12 +4158,26 @@ function api(path, options) {
   var opts = options || {};
   var init = { method: opts.method || "GET", headers: {}, cache: "no-store" };
   if (TOKEN) { init.headers["X-PPX-Token"] = TOKEN; }
+  if (CSRF) { init.headers["X-PPX-CSRF"] = CSRF; }
   if (opts.accept === "png") { init.headers["Accept"] = "image/png"; }
   else if (opts.raw) { init.headers["Accept"] = "application/json"; }
   else { init.headers["Accept"] = "application/json"; }
   if (opts.json !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(opts.json);
+  }
+  /* `text` posts a document the page did not author as a JSON object — the
+     config import route reads the body itself, so the file's own bytes (or its
+     decoded text) must reach the wire untouched. */
+  if (opts.text !== undefined) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = String(opts.text);
+  }
+  /* `body` posts raw bytes — the knowledge upload route reads the file itself
+     and names the target in the query, so no wrapper object exists. */
+  if (opts.body !== undefined) {
+    init.headers["Content-Type"] = "application/octet-stream";
+    init.body = opts.body;
   }
   var url = path;
   if (opts.query) {
@@ -3692,7 +4330,7 @@ function applyLang() {
 
 /* ------------------------------------------------------- connection state */
 var CONN = { state: "connecting", lastOk: 0, lastPoll: 0 };
-var CHANNELS = ["install", "pairing", "engine", "bridge", "result", "mesh", "sentinel", "settings", "system"];
+var CHANNELS = ["install", "pairing", "engine", "bridge", "result", "mesh", "sentinel", "settings", "privacy", "update", "discover", "system"];
 
 function connKeyFor(state) { return state === "retry" ? "retryState" : state; }
 function setConn(state) {
@@ -4602,6 +5240,1016 @@ function updateEngineRow(row, descriptor, runtime, snap) {
   var needsModels = (descriptor.requires || []).some(function (item) { return String(item).indexOf("ollama") >= 0; });
   if (needsModels && !ollamaReady(snap)) { row.extras.appendChild(h("span", { cls: "tag tag--warn", text: t("needsModels") })); }
   if (state.lastSummary) { row.extras.appendChild(h("span", { cls: "mute", text: String(state.lastSummary).slice(0, 80) })); }
+}
+
+/* ---------------------------------------------------- execution receipts */
+/* Read-only history of direct engine calls (console, paired phone, agent,
+   scheduler). The panel asks the node what already happened; nothing here
+   changes state, and an unwired or read-only ledger is shown as such instead
+   of a clean-looking empty table. */
+function renderEngineHistory() {
+  var slot = el("eh-history");
+  if (!slot) { return; }
+  var badge = el("eh-badge");
+  var warning = el("eh-warning");
+  if (warning) { clear(warning); warning.hidden = true; }
+  if (S.ehLoading && !S.ehReport) {
+    skeleton("eh-history", 3, 20);
+    if (badge) { badge.textContent = t("loadingShort"); badge.className = "tag tag--off"; }
+    return;
+  }
+  clear(slot);
+  if (S.ehError) {
+    slot.appendChild(h("div", { cls: "empty" }, h("span", { text: t("ehError") + " · " + String(S.ehError) })));
+    if (badge) { badge.textContent = "—"; badge.className = "tag tag--bad"; }
+    return;
+  }
+  var report = S.ehReport;
+  if (!report) { return; }
+  var records = report.records || [];
+  if (warning && report.warning) {
+    warning.hidden = false;
+    warning.textContent = String(report.warning);
+  } else if (warning && report.readOnly) {
+    warning.hidden = false;
+    warning.textContent = t("ehReadOnly");
+  }
+  if (badge) {
+    badge.textContent = String(records.length);
+    badge.className = "tag " + (report.ok ? "tag--ok" : "tag--off");
+  }
+  if (!records.length) { slot.appendChild(emptyState(report.ok ? "ehEmpty" : "ehUnavailable")); return; }
+  var table = h("table", { cls: "table table--rows" });
+  var head = document.createElement("tr");
+  ["ehTime", "ehEngine", "ehAction", "ehSource", "ehCaller", "ehResult", "ehDuration"].forEach(function (key) {
+    head.appendChild(h("th", { text: t(key) }));
+  });
+  var thead = document.createElement("thead");
+  thead.appendChild(head);
+  table.appendChild(thead);
+  var body = document.createElement("tbody");
+  var sourceKeys = { console: "ehSrcConsole", phone: "ehSrcPhone", agent: "ehSrcAgent", scheduler: "ehSrcScheduler" };
+  records.forEach(function (record) {
+    var row = document.createElement("tr");
+    var started = dateOf(record.startedAt);
+    row.appendChild(h("td", { text: stampOf(started) + " · " + relTime(started) }));
+    row.appendChild(h("td", { cls: "mono", text: String(record.engine || "") }));
+    row.appendChild(h("td", { cls: "mono", text: String(record.action || "") }));
+    var sourceLabel = t(sourceKeys[String(record.source)] || "");
+    row.appendChild(h("td", { text: sourceLabel || String(record.source || "") }));
+    row.appendChild(h("td", { cls: "mono mute", text: record.caller ? String(record.caller) : "—" }));
+    row.appendChild(h("td", {}, h("span", {
+      cls: "tag " + (record.ok ? "tag--ok" : "tag--bad"),
+      text: (record.ok ? t("ehOk") : t("ehFailed")) + (record.errorCategory ? " · " + String(record.errorCategory) : "")
+    })));
+    row.appendChild(h("td", { text: fmt(record.durationMs, 0) + " ms" }));
+    body.appendChild(row);
+  });
+  table.appendChild(body);
+  slot.appendChild(table);
+}
+function fetchEngineHistory(force) {
+  if (S.ehLoading) { return; }
+  if (!force && S.ehReport) { renderEngineHistory(); return; }
+  S.ehLoading = true;
+  S.ehError = null;
+  renderEngineHistory();
+  api(ROUTE.engineHistory, { method: "POST", json: { limit: 20 } }).then(function (report) {
+    S.ehLoading = false;
+    S.ehReport = report || null;
+    renderEngineHistory();
+  }).catch(function (error) {
+    S.ehLoading = false;
+    S.ehError = error && error.message ? String(error.message) : String(error);
+    renderEngineHistory();
+    fail("ehError", error);
+  });
+}
+
+/* ------------------------------------------------------------- workflows */
+/* Definitions are written by agents or the API; this panel observes them and
+   operates runs through the one P4-02 control verb. A manual run never
+   executes from the page: it parks at awaiting identity until a lease-holding
+   executor picks it up, and the toast repeats the state the node reported
+   rather than assuming success. */
+var WF_STATE_KEYS = {
+  awaitingIdentity: "wfStateAwaitingIdentity", running: "wfStateRunning",
+  waitingApproval: "wfStateWaitingApproval", interrupted: "wfStateInterrupted",
+  succeeded: "wfStateSucceeded", failed: "wfStateFailed", cancelled: "wfStateCancelled"
+};
+var WF_TRIGGER_KEYS = { manual: "wfManual", schedule: "wfTriggerSchedule", missed: "wfTriggerMissed" };
+function workflowStateLabel(state) {
+  var key = WF_STATE_KEYS[String(state)];
+  return key ? t(key) : String(state || "");
+}
+function workflowStateClass(state) {
+  var raw = String(state);
+  if (raw === "succeeded") { return "tag--ok"; }
+  if (raw === "failed") { return "tag--bad"; }
+  if (raw === "running") { return "tag--accent"; }
+  if (raw === "waitingApproval" || raw === "interrupted") { return "tag--warn"; }
+  return "tag--off";
+}
+function renderWorkflows() {
+  var defsSlot = el("wf-defs");
+  var runsSlot = el("wf-runs");
+  if (!defsSlot || !runsSlot) { return; }
+  var badge = el("wf-badge");
+  var warning = el("wf-warning");
+  if (warning) { clear(warning); warning.hidden = true; }
+  if (S.wfLoading && !S.wfReport) {
+    skeleton("wf-defs", 2, 18);
+    skeleton("wf-runs", 3, 18);
+    if (badge) { badge.textContent = t("loadingShort"); badge.className = "tag tag--off"; }
+    return;
+  }
+  clear(defsSlot);
+  clear(runsSlot);
+  if (S.wfError) {
+    defsSlot.appendChild(h("div", { cls: "empty" }, h("span", { text: t("wfError") + " · " + String(S.wfError) })));
+    if (badge) { badge.textContent = "—"; badge.className = "tag tag--bad"; }
+    return;
+  }
+  var report = S.wfReport;
+  if (!report) { return; }
+  var defs = report.workflows || [];
+  var runs = report.runs || [];
+  if (warning && !report.ok) {
+    warning.hidden = false;
+    warning.textContent = String(report.detail || t("wfUnavailable"));
+  }
+  if (badge) {
+    badge.textContent = String(defs.length);
+    badge.className = "tag " + (report.ok ? "tag--ok" : "tag--off");
+  }
+  if (!defs.length) { defsSlot.appendChild(emptyState(report.ok ? "wfDefsEmpty" : "wfUnavailable")); }
+  else {
+    var defsTable = h("table", { cls: "table table--rows" });
+    var defsHead = document.createElement("tr");
+    ["wfColWorkflow", "wfSchedule", "wfColProgress", "wfColUpdated", "wfRun"].forEach(function (key) {
+      defsHead.appendChild(h("th", { text: t(key) }));
+    });
+    var defsThead = document.createElement("thead");
+    defsThead.appendChild(defsHead);
+    defsTable.appendChild(defsThead);
+    var defsBody = document.createElement("tbody");
+    defs.forEach(function (definition) {
+      var row = document.createElement("tr");
+      row.appendChild(h("td", {}, [
+        h("div", { cls: "cell-strong", text: String(definition.name || "") }),
+        h("div", { cls: "mono mute", text: String(definition.id || "") })
+      ]));
+      var schedule = definition.schedule;
+      row.appendChild(h("td", { text: schedule
+        ? zero2(Number(schedule.hour) || 0) + ":" + zero2(Number(schedule.minute) || 0) + " · " + String(definition.timezone || "UTC")
+        : t("wfManual") }));
+      var steps = definition.steps || [];
+      row.appendChild(h("td", { text: String(steps.length) + " " + t("wfSteps") }));
+      row.appendChild(h("td", { text: stampOf(dateOf(definition.updatedAt)) }));
+      row.appendChild(h("td", {}, h("button", {
+        cls: "btn btn--mini",
+        text: t("wfRun"),
+        "data-wf": String(definition.id || ""),
+        onclick: "PPX.workflowRun(this)"
+      })));
+      defsBody.appendChild(row);
+    });
+    defsTable.appendChild(defsBody);
+    defsSlot.appendChild(defsTable);
+  }
+  if (!runs.length) {
+    if (report.ok) { runsSlot.appendChild(emptyState("wfRunsEmpty")); }
+    return;
+  }
+  var runsTable = h("table", { cls: "table table--rows" });
+  var runsHead = document.createElement("tr");
+  ["wfColWorkflow", "wfColTrigger", "wfColState", "wfColProgress", "wfColUpdated", ""].forEach(function (key) {
+    runsHead.appendChild(h("th", { text: key ? t(key) : "" }));
+  });
+  var runsThead = document.createElement("thead");
+  runsThead.appendChild(runsHead);
+  runsTable.appendChild(runsThead);
+  var runsBody = document.createElement("tbody");
+  runs.forEach(function (run) {
+    var row = document.createElement("tr");
+    row.appendChild(h("td", {}, [
+      h("div", { cls: "cell-strong", text: String(run.workflowName || "") }),
+      h("div", { cls: "mono mute", text: String(run.id || "") })
+    ]));
+    row.appendChild(h("td", { text: t(WF_TRIGGER_KEYS[String(run.trigger)] || "") || String(run.trigger || "") }));
+    row.appendChild(h("td", {}, h("span", {
+      cls: "tag " + workflowStateClass(run.state),
+      text: workflowStateLabel(run.state)
+    })));
+    var steps = run.steps || [];
+    var done = steps.filter(function (step) { return step && step.state === "succeeded"; }).length;
+    row.appendChild(h("td", { text: String(done) + " / " + String(steps.length) }));
+    row.appendChild(h("td", { text: stampOf(dateOf(run.updatedAt)) + " · " + relTime(dateOf(run.updatedAt)) }));
+    var actions = h("td", {});
+    var state = String(run.state || "");
+    if (state === "awaitingIdentity" || state === "interrupted" || state === "waitingApproval") {
+      actions.appendChild(h("button", {
+        cls: "btn btn--mini",
+        text: t("wfResume"),
+        "data-run": String(run.id || ""),
+        onclick: "PPX.workflowResume(this)"
+      }));
+    }
+    if (state !== "succeeded" && state !== "failed" && state !== "cancelled") {
+      actions.appendChild(h("button", {
+        cls: "btn btn--mini",
+        text: t("wfCancel"),
+        "data-run": String(run.id || ""),
+        onclick: "PPX.workflowCancel(this)"
+      }));
+    }
+    row.appendChild(actions);
+    runsBody.appendChild(row);
+  });
+  runsTable.appendChild(runsBody);
+  runsSlot.appendChild(runsTable);
+}
+function fetchWorkflows(force) {
+  if (S.wfLoading) { return; }
+  if (!force && S.wfReport) { renderWorkflows(); return; }
+  S.wfLoading = true;
+  S.wfError = null;
+  renderWorkflows();
+  api(ROUTE.workflowControl, { method: "POST", json: { verb: "list", limit: 20 } }).then(function (report) {
+    S.wfLoading = false;
+    S.wfReport = report || null;
+    renderWorkflows();
+  }).catch(function (error) {
+    S.wfLoading = false;
+    S.wfError = error && error.message ? String(error.message) : String(error);
+    renderWorkflows();
+    fail("wfError", error);
+  });
+}
+function workflowVerb(verb, body, labelKey) {
+  body.verb = verb;
+  body.limit = 20;
+  api(ROUTE.workflowControl, { method: "POST", json: body }).then(function (report) {
+    S.wfReport = report || null;
+    S.wfError = null;
+    renderWorkflows();
+    var state = report && report.detail ? String(report.detail) : "";
+    var label = WF_STATE_KEYS[state] ? workflowStateLabel(state) : state;
+    toast(report && report.ok ? "ok" : "warn", t(labelKey) + (label ? " · " + label : ""));
+  }).catch(function (error) {
+    fail("wfError", error);
+    fetchWorkflows(true);
+  });
+}
+
+/* ------------------------------------------------------------- knowledge */
+/* The local knowledge base (P4-04). Every collection, document, hit and
+   count painted here comes from the node's report; a refused verb repeats
+   the node's own sentence, a read-only ledger is flagged instead of hiding
+   its write buttons' failures, and every hit carries the report's trust tag
+   (`untrusted`) because stored text is data, never a directive. */
+var KN_UPLOAD_LIMIT = 8 * 1024 * 1024;
+function knowledgeAck(report, fallbackKey) {
+  var detail = report && report.detail ? String(report.detail) : t(fallbackKey);
+  toast(report && report.ok ? "ok" : "warn", detail);
+}
+function knowledgeTarget() {
+  var select = el("kn-target");
+  return select ? String(select.value || "") : "";
+}
+function knowledgeCollectionName(report, id) {
+  var found = ((report && report.collections) || []).filter(function (collection) {
+    return String(collection.id || "") === String(id || "");
+  })[0];
+  return found ? String(found.name || found.id || "") : String(id || "");
+}
+function knowledgeArmRemove(id) {
+  if (S.knPendingRemove === id) { return true; }
+  S.knPendingRemove = id;
+  renderKnowledge();
+  window.setTimeout(function () {
+    if (S.knPendingRemove === id) { S.knPendingRemove = ""; renderKnowledge(); }
+  }, 5000);
+  return false;
+}
+function knowledgeArmErase(id) {
+  if (S.knPendingErase === id) { return true; }
+  S.knPendingErase = id;
+  renderKnowledge();
+  window.setTimeout(function () {
+    if (S.knPendingErase === id) { S.knPendingErase = ""; renderKnowledge(); }
+  }, 5000);
+  return false;
+}
+function renderKnowledgeHits() {
+  var slot = el("kn-hits");
+  if (!slot) { return; }
+  clear(slot);
+  if (S.knHits === null || S.knHits === undefined) { return; }
+  if (!S.knHits.length) { slot.appendChild(emptyState("knEmptyHits")); return; }
+  var table = h("table", { cls: "table table--rows" });
+  var head = document.createElement("tr");
+  ["knColHit", "knColScore", "knColTrust"].forEach(function (key) {
+    head.appendChild(h("th", { text: t(key) }));
+  });
+  var thead = document.createElement("thead");
+  thead.appendChild(head);
+  table.appendChild(thead);
+  var body = document.createElement("tbody");
+  S.knHits.forEach(function (hit) {
+    var row = document.createElement("tr");
+    row.appendChild(h("td", {}, [
+      h("div", { cls: "cell-strong", text: String(hit.title || "") }),
+      h("div", { cls: "mono mute", text: String(hit.documentID || "") + " #" + String(hit.chunkIndex) }),
+      h("div", { text: String(hit.snippet || ""), dir: "auto", style: { "margin-top": "6px", "white-space": "pre-wrap" } })
+    ]));
+    row.appendChild(h("td", { cls: "mono", text: fmt(hit.score, 2) }));
+    row.appendChild(h("td", {}, h("span", {
+      cls: "tag " + (String(hit.trust) === "untrusted" ? "tag--warn" : "tag--off"),
+      text: String(hit.trust) === "untrusted" ? t("knTrust") : String(hit.trust || "")
+    })));
+    body.appendChild(row);
+  });
+  table.appendChild(body);
+  slot.appendChild(table);
+}
+function renderKnowledge() {
+  var collectionsSlot = el("kn-collections");
+  var docsSlot = el("kn-docs");
+  if (!collectionsSlot || !docsSlot) { return; }
+  var badge = el("kn-badge");
+  var warning = el("kn-warning");
+  if (warning) { clear(warning); warning.hidden = true; }
+  if (S.knLoading && !S.knReport) {
+    skeleton("kn-collections", 1, 16);
+    skeleton("kn-docs", 2, 18);
+    if (badge) { badge.textContent = t("loadingShort"); badge.className = "tag tag--off"; }
+    return;
+  }
+  clear(collectionsSlot);
+  clear(docsSlot);
+  if (S.knError) {
+    docsSlot.appendChild(h("div", { cls: "empty" }, h("span", { text: t("knError") + " · " + String(S.knError) })));
+    if (badge) { badge.textContent = "—"; badge.className = "tag tag--bad"; }
+    renderKnowledgeHits();
+    return;
+  }
+  var report = S.knReport;
+  if (!report) { return; }
+  var collections = report.collections || [];
+  var documents = report.documents || [];
+  if (warning) {
+    if (!report.ok) {
+      warning.hidden = false;
+      warning.textContent = String(report.detail || t("knUnavailable"));
+    } else if (report.readOnly) {
+      warning.hidden = false;
+      warning.textContent = t("knReadOnly");
+    } else if ((report.warnings || []).length) {
+      warning.hidden = false;
+      warning.textContent = (report.warnings || []).join(" · ");
+    }
+  }
+  if (badge) {
+    badge.textContent = String(documents.length);
+    badge.className = "tag " + (report.ok ? "tag--ok" : "tag--off");
+  }
+  var select = el("kn-target");
+  if (select) {
+    var previous = String(select.value || "");
+    clear(select);
+    collections.forEach(function (collection) {
+      select.appendChild(h("option", {
+        value: String(collection.id || ""),
+        text: String(collection.name || collection.id || "")
+      }));
+    });
+    var keep = collections.some(function (collection) { return String(collection.id || "") === previous; });
+    if (collections.length) { select.value = keep ? previous : String(collections[0].id || ""); }
+  }
+  if (!collections.length) { collectionsSlot.appendChild(emptyState("knEmptyCollections")); }
+  else {
+    var collectionsTable = h("table", { cls: "table table--rows" });
+    var collectionsHead = document.createElement("tr");
+    ["knColCollection", "knColDocs", "knColActions"].forEach(function (key) {
+      collectionsHead.appendChild(h("th", { text: t(key) }));
+    });
+    var collectionsThead = document.createElement("thead");
+    collectionsThead.appendChild(collectionsHead);
+    collectionsTable.appendChild(collectionsThead);
+    var collectionsBody = document.createElement("tbody");
+    collections.forEach(function (collection) {
+      var id = String(collection.id || "");
+      var count = documents.filter(function (document) {
+        return String(document.collectionID || "") === id;
+      }).length;
+      var row = document.createElement("tr");
+      row.appendChild(h("td", {}, [
+        h("div", { cls: "cell-strong", text: String(collection.name || "") }),
+        h("div", { cls: "mono mute", text: id })
+      ]));
+      row.appendChild(h("td", { text: String(count) }));
+      var armed = S.knPendingErase === id;
+      row.appendChild(h("td", {}, h("button", {
+        cls: "btn " + (armed ? "btn--bad" : "btn--tiny"),
+        text: armed ? t("knConfirm") : t("knEraseCollection"),
+        "data-knerase": id,
+        onclick: "PPX.knowledgeEraseCollection(this)"
+      })));
+      collectionsBody.appendChild(row);
+    });
+    collectionsTable.appendChild(collectionsBody);
+    collectionsSlot.appendChild(collectionsTable);
+  }
+  if (!documents.length) { docsSlot.appendChild(emptyState("knEmptyDocs")); }
+  else {
+    var table = h("table", { cls: "table table--rows" });
+    var head = document.createElement("tr");
+    ["knColDoc", "knColCollection", "knColSource", "knColChars", "knColChunks", "knColImported", "knColActions"].forEach(function (key) {
+      head.appendChild(h("th", { text: t(key) }));
+    });
+    var thead = document.createElement("thead");
+    thead.appendChild(head);
+    table.appendChild(thead);
+    var body = document.createElement("tbody");
+    documents.forEach(function (document) {
+      var id = String(document.id || "");
+      var row = document.createElement("tr");
+      row.appendChild(h("td", {}, [
+        h("div", { cls: "cell-strong", text: String(document.title || "") }),
+        h("div", { cls: "mono mute", text: id })
+      ]));
+      row.appendChild(h("td", { text: knowledgeCollectionName(report, document.collectionID) }));
+      row.appendChild(h("td", { cls: "mono mute", text: String(document.source || "") }));
+      row.appendChild(h("td", { text: fmt(document.characterCount, 0) }));
+      row.appendChild(h("td", { text: fmt(document.chunkCount, 0) }));
+      row.appendChild(h("td", { text: stampOf(dateOf(document.importedAt)) + " · " + relTime(dateOf(document.importedAt)) }));
+      var armed = S.knPendingRemove === id;
+      row.appendChild(h("td", {}, h("button", {
+        cls: "btn " + (armed ? "btn--bad" : "btn--tiny"),
+        text: armed ? t("knConfirm") : t("knRemove"),
+        "data-knremove": id,
+        onclick: "PPX.knowledgeRemove(this)"
+      })));
+      body.appendChild(row);
+    });
+    table.appendChild(body);
+    docsSlot.appendChild(table);
+  }
+  renderKnowledgeHits();
+}
+function fetchKnowledge(force) {
+  if (S.knLoading) { return; }
+  if (!force && S.knReport) { renderKnowledge(); return; }
+  S.knLoading = true;
+  S.knError = null;
+  renderKnowledge();
+  api(ROUTE.knowledgeControl, { method: "POST", json: { verb: "list", limit: 50 } }).then(function (report) {
+    S.knLoading = false;
+    S.knReport = report || null;
+    renderKnowledge();
+  }).catch(function (error) {
+    S.knLoading = false;
+    S.knError = error && error.message ? String(error.message) : String(error);
+    renderKnowledge();
+    fail("knError", error);
+  });
+}
+function knowledgeSend(verb, extra, fallbackKey) {
+  var payload = { verb: verb };
+  Object.keys(extra || {}).forEach(function (key) { payload[key] = extra[key]; });
+  return api(ROUTE.knowledgeControl, { method: "POST", json: payload }).then(function (report) {
+    S.knReport = report || null;
+    S.knError = null;
+    if (verb === "remove" || verb === "erase") { S.knHits = null; }
+    renderKnowledge();
+    knowledgeAck(report, fallbackKey);
+    return report;
+  }).catch(function (error) {
+    fail("knError", error);
+    fetchKnowledge(true);
+  });
+}
+function knowledgeCreate() {
+  var id = String((el("kn-cid") || {}).value || "").trim();
+  if (!id) { toast("warn", t("knNeedID")); return; }
+  knowledgeSend("createCollection", {
+    collectionID: id,
+    name: String((el("kn-cname") || {}).value || "").trim(),
+    summary: String((el("kn-csummary") || {}).value || "").trim()
+  }, "knSaved").then(function (report) {
+    if (report && report.ok) {
+      ["kn-cid", "kn-cname", "kn-csummary"].forEach(function (id) {
+        var field = el(id);
+        if (field) { field.value = ""; }
+      });
+    }
+  });
+}
+function knowledgeImportText() {
+  var collection = knowledgeTarget();
+  if (!collection) { toast("warn", t("knNeedCollection")); return; }
+  var text = String((el("kn-text") || {}).value || "");
+  if (!text.trim()) { toast("warn", t("knNeedText")); return; }
+  knowledgeSend("import", {
+    collectionID: collection,
+    title: String((el("kn-title") || {}).value || "").trim(),
+    text: text
+  }, "knImported").then(function (report) {
+    if (report && report.ok) {
+      ["kn-title", "kn-text"].forEach(function (id) {
+        var field = el(id);
+        if (field) { field.value = ""; }
+      });
+    }
+  });
+}
+function knowledgeUploadFile(file) {
+  if (!file) { return; }
+  var collection = knowledgeTarget();
+  if (!collection) { toast("warn", t("knNeedCollection")); return; }
+  if (Number(file.size) > KN_UPLOAD_LIMIT) { toast("warn", t("knFileTooLarge")); return; }
+  var reader = new FileReader();
+  reader.onload = function () {
+    api(ROUTE.knowledgeUpload, {
+      method: "POST",
+      query: { collection: collection, filename: String(file.name || "upload.txt") },
+      body: reader.result
+    }).then(function (report) {
+      S.knReport = report || null;
+      S.knError = null;
+      renderKnowledge();
+      knowledgeAck(report, "knUploaded");
+    }).catch(function (error) {
+      fail("knError", error);
+      fetchKnowledge(true);
+    });
+  };
+  reader.onerror = function () { toast("err", t("knFileRead")); };
+  reader.readAsArrayBuffer(file);
+}
+function knowledgeFolder() {
+  var collection = knowledgeTarget();
+  if (!collection) { toast("warn", t("knNeedCollection")); return; }
+  var path = String((el("kn-folder") || {}).value || "").trim();
+  if (!path) { toast("warn", t("knNeedFolder")); return; }
+  knowledgeSend("importFolder", { collectionID: collection, path: path }, "knImported");
+}
+function knowledgeSearch() {
+  var collection = knowledgeTarget();
+  if (!collection) { toast("warn", t("knNeedCollection")); return; }
+  var query = String((el("kn-query") || {}).value || "").trim();
+  if (!query) { toast("warn", t("knNeedQuery")); return; }
+  api(ROUTE.knowledgeControl, {
+    method: "POST",
+    json: { verb: "search", collectionID: collection, query: query, limit: 20 }
+  }).then(function (report) {
+    S.knReport = report || null;
+    S.knError = null;
+    S.knHits = (report && report.hits) || [];
+    renderKnowledge();
+    knowledgeAck(report, "knSearchDone");
+  }).catch(function (error) { fail("knError", error); });
+}
+function knowledgeRemove(button) {
+  var id = String((button && button.getAttribute("data-knremove")) || "");
+  if (!id) { return; }
+  if (!knowledgeArmRemove(id)) { return; }
+  S.knPendingRemove = "";
+  knowledgeSend("remove", { documentID: id }, "knRemoved");
+}
+function knowledgeEraseCollection(button) {
+  var id = String((button && button.getAttribute("data-knerase")) || "");
+  if (!id) { return; }
+  if (!knowledgeArmErase(id)) { return; }
+  S.knPendingErase = "";
+  knowledgeSend("erase", { collectionID: id }, "knErased");
+}
+function knowledgeEraseAll() {
+  if (!S.knEraseAllArmed) {
+    S.knEraseAllArmed = true;
+    toast("warn", t("knConfirmEraseAll"));
+    window.setTimeout(function () { S.knEraseAllArmed = false; }, 5000);
+    return;
+  }
+  S.knEraseAllArmed = false;
+  knowledgeSend("erase", {}, "knErased");
+}
+
+/* -------------------------------------------------------- metrics (P4-09) */
+/* Every number here is a count the node already wrote down — tasks the ledger
+   settled, workflow runs started, engine receipts appended, plus one gauge
+   sample per ticker pass. The page renders and re-renders; it never adds. */
+function renderMetrics() {
+  var stats = el("mt-stats");
+  var samplesSlot = el("mt-samples");
+  var badge = el("mt-badge");
+  var warning = el("mt-warning");
+  if (!stats || !samplesSlot) { return; }
+  if (warning) { clear(warning); warning.hidden = true; }
+  if (S.mtLoading && !S.mtReport) {
+    skeleton("mt-stats", 1, 14);
+    if (badge) { badge.textContent = t("loadingShort"); badge.className = "tag tag--off"; }
+    return;
+  }
+  clear(stats);
+  clear(samplesSlot);
+  if (S.mtError) {
+    samplesSlot.appendChild(h("div", { cls: "empty" }, h("span", { text: String(S.mtError) })));
+    if (badge) { badge.textContent = "—"; badge.className = "tag tag--bad"; }
+    return;
+  }
+  var report = S.mtReport;
+  if (!report) { return; }
+  var counters = report.counters || {};
+  var samples = report.samples || [];
+  var last = samples.length ? samples[samples.length - 1] : null;
+  if (warning) {
+    if (!report.ok) {
+      warning.hidden = false;
+      warning.textContent = String(report.detail || t("mtError"));
+    } else if (report.readOnly) {
+      warning.hidden = false;
+      warning.textContent = t("mtReadOnly");
+    } else if (report.warning) {
+      warning.hidden = false;
+      warning.textContent = String(report.warning);
+    }
+  }
+  if (badge) {
+    badge.textContent = fmt(counters.taskTotal, 0);
+    badge.className = "tag " + (report.ok ? "tag--ok" : "tag--off");
+  }
+  stats.appendChild(statCard("mtTaskTotal", fmt(counters.taskTotal, 0), null, false, true));
+  stats.appendChild(statCard("mtTaskFailed", fmt(counters.taskFailed, 0), null, false, true));
+  stats.appendChild(statCard("mtTaskCancelled", fmt(counters.taskCancelled, 0), null, false, true));
+  stats.appendChild(statCard("mtWorkflows", fmt(counters.workflowExecutions, 0), null, false, true));
+  stats.appendChild(statCard("mtEngines", fmt(counters.engineInvocations, 0), null, false, true));
+  stats.appendChild(statCard("mtApproval", last ? fmt(last.approvalPending, 0) : "—", null, false, true));
+  stats.appendChild(statCard("mtQueue", last ? fmt(last.schedulerQueueDepth, 0) : "—", null, false, true));
+  if (!samples.length) { samplesSlot.appendChild(emptyState("mtEmptySamples")); return; }
+  samples.slice(-10).reverse().forEach(function (sample) {
+    samplesSlot.appendChild(h("div", { cls: "list__row" }, [
+      h("span", { cls: "mono mute", text: stampOf(dateOf(sample.at)) + " · " + relTime(dateOf(sample.at)) }),
+      h("span", { text: t("mtApproval") + " " + fmt(sample.approvalPending, 0) }),
+      h("span", { text: t("mtQueue") + " " + fmt(sample.schedulerQueueDepth, 0) })
+    ]));
+  });
+}
+function fetchMetrics(force) {
+  if (S.mtLoading) { return Promise.resolve(S.mtReport); }
+  if (!force && S.mtReport) { renderMetrics(); return Promise.resolve(S.mtReport); }
+  S.mtLoading = true;
+  S.mtError = null;
+  renderMetrics();
+  return api(ROUTE.metricsControl, { method: "POST", json: { verb: "status" } }).then(function (report) {
+    S.mtLoading = false;
+    S.mtReport = report || null;
+    renderMetrics();
+    return report;
+  }).catch(function (error) {
+    S.mtLoading = false;
+    S.mtError = error && error.message ? String(error.message) : String(error);
+    renderMetrics();
+    fail("mtError", error);
+  });
+}
+function metricsCopy() {
+  var text = S.mtReport && S.mtReport.text ? String(S.mtReport.text) : "";
+  if (text) { copyText(text); return; }
+  fetchMetrics(true).then(function () {
+    if (S.mtReport && S.mtReport.text) { copyText(String(S.mtReport.text)); }
+  });
+}
+function metricsReset() {
+  if (!S.mtResetArmed) {
+    S.mtResetArmed = true;
+    toast("warn", t("mtResetArmed"));
+    window.setTimeout(function () { S.mtResetArmed = false; }, 5000);
+    return;
+  }
+  S.mtResetArmed = false;
+  api(ROUTE.metricsControl, { method: "POST", json: { verb: "reset" } }).then(function (report) {
+    S.mtReport = report || null;
+    S.mtError = null;
+    renderMetrics();
+    var detail = report && report.detail ? String(report.detail) : t("mtResetDone");
+    toast(report && report.ok ? "ok" : "warn", detail);
+  }).catch(function (error) {
+    fail("mtError", error);
+    fetchMetrics(true);
+  });
+}
+
+/* --------------------------------------------------- notifications (P4-07) */
+/* The inbox the node keeps. Delivery is a state on each row — delivered,
+   muted, permission denied, unavailable or failed — because a 200 only says
+   the row was recorded, never that a banner appeared. */
+var NT_STATE_KEYS = {
+  delivered: "ntDelivered",
+  muted: "ntMuted",
+  permissionDenied: "ntPermissionDenied",
+  unavailable: "ntUnavailable",
+  failed: "ntFailed"
+};
+function ntDeliveryLabel(state) {
+  var key = NT_STATE_KEYS[String(state || "")];
+  return key ? t(key) : String(state || "—");
+}
+function ntDeliveryClass(state) {
+  var value = String(state || "");
+  if (value === "delivered") { return "tag--ok"; }
+  if (value === "permissionDenied" || value === "failed") { return "tag--bad"; }
+  return "tag--off";
+}
+function renderNotifications() {
+  var switchSlot = el("nt-switch");
+  var categoriesSlot = el("nt-categories");
+  var recordsSlot = el("nt-records");
+  var badge = el("nt-badge");
+  var warning = el("nt-warning");
+  if (!switchSlot || !categoriesSlot || !recordsSlot) { return; }
+  if (warning) { clear(warning); warning.hidden = true; }
+  if (S.ntLoading && !S.ntReport) {
+    skeleton("nt-records", 2, 16);
+    if (badge) { badge.textContent = t("loadingShort"); badge.className = "tag tag--off"; }
+    return;
+  }
+  clear(switchSlot);
+  clear(categoriesSlot);
+  clear(recordsSlot);
+  if (S.ntError) {
+    recordsSlot.appendChild(h("div", { cls: "empty" }, h("span", { text: String(S.ntError) })));
+    if (badge) { badge.textContent = "—"; badge.className = "tag tag--bad"; }
+    return;
+  }
+  var report = S.ntReport;
+  if (!report) { return; }
+  var settings = report.settings || {};
+  var muted = settings.muted || [];
+  var records = report.records || [];
+  if (warning) {
+    if (!report.ok) {
+      warning.hidden = false;
+      warning.textContent = String(report.detail || t("ntUnavailable"));
+    } else if (report.readOnly) {
+      warning.hidden = false;
+      warning.textContent = t("ntReadOnly");
+    } else if (report.warning) {
+      warning.hidden = false;
+      warning.textContent = String(report.warning);
+    }
+  }
+  if (badge) {
+    badge.textContent = fmt(records.length, 0);
+    badge.className = "tag " + (report.ok ? "tag--ok" : "tag--off");
+  }
+  switchSlot.appendChild(switchRow("ntEnabled", settings.enabled !== false, function (value) {
+    notificationsSend("setenabled", { enabled: value }, "ntEnabledSaved");
+  }));
+  var days = el("nt-days");
+  if (days && settings.retentionDays) { days.value = String(settings.retentionDays); }
+  CHANNELS.forEach(function (channel) {
+    var isMuted = muted.indexOf(channel) >= 0;
+    var toggle = switchControl(!isMuted, function (on) {
+      notificationsSend(on ? "unmute" : "mute", { category: channel }, on ? "ntUnmutedNow" : "ntMutedNow");
+    }, channel);
+    categoriesSlot.appendChild(h("div", { cls: "switch-row" }, [
+      h("span", { cls: "switch-row__label", text: channel }),
+      toggle
+    ]));
+  });
+  if (!records.length) { recordsSlot.appendChild(emptyState("ntEmpty")); return; }
+  var table = h("table", { cls: "table table--rows" });
+  var head = document.createElement("tr");
+  ["ntColTime", "ntColCategory", "ntColLevel", "ntColMessage", "ntColDelivery"].forEach(function (key) {
+    head.appendChild(h("th", { text: t(key) }));
+  });
+  var thead = document.createElement("thead");
+  thead.appendChild(head);
+  table.appendChild(thead);
+  var body = document.createElement("tbody");
+  records.forEach(function (record) {
+    var row = document.createElement("tr");
+    row.appendChild(h("td", { text: stampOf(dateOf(record.createdAt)) + " · " + relTime(dateOf(record.createdAt)) }));
+    row.appendChild(h("td", { cls: "mono", text: String(record.category || "") }));
+    row.appendChild(h("td", {}, h("span", { cls: "tag tag--off", text: String(record.level || "") })));
+    row.appendChild(h("td", {}, [
+      h("div", { cls: "cell-strong", text: String(record.title || "") }),
+      h("div", { dir: "auto", text: String(record.message || "") })
+    ]));
+    row.appendChild(h("td", {}, h("span", {
+      cls: "tag " + ntDeliveryClass(record.delivery),
+      text: ntDeliveryLabel(record.delivery)
+    })));
+    body.appendChild(row);
+  });
+  table.appendChild(body);
+  recordsSlot.appendChild(table);
+}
+function fetchNotifications(force) {
+  if (S.ntLoading) { return Promise.resolve(S.ntReport); }
+  if (!force && S.ntReport) { renderNotifications(); return Promise.resolve(S.ntReport); }
+  S.ntLoading = true;
+  S.ntError = null;
+  renderNotifications();
+  return api(ROUTE.notificationsControl, { method: "POST", json: { verb: "list", limit: 50 } }).then(function (report) {
+    S.ntLoading = false;
+    S.ntReport = report || null;
+    renderNotifications();
+    return report;
+  }).catch(function (error) {
+    S.ntLoading = false;
+    S.ntError = error && error.message ? String(error.message) : String(error);
+    renderNotifications();
+    fail("ntError", error);
+  });
+}
+function notificationsSend(verb, extra, fallbackKey) {
+  var payload = { verb: verb, limit: 50 };
+  Object.keys(extra || {}).forEach(function (key) { payload[key] = extra[key]; });
+  return api(ROUTE.notificationsControl, { method: "POST", json: payload }).then(function (report) {
+    S.ntReport = report || null;
+    S.ntError = null;
+    renderNotifications();
+    var detail = report && report.detail ? String(report.detail) : t(fallbackKey);
+    toast(report && report.ok ? "ok" : "warn", detail);
+    return report;
+  }).catch(function (error) {
+    fail("ntError", error);
+    fetchNotifications(true);
+  });
+}
+function notificationsTest() {
+  notificationsSend("test", {}, "ntTestSent").then(function (report) {
+    if (report && report.ok && report.delivery) {
+      toast("info", t("ntDelivery") + " · " + ntDeliveryLabel(report.delivery));
+    }
+  });
+}
+function notificationsRetention() {
+  var field = el("nt-days");
+  var days = parseInt(field ? field.value : "", 10);
+  if (!days || days < 1 || days > 30) { toast("warn", t("ntRetentionRange")); return; }
+  notificationsSend("retention", { days: days }, "ntRetentionSaved");
+}
+function notificationsClear() {
+  if (!S.ntClearArmed) {
+    S.ntClearArmed = true;
+    toast("warn", t("ntClearArmed"));
+    window.setTimeout(function () { S.ntClearArmed = false; }, 5000);
+    return;
+  }
+  S.ntClearArmed = false;
+  notificationsSend("clear", {}, "ntCleared");
+}
+
+/* -------------------------------------------------------- backup (P4-08) */
+/* Snapshots are files under `backups/` written by the node. Restore and erase
+   are two-click actions and name one snapshot; a successful restore reports
+   `requiresRestart`, and the panel repeats it as a standing note. */
+function backupArm(field, name) {
+  if (S[field] === name) { return true; }
+  S[field] = name;
+  renderBackupSnapshots();
+  window.setTimeout(function () {
+    if (S[field] === name) { S[field] = ""; renderBackupSnapshots(); }
+  }, 5000);
+  return false;
+}
+function renderBackupSnapshots() {
+  var slot = el("bk-snapshots");
+  var warning = el("bk-snap-warning");
+  if (!slot) { return; }
+  if (warning) { clear(warning); warning.hidden = true; }
+  clear(slot);
+  if (S.bkSnapLoading && !S.bkSnapReport) {
+    skeleton("bk-snapshots", 2, 14);
+    return;
+  }
+  if (S.bkSnapError) {
+    slot.appendChild(h("div", { cls: "empty" }, h("span", { text: String(S.bkSnapError) })));
+    return;
+  }
+  var report = S.bkSnapReport;
+  if (!report) { return; }
+  var snapshots = report.snapshots || [];
+  if (warning && (report.warnings || []).length) {
+    warning.hidden = false;
+    warning.textContent = (report.warnings || []).join(" · ");
+  }
+  if (!snapshots.length) { slot.appendChild(emptyState("bkEmpty")); return; }
+  var table = h("table", { cls: "table table--rows" });
+  var head = document.createElement("tr");
+  ["bkColName", "bkColItems", "bkColBytes", "bkColCreated", "bkColActions"].forEach(function (key) {
+    head.appendChild(h("th", { text: t(key) }));
+  });
+  var thead = document.createElement("tr");
+  thead.appendChild(head);
+  var theadWrap = document.createElement("thead");
+  theadWrap.appendChild(thead);
+  table.appendChild(theadWrap);
+  var body = document.createElement("tbody");
+  snapshots.forEach(function (snapshot) {
+    var name = String(snapshot.name || "");
+    var row = document.createElement("tr");
+    row.appendChild(h("td", { cls: "mono", text: name }));
+    row.appendChild(h("td", { text: fmt(snapshot.itemCount, 0) }));
+    row.appendChild(h("td", { text: bytes(snapshot.totalBytes) }));
+    row.appendChild(h("td", { text: stampOf(dateOf(snapshot.createdAt)) + " · " + relTime(dateOf(snapshot.createdAt)) }));
+    var verifyArmed = S.bkPendingVerify === name;
+    var restoreArmed = S.bkPendingRestore === name;
+    var eraseArmed = S.bkPendingErase === name;
+    row.appendChild(h("td", {}, [
+      h("button", {
+        cls: "btn btn--tiny",
+        text: verifyArmed ? t("bkConfirmVerify") : t("bkVerify"),
+        "data-bksnap": name,
+        onclick: "PPX.backupVerify(this)"
+      }),
+      h("button", {
+        cls: "btn " + (restoreArmed ? "btn--bad" : "btn--tiny"),
+        text: restoreArmed ? t("bkConfirmRestore") : t("bkRestore"),
+        "data-bksnap": name,
+        onclick: "PPX.backupRestore(this)"
+      }),
+      h("button", {
+        cls: "btn " + (eraseArmed ? "btn--bad" : "btn--tiny"),
+        text: eraseArmed ? t("bkConfirmErase") : t("bkErase"),
+        "data-bksnap": name,
+        onclick: "PPX.backupErase(this)"
+      })
+    ]));
+    body.appendChild(row);
+  });
+  table.appendChild(body);
+  slot.appendChild(table);
+}
+function fetchBackupSnapshots(force) {
+  if (S.bkSnapLoading) { return Promise.resolve(S.bkSnapReport); }
+  if (!force && S.bkSnapReport) { renderBackupSnapshots(); return Promise.resolve(S.bkSnapReport); }
+  S.bkSnapLoading = true;
+  S.bkSnapError = null;
+  renderBackupSnapshots();
+  return api(ROUTE.backupControl, { method: "POST", json: { verb: "list" } }).then(function (report) {
+    S.bkSnapLoading = false;
+    S.bkSnapReport = report || null;
+    renderBackupSnapshots();
+    return report;
+  }).catch(function (error) {
+    S.bkSnapLoading = false;
+    S.bkSnapError = error && error.message ? String(error.message) : String(error);
+    renderBackupSnapshots();
+    fail("bkError", error);
+  });
+}
+function backupAck(report, fallbackKey) {
+  var detail = report && report.detail ? String(report.detail) : t(fallbackKey);
+  if (report && report.ok && report.requiresRestart) { detail = detail + " · " + t("bkRestart"); }
+  toast(report && report.ok ? "ok" : "warn", detail);
+}
+function backupCreate() {
+  api(ROUTE.backupCreate, { method: "POST" }).then(function (report) {
+    S.bkSnapReport = report || null;
+    S.bkSnapError = null;
+    renderBackupSnapshots();
+    backupAck(report, "bkSnapshotCreated");
+  }).catch(function (error) {
+    fail("bkError", error);
+    fetchBackupSnapshots(true);
+  });
+}
+function backupSend(verb, name, fallbackKey) {
+  api(ROUTE.backupControl, { method: "POST", json: { verb: verb, snapshot: name, confirm: verb === "restore" || verb === "erase" ? true : undefined } }).then(function (report) {
+    S.bkSnapReport = report || null;
+    S.bkSnapError = null;
+    renderBackupSnapshots();
+    backupAck(report, fallbackKey);
+  }).catch(function (error) {
+    fail("bkError", error);
+    fetchBackupSnapshots(true);
+  });
+}
+function backupVerify(button) {
+  var name = String((button && button.getAttribute("data-bksnap")) || "");
+  if (!name) { return; }
+  if (!backupArm("bkPendingVerify", name)) { return; }
+  S.bkPendingVerify = "";
+  backupSend("verify", name, "bkVerified");
+}
+function backupRestore(button) {
+  var name = String((button && button.getAttribute("data-bksnap")) || "");
+  if (!name) { return; }
+  if (!backupArm("bkPendingRestore", name)) { return; }
+  S.bkPendingRestore = "";
+  backupSend("restore", name, "bkRestored");
+}
+function backupErase(button) {
+  var name = String((button && button.getAttribute("data-bksnap")) || "");
+  if (!name) { return; }
+  if (!backupArm("bkPendingErase", name)) { return; }
+  S.bkPendingErase = "";
+  backupSend("erase", name, "bkErased");
 }
 
 /* ------------------------------------------------------- settings document */
@@ -6450,6 +8098,393 @@ function alIssue() {
     toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || ""));
   }).catch(function (error) { AL_BUSY = false; fail("alFailed", error); });
 }
+/* ---- Agent workspace: registry, grants, approvals, tasks and templates ----
+   The page is a client of the same routes an external Agent Host uses: it can
+   register, issue and revoke, decide pending approvals and submit template
+   runs, but every gate (lease, capability, approval redemption, idempotency)
+   re-validates inside the pipeline, so nothing here is an authority. */
+var WS_BUSY = false;
+var WS_STATE = { loaded: false, agents: [], grants: [], pending: [], tasks: [], templates: [] };
+function wsStateTerminal(state) {
+  return state === "succeeded" || state === "failed" || state === "cancelled" || state === "timedOut";
+}
+function wsStateKind(state) {
+  if (state === "succeeded") { return "ok"; }
+  if (state === "failed" || state === "cancelled" || state === "timedOut") { return "bad"; }
+  return "warn";
+}
+function wsStateLabel(state) {
+  if (state === "queued") { return t("wsStateQueued"); }
+  if (state === "waitingApproval") { return t("wsStateWaiting"); }
+  if (state === "running") { return t("wsStateRunning"); }
+  if (state === "succeeded") { return t("wsStateSucceeded"); }
+  if (state === "failed") { return t("wsStateFailed"); }
+  if (state === "cancelled") { return t("wsStateCancelled"); }
+  return t("wsStateTimedOut");
+}
+function wsStatusLabel(status) {
+  if (status === "active") { return t("wsStatusActive"); }
+  if (status === "suspended") { return t("wsStatusSuspended"); }
+  return t("wsStatusRevoked");
+}
+function wsChecked(host) {
+  var picked = [];
+  if (!host) { return picked; }
+  Array.prototype.forEach.call(host.querySelectorAll("input[type=checkbox]"), function (box) {
+    if (box.checked) { picked.push(String(box.value)); }
+  });
+  return picked;
+}
+function wsEngineRows() {
+  var kinds = [], seen = {};
+  function add(kind) {
+    var value = String(kind || "");
+    if (value && !seen[value]) { seen[value] = true; kinds.push(value); }
+  }
+  ((S.snap && S.snap.descriptors) || []).forEach(function (row) { add(row.kind); });
+  WS_STATE.templates.forEach(function (tpl) { add(tpl.engine); });
+  return kinds;
+}
+function wsEngineTitle(kind) {
+  var rows = (S.snap && S.snap.descriptors) || [];
+  for (var i = 0; i < rows.length; i += 1) {
+    if (String(rows[i].kind || "") === kind) { return alEngineTitle(rows[i]); }
+  }
+  return kind;
+}
+function buildWorkspaceControls() {
+  var engineHost = el("ws-grant-engines");
+  if (engineHost) {
+    var previous = wsChecked(engineHost);
+    var fresh = !engineHost.querySelector("input[type=checkbox]");
+    clear(engineHost);
+    var wrap = h("div", { cls: "fields" });
+    wsEngineRows().forEach(function (kind) {
+      var box = h("input", { type: "checkbox" });
+      box.value = kind;
+      box.checked = fresh ? false : previous.indexOf(kind) >= 0;
+      wrap.appendChild(h("label", { cls: "check" }, [box, h("span", { text: wsEngineTitle(kind) })]));
+    });
+    engineHost.appendChild(wrap);
+  }
+  var toolHost = el("ws-grant-tools");
+  if (toolHost) {
+    var picked = wsChecked(toolHost);
+    var toolFresh = !toolHost.querySelector("input[type=checkbox]");
+    clear(toolHost);
+    var toolWrap = h("div", { cls: "fields" });
+    var seen = {};
+    WS_STATE.templates.forEach(function (tpl) {
+      var id = String(tpl.toolID || "");
+      if (!id || seen[id]) { return; }
+      seen[id] = true;
+      var box = h("input", { type: "checkbox" });
+      box.value = id;
+      box.checked = toolFresh ? false : picked.indexOf(id) >= 0;
+      box.addEventListener("change", function () {
+        if (!box.checked || !engineHost) { return; }
+        /* Picking a tool also ticks the engine the grant must declare; the
+           service still validates it, this only spares a round trip. */
+        Array.prototype.forEach.call(engineHost.querySelectorAll("input[type=checkbox]"), function (candidate) {
+          if (String(candidate.value) === String(tpl.engine || "")) { candidate.checked = true; }
+        });
+      });
+      toolWrap.appendChild(h("label", { cls: "check" }, [box, h("span", { cls: "mono", text: id })]));
+    });
+    toolHost.appendChild(toolWrap);
+  }
+}
+function wsLoadAll() {
+  return api(ROUTE.agentRegistry, { method: "POST", json: { verb: "list" } }).then(function (registry) {
+    WS_STATE.agents = (registry && registry.agents) || [];
+    return api(ROUTE.agentGrant, { method: "POST", json: { verb: "list" } });
+  }).then(function (grants) {
+    WS_STATE.grants = (grants && grants.grants) || [];
+    return api(ROUTE.agentApproval, { method: "POST", json: { verb: "list" } });
+  }).then(function (approvals) {
+    WS_STATE.pending = (approvals && approvals.pending) || [];
+    return api(ROUTE.agentTasks, { method: "POST", json: { verb: "list", limit: 50 } });
+  }).then(function (tasks) {
+    WS_STATE.tasks = (tasks && tasks.tasks) || [];
+    return api(ROUTE.agentTemplates, { method: "POST" });
+  }).then(function (templates) {
+    WS_STATE.templates = Array.isArray(templates) ? templates : [];
+  });
+}
+function wsRefresh(manual) {
+  if (WS_BUSY) { return; }
+  WS_BUSY = true;
+  wsLoadAll().then(function () {
+    WS_BUSY = false;
+    WS_STATE.loaded = true;
+    renderWorkspace();
+    buildWorkspaceControls();
+    if (manual) { toast("ok", t("wsLoaded")); }
+  }).catch(function (error) {
+    WS_BUSY = false;
+    fail("wsFailed", error);
+  });
+}
+function wsAfterMutation(report, verb) {
+  WS_BUSY = false;
+  renderWorkspace();
+  buildWorkspaceControls();
+  toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || verb));
+}
+function wsRegistryControl(verb, agentID) {
+  if (WS_BUSY) { return; }
+  WS_BUSY = true;
+  api(ROUTE.agentRegistry, { method: "POST", json: { verb: verb, agentId: agentID } }).then(function (report) {
+    WS_STATE.agents = (report && report.agents) || [];
+    wsAfterMutation(report, verb);
+  }).catch(function (error) { WS_BUSY = false; fail("wsFailed", error); });
+}
+function wsRegister() {
+  if (WS_BUSY) { return; }
+  var idEl = el("ws-register-id"), nameEl = el("ws-register-name");
+  var agentID = String((idEl && idEl.value) || "").trim();
+  var name = String((nameEl && nameEl.value) || "").trim();
+  if (!agentID || !name) { toast("warn", t("wsRegisterRequired")); return; }
+  WS_BUSY = true;
+  api(ROUTE.agentRegistry, { method: "POST", json: { verb: "register", agentId: agentID, name: name } }).then(function (report) {
+    WS_STATE.agents = (report && report.agents) || [];
+    wsAfterMutation(report, "register");
+  }).catch(function (error) { WS_BUSY = false; fail("wsFailed", error); });
+}
+function wsDecide(verb, requestID) {
+  if (WS_BUSY) { return; }
+  WS_BUSY = true;
+  api(ROUTE.agentApproval, { method: "POST", json: { verb: verb, requestId: requestID } }).then(function (report) {
+    WS_STATE.pending = (report && report.pending) || [];
+    wsAfterMutation(report, verb);
+  }).catch(function (error) { WS_BUSY = false; fail("wsFailed", error); });
+}
+function wsIssueGrant() {
+  if (WS_BUSY) { return; }
+  var agent = String(((el("ws-grant-agent") || {}).value) || "").trim();
+  var fingerprint = String(((el("ws-grant-fingerprint") || {}).value) || "").trim();
+  var lease = String(((el("ws-grant-lease") || {}).value) || "").trim();
+  if (!agent || !fingerprint || !lease) { toast("warn", t("wsGrantIdentityRequired")); return; }
+  var engines = wsChecked(el("ws-grant-engines"));
+  var tools = wsChecked(el("ws-grant-tools"));
+  if (!engines.length && !tools.length) { toast("warn", t("wsGrantScopeRequired")); return; }
+  var runsEl = el("ws-grant-runs");
+  var runs = Number((runsEl && runsEl.value) || 60);
+  if (!isFinite(runs) || runs < 1) { runs = 60; }
+  WS_BUSY = true;
+  api(ROUTE.agentGrant, { method: "POST", json: {
+    verb: "issue", agentId: agent, deviceFingerprint: fingerprint, leaseId: lease,
+    engines: engines, tools: tools, maxRunsPerHour: Math.floor(runs)
+  } }).then(function (report) {
+    WS_STATE.grants = (report && report.grants) || [];
+    wsAfterMutation(report, "issue");
+  }).catch(function (error) { WS_BUSY = false; fail("wsFailed", error); });
+}
+function wsRevokeGrant(grantID) {
+  if (WS_BUSY) { return; }
+  WS_BUSY = true;
+  api(ROUTE.agentGrant, { method: "POST", json: { verb: "revoke", grantId: grantID } }).then(function (report) {
+    WS_STATE.grants = (report && report.grants) || [];
+    wsAfterMutation(report, "revoke");
+  }).catch(function (error) { WS_BUSY = false; fail("wsFailed", error); });
+}
+function wsRunTemplate(tpl, inputs) {
+  var agentEl = el("ws-exec-agent"), fpEl = el("ws-exec-fingerprint"), leaseEl = el("ws-exec-lease");
+  var agent = String((agentEl && agentEl.value) || "").trim();
+  var fingerprint = String((fpEl && fpEl.value) || "").trim();
+  var lease = String((leaseEl && leaseEl.value) || "").trim();
+  if (!agent || !fingerprint) { toast("warn", t("wsExecIdentityRequired")); return; }
+  if (!lease) { toast("warn", t("wsNoLeaseToken")); return; }
+  var args = {};
+  Object.keys(tpl.defaultArguments || {}).forEach(function (key) { args[key] = tpl.defaultArguments[key]; });
+  for (var i = 0; i < inputs.length; i += 1) {
+    var value = String(inputs[i].input.value || "").trim();
+    if (!value) { toast("warn", t("wsArgRequired") + ": " + inputs[i].name); inputs[i].input.focus(); return; }
+    args[inputs[i].name] = value;
+  }
+  var requestId = "ws-" + String(tpl.id || "template") + "-" + Date.now().toString(36);
+  api(ROUTE.agentInvoke, { method: "POST", json: {
+    requestId: requestId, agentId: agent, deviceFingerprint: fingerprint,
+    lease: lease, toolId: String(tpl.toolID || ""), arguments: args
+  } }).then(function (report) {
+    var outcome = String((report && report.outcome) || "");
+    if (outcome === "waitingApproval") {
+      toast("warn", t("wsApprovalNeeded") + " · " + String(report.approvalRequestId || ""));
+    } else if (outcome === "completed") {
+      toast("ok", t("wsExecDone") + " · " + String(report.taskId || ""));
+    } else {
+      toast("ok", t("wsDeduplicated"));
+    }
+    wsRefresh(false);
+  }).catch(function (error) { fail("wsFailed", error); wsRefresh(false); });
+}
+function renderWorkspaceAgents() {
+  var tag = el("ws-agents-tag");
+  if (tag) { tag.textContent = String(WS_STATE.agents.length); }
+  var host = el("ws-agents");
+  if (!host) { return; }
+  clear(host);
+  if (!WS_STATE.agents.length) { host.appendChild(h("div", { cls: "empty", text: t("wsAgentsEmpty") })); }
+  WS_STATE.agents.forEach(function (row) {
+    var status = String(row.status || "");
+    var kind = status === "active" ? "ok" : status === "suspended" ? "warn" : "bad";
+    var controls = [];
+    if (status !== "revoked") {
+      var toggle = h("button", { cls: "btn btn--tiny", type: "button", text: status === "active" ? t("wsSuspend") : t("wsActivate") });
+      toggle.addEventListener("click", function () {
+        wsRegistryControl(status === "active" ? "suspend" : "activate", String(row.id || ""));
+      });
+      controls.push(toggle);
+      var revoke = h("button", { cls: "btn btn--tiny", type: "button", text: t("wsRevoke") });
+      revoke.addEventListener("click", function () { wsRegistryControl("revoke", String(row.id || "")); });
+      controls.push(revoke);
+    }
+    host.appendChild(h("div", { cls: "list__row" }, [
+      h("span", { cls: "dot dot--" + kind }),
+      h("span", { cls: "pv-line mono", text: String(row.id || "") }),
+      h("span", { cls: "pv-line", text: String(row.name || "") }),
+      pvTag(wsStatusLabel(status), kind),
+      h("span", { cls: "pv-meta mono", text: "v" + String(row.capabilityVersion || 0) }),
+      h("span", { cls: "pv-meta mono", text: t("wsGrantsCount") + " " + String(row.grantCount || 0) }),
+      h("span", { cls: "pv-meta", text: pvWhen(row.registeredAt) })
+    ].concat(controls)));
+  });
+}
+function renderWorkspaceApprovals() {
+  var tag = el("ws-approvals-tag");
+  if (tag) {
+    tag.textContent = String(WS_STATE.pending.length);
+    tag.className = "tag" + (WS_STATE.pending.length ? " tag--warn" : "");
+  }
+  var host = el("ws-approvals");
+  if (!host) { return; }
+  clear(host);
+  if (!WS_STATE.pending.length) { host.appendChild(h("div", { cls: "empty", text: t("wsApprovalsEmpty") })); }
+  WS_STATE.pending.forEach(function (row) {
+    var approve = h("button", { cls: "btn btn--tiny", type: "button", text: t("wsApprove") });
+    approve.addEventListener("click", function () { wsDecide("approve", String(row.id || "")); });
+    var deny = h("button", { cls: "btn btn--tiny", type: "button", text: t("wsDeny") });
+    deny.addEventListener("click", function () { wsDecide("deny", String(row.id || "")); });
+    host.appendChild(h("div", { cls: "list__row" }, [
+      h("span", { cls: "dot dot--warn" }),
+      h("span", { cls: "pv-line mono", text: String(row.toolID || "") }),
+      h("span", { cls: "pv-line", text: String(row.agentID || "") }),
+      pvTag(String(row.risk || ""), "warn"),
+      h("span", { cls: "pv-meta mono", text: String(row.id || "") }),
+      h("span", { cls: "pv-meta", text: t("wsExpiresTag") + " " + pvWhen(row.expiresAt) }),
+      approve,
+      deny
+    ]));
+  });
+}
+function renderWorkspaceGrants() {
+  var tag = el("ws-grants-tag");
+  if (tag) { tag.textContent = String(WS_STATE.grants.length); }
+  var host = el("ws-grants");
+  if (!host) { return; }
+  clear(host);
+  if (!WS_STATE.grants.length) { host.appendChild(h("div", { cls: "empty", text: t("wsGrantsEmpty") })); }
+  WS_STATE.grants.forEach(function (row) {
+    var revoked = Boolean(row.revokedAt);
+    var revoke = h("button", { cls: "btn btn--tiny", type: "button", text: t("wsRevoke") });
+    if (revoked) { revoke.classList.add("is-disabled"); }
+    revoke.addEventListener("click", function () { if (!revoked) { wsRevokeGrant(String(row.id || "")); } });
+    host.appendChild(h("div", { cls: "list__row" }, [
+      h("span", { cls: "dot dot--" + (revoked ? "bad" : "ok") }),
+      h("span", { cls: "pv-line mono", text: String(row.agentID || "") }),
+      h("span", { cls: "pv-meta mono", text: "v" + String(row.capabilityVersion || 0) }),
+      h("span", { cls: "pv-meta mono", text: (row.engines || []).join(", ") }),
+      h("span", { cls: "pv-meta mono", text: (row.tools || []).join(", ") }),
+      h("span", { cls: "pv-meta mono", text: String(row.maxRunsPerHour || 0) + "/h" }),
+      pvTag(revoked ? t("wsStatusRevoked") : t("wsStatusActive"), revoked ? "bad" : "ok"),
+      h("span", { cls: "pv-meta", text: row.expiresAt ? t("wsExpiresTag") + " " + pvWhen(row.expiresAt) : "" }),
+      revoke
+    ]));
+  });
+}
+function renderWorkspaceTasks() {
+  var tag = el("ws-tasks-tag");
+  if (tag) { tag.textContent = String(WS_STATE.tasks.length); }
+  var host = el("ws-tasks");
+  if (!host) { return; }
+  clear(host);
+  if (!WS_STATE.tasks.length) { host.appendChild(h("div", { cls: "empty", text: t("wsTasksEmpty") })); }
+  WS_STATE.tasks.forEach(function (row) {
+    var state = String(row.state || "");
+    var cells = [
+      h("span", { cls: "dot dot--" + wsStateKind(state) }),
+      h("span", { cls: "pv-line mono", text: String(row.toolID || "") }),
+      h("span", { cls: "pv-line", text: String(row.agentID || "") }),
+      pvTag(wsStateLabel(state), wsStateKind(state)),
+      h("span", { cls: "pv-meta", text: pvWhen(row.createdAt) })
+    ];
+    if (row.needsAttention) { cells.push(pvTag(t("wsNeedsAttention"), "warn")); }
+    if (row.approvalRequestID) { cells.push(h("span", { cls: "pv-meta mono", text: String(row.approvalRequestID) })); }
+    if (row.failureReason) { cells.push(h("span", { cls: "pv-meta", text: String(row.failureReason) })); }
+    host.appendChild(h("div", { cls: "list__row" }, cells));
+  });
+}
+function renderWorkspaceTemplates() {
+  var tag = el("ws-templates-tag");
+  if (tag) { tag.textContent = String(WS_STATE.templates.length); }
+  var host = el("ws-templates");
+  if (!host) { return; }
+  clear(host);
+  if (!WS_STATE.templates.length) { host.appendChild(h("div", { cls: "empty", text: t("wsTemplatesEmpty") })); }
+  var zh = catalogFor(S.lang) === "zh" || catalogFor(S.lang) === "zhHant";
+  WS_STATE.templates.forEach(function (tpl) {
+    var inputs = [];
+    (tpl.requiredArguments || []).forEach(function (arg) {
+      var name = String(arg || "");
+      var input = h("input", { type: "text", dir: "ltr", spellcheck: "false", maxlength: "200", placeholder: name });
+      if (tpl.defaultArguments && tpl.defaultArguments[name] !== undefined) {
+        input.value = String(tpl.defaultArguments[name]);
+      }
+      inputs.push({ name: name, input: input });
+    });
+    var run = h("button", { cls: "btn btn--tiny", type: "button", text: t("wsRun") });
+    run.addEventListener("click", function () { wsRunTemplate(tpl, inputs); });
+    var sensitive = String(tpl.risk || "") === "sensitive";
+    var row = h("div", { cls: "list__row" }, [
+      h("span", { cls: "pv-line mono", text: String(tpl.toolID || "") }),
+      h("span", { cls: "pv-line", text: zh ? String(tpl.titleZh || "") : String(tpl.titleEn || "") }),
+      pvTag(sensitive ? t("wsRiskSensitive") : t("wsRiskReadOnly"), sensitive ? "warn" : "ok"),
+      h("span", { cls: "pv-meta", text: zh ? String(tpl.summaryZh || "") : String(tpl.summaryEn || "") })
+    ]);
+    inputs.forEach(function (field) { row.appendChild(field.input); });
+    row.appendChild(run);
+    host.appendChild(row);
+  });
+}
+function renderWorkspace() {
+  if (!WS_STATE.loaded && !WS_BUSY) { wsRefresh(false); }
+  var badge = el("ws-badge");
+  if (badge) {
+    if (!WS_STATE.loaded) {
+      badge.textContent = "—";
+      badge.className = "tag tag--off";
+    } else {
+      var pending = WS_STATE.pending.length;
+      badge.textContent = pending ? t("wsBadgePending") + " " + String(pending) : t("wsBadgeReady");
+      badge.className = "tag" + (pending ? " tag--warn" : " tag--ok");
+    }
+  }
+  var stats = el("ws-stats");
+  if (stats) {
+    clear(stats);
+    var liveGrants = WS_STATE.grants.filter(function (row) { return !row.revokedAt; }).length;
+    var openTasks = WS_STATE.tasks.filter(function (row) { return !wsStateTerminal(String(row.state || "")); }).length;
+    stats.appendChild(statCard("wsStatAgents", String(WS_STATE.agents.length), t("wsStatAgentsNote"), false));
+    stats.appendChild(statCard("wsStatGrants", String(liveGrants), t("wsStatGrantsNote"), false));
+    stats.appendChild(statCard("wsStatPending", String(WS_STATE.pending.length), t("wsStatPendingNote"), false));
+    stats.appendChild(statCard("wsStatTasks", String(openTasks), t("wsStatTasksNote"), false));
+  }
+  renderWorkspaceAgents();
+  renderWorkspaceApprovals();
+  renderWorkspaceGrants();
+  renderWorkspaceTasks();
+  renderWorkspaceTemplates();
+}
 /* ---- Hardware self-check and on-device benchmark ---- */
 var HB_BUSY = false;
 function hbSnap() { return (S.snap && S.snap.hardwareBench) || {}; }
@@ -7331,6 +9366,8 @@ function renderStep5() {
   buildComputeControls();
   renderAgentLeases();
   buildLeaseControls();
+  renderWorkspace();
+  buildWorkspaceControls();
   renderHardwareBench();
   renderDelistd();
   buildDelistdControls();
@@ -8186,6 +10223,8 @@ function renderStep2() {
 function renderStep3() {
   ensureForm(S.snap);
   renderEngines();
+  renderEngineHistory();
+  renderWorkflows();
   renderSettingsViews();
   renderSaveBar();
 }
@@ -8282,12 +10321,20 @@ function appendResultLines(result) {
 }
 
 /* -------------------------------------------------------------- mutations */
+function installAckText(ack) {
+  /* The node answers with its own post-request installer state; the toast
+     repeats that phase, so "requested" never masquerades as "deployed". */
+  if (!ack || !ack.phase) { return ""; }
+  return t(phaseKey(String(ack.phase)));
+}
 function doInstallStart() {
   var button = el("btn-deploy");
   button.classList.add("is-disabled");
-  api(ROUTE.installStart, { method: "POST" }).then(function () {
+  api(ROUTE.installStart, { method: "POST" }).then(function (ack) {
     button.classList.remove("is-disabled");
-    toast("ok", t("deployStarted"));
+    var phaseText = installAckText(ack);
+    toast(ack && ack.ok ? "ok" : "warn",
+      t(ack && ack.ok ? "deployStarted" : "deployFailed") + (phaseText ? " · " + phaseText : ""));
     refreshSnapshot(true);
   }).catch(function (error) {
     button.classList.remove("is-disabled");
@@ -8297,9 +10344,11 @@ function doInstallStart() {
 function doInstallCancel() {
   var button = el("btn-cancel");
   button.classList.add("is-disabled");
-  api(ROUTE.installCancel, { method: "POST" }).then(function () {
+  api(ROUTE.installCancel, { method: "POST" }).then(function (ack) {
     button.classList.remove("is-disabled");
-    toast("ok", t("deployCancel"));
+    var phaseText = installAckText(ack);
+    toast(ack && ack.ok ? "ok" : "warn",
+      t(ack && ack.ok ? "deployCancel" : "deployIdle") + (phaseText ? " · " + phaseText : ""));
     refreshSnapshot(true);
   }).catch(function (error) {
     button.classList.remove("is-disabled");
@@ -8346,13 +10395,76 @@ function doRevoke(button) {
   }
   S.pendingRevoke = null;
   button.classList.add("is-disabled");
-  api(ROUTE.pairingRevoke, { method: "POST", json: { publicKey: publicKey } }).then(function () {
-    toast("ok", t("revokeDone"));
+  api(ROUTE.pairingRevoke, { method: "POST", json: { publicKey: publicKey } }).then(function (ack) {
+    toast(ack && ack.ok ? "ok" : "warn", t(ack && ack.ok ? "revokeDone" : "revokeMissing"));
     return refreshSnapshot(true);
   }).catch(function (error) {
     button.classList.remove("is-disabled");
     fail("revokeFailed", error);
   });
+}
+/* Backup: the export route is POST-only, so the page downloads through fetch
+   (session cookie + synchronizer header already attached by api()) and saves
+   the untouched bytes. The import route reads the body itself, so the picked
+   file's text is posted verbatim; the node's own report decides what the card
+   says — a refused document never toasts as imported. */
+function doExportConfig() {
+  var button = el("bk-export");
+  if (button) { button.classList.add("is-disabled"); }
+  api(ROUTE.configExport, { method: "POST", raw: true }).then(function (text) {
+    if (button) { button.classList.remove("is-disabled"); }
+    var blob = new Blob([text], { type: "application/json" });
+    var url = URL.createObjectURL(blob);
+    var anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "popopx-node-config.json";
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+    toast("ok", t("bkExported"));
+  }).catch(function (error) {
+    if (button) { button.classList.remove("is-disabled"); }
+    fail("bkExportFailed", error);
+  });
+}
+function doImportConfig() {
+  var input = el("bk-file");
+  if (!input) { return; }
+  input.value = "";
+  input.click();
+}
+function doPickConfig(input) {
+  var file = input.files && input.files[0];
+  if (!file) { return; }
+  if (file.size > 8 * 1024 * 1024) {
+    fail("bkImportFailed", { message: t("bkTooLarge") });
+    return;
+  }
+  var reader = new FileReader();
+  reader.onerror = function () { fail("bkImportFailed", { message: t("bkReadFailed") }); };
+  reader.onload = function () {
+    api(ROUTE.configImport, { method: "POST", text: String(reader.result || "") }).then(function (report) {
+      var badge = el("bk-badge");
+      if (badge && report && report.ok) { setText(badge, "rev " + String(report.revision)); }
+      var detail = [];
+      if (report && report.revision) { detail.push("rev " + String(report.revision)); }
+      if (report && report.preservedLocalSecrets && report.preservedLocalSecrets.length) {
+        detail.push(t("bkKeptSecrets") + " " + String(report.preservedLocalSecrets.length));
+      }
+      toast(report && report.ok ? "ok" : "warn",
+        t(report && report.ok ? "bkImported" : "bkImportRefused")
+        + (detail.length ? " · " + detail.join(" · ") : ""));
+      var warnings = report && report.warnings ? report.warnings.length : 0;
+      var note = el("bk-note");
+      if (note) {
+        note.hidden = warnings === 0;
+        setText(note, warnings ? t("bkWarnings") + " " + String(warnings) : "");
+      }
+      refreshSnapshot(true);
+    }).catch(function (error) { fail("bkImportFailed", error); });
+  };
+  reader.readAsText(file);
 }
 function doToggle(button) {
   var kind = button.getAttribute("data-kind") || "";
@@ -8566,7 +10678,8 @@ var PPX = {
       if (button) { button.classList.toggle("is-on", index === number); }
     });
     renderAll();
-    if (number === 5) { hvPoll(); }
+    if (number === 3) { fetchEngineHistory(true); fetchWorkflows(true); fetchKnowledge(true); fetchMetrics(true); }
+    if (number === 5) { hvPoll(); fetchNotifications(true); fetchBackupSnapshots(true); }
   },
   retry: function () {
     if (S.esTimer) { window.clearTimeout(S.esTimer); S.esTimer = null; }
@@ -8576,6 +10689,46 @@ var PPX = {
   },
   installStart: doInstallStart,
   installCancel: doInstallCancel,
+  engineHistory: function (force) { fetchEngineHistory(force === true); },
+  workflowList: function (force) { fetchWorkflows(force === true); },
+  knowledgeList: function (force) { fetchKnowledge(force === true); },
+  knowledgeCreate: knowledgeCreate,
+  knowledgeImportText: knowledgeImportText,
+  knowledgePick: function () {
+    var input = el("kn-file");
+    if (input) { input.click(); }
+  },
+  knowledgeFile: function (input) {
+    var file = input && input.files && input.files[0] ? input.files[0] : null;
+    if (input) { input.value = ""; }
+    knowledgeUploadFile(file);
+  },
+  knowledgeFolder: knowledgeFolder,
+  knowledgeSearch: knowledgeSearch,
+  knowledgeRemove: knowledgeRemove,
+  knowledgeEraseCollection: knowledgeEraseCollection,
+  knowledgeEraseAll: knowledgeEraseAll,
+  metricsStatus: function (force) { fetchMetrics(force === true); },
+  metricsCopy: metricsCopy,
+  metricsReset: metricsReset,
+  notificationsList: function (force) { fetchNotifications(force === true); },
+  notificationsTest: notificationsTest,
+  notificationsRetention: notificationsRetention,
+  notificationsClear: notificationsClear,
+  backupList: function (force) { fetchBackupSnapshots(force === true); },
+  backupCreate: backupCreate,
+  backupVerify: backupVerify,
+  backupRestore: backupRestore,
+  backupErase: backupErase,
+  workflowRun: function (button) {
+    workflowVerb("run", { workflowId: String((button && button.getAttribute("data-wf")) || "") }, "wfRun");
+  },
+  workflowResume: function (button) {
+    workflowVerb("resume", { runId: String((button && button.getAttribute("data-run")) || "") }, "wfResume");
+  },
+  workflowCancel: function (button) {
+    workflowVerb("cancel", { runId: String((button && button.getAttribute("data-run")) || "") }, "wfCancel");
+  },
   /* Pinning a model is a settings write, not a new route: the same document the
      save bar posts carries `llmModelOverride`, and the node answers with the
      snapshot it just applied, so the picker settles on what the engines will
@@ -8657,6 +10810,9 @@ var PPX = {
   generatePairing: doGenerate,
   copyPairLink: doCopyPairLink,
   revokeDevice: doRevoke,
+  exportConfig: doExportConfig,
+  importConfig: doImportConfig,
+  pickConfig: doPickConfig,
   qrRetry: function () {
     /* Stay in the QR view even when devices are bound: an explicit "reload the
        QR" click must not fall back to the tunnel pane. */
@@ -8705,6 +10861,9 @@ var PPX = {
   cmpControl: cmpControl,
   alIssue: alIssue,
   alControl: alControl,
+  wsRefresh: wsRefresh,
+  wsRegister: wsRegister,
+  wsIssueGrant: wsIssueGrant,
   hbRun: hbRun,
   dlDetect: dlDetect,
   dlToggle: dlToggle,
@@ -8864,6 +11023,12 @@ public actor LocalWebConsoleServer {
     /// (`?c=…`) that the browser redeems once for this cookie, so history,
     /// bookmarks and any header-echoing log see nothing reusable.
     public static let sessionCookieName = "ppx_console_session"
+    /// The header a cookie-authenticated mutation must carry; its value is the
+    /// session's synchronizer token, embedded in the served page.
+    static let csrfHeaderName = "X-PPX-CSRF"
+    /// The page slot the listener replaces with the session's synchronizer
+    /// token at serve time. The static document keeps the empty literal.
+    static let csrfPageMarker = "/*PPX_CSRF*/\"\""
     static let exchangeQueryName = "c"
     /// Five minutes to hand the code to the browser; single-use regardless.
     static let exchangeLifetime: TimeInterval = 300
@@ -8872,8 +11037,14 @@ public actor LocalWebConsoleServer {
     /// sha256(code) → expiry. Codes are stored hashed so the map itself is not
     /// a bearer-token list.
     private var exchangeCodes: [String: Date] = [:]
-    /// sha256(cookie secret) → expiry.
-    private var sessions: [String: Date] = [:]
+    /// sha256(cookie secret) → session. Each session carries the synchronizer
+    /// token that is embedded in the page served to that session; a
+    /// cookie-authenticated mutation must echo it (see `requireCSRFIfCookieBound`).
+    private struct WEBSession {
+        let expiresAt: Date
+        let csrf: String
+    }
+    private var sessions: [String: WEBSession] = [:]
 
     // MARK: - Authentication throttle
 
@@ -8896,7 +11067,23 @@ public actor LocalWebConsoleServer {
             noteAuthenticationFailure()
             throw WEBConsoleError.unauthorized
         }
+        try requireCSRFIfCookieBound(request)
         noteAuthenticationSuccess()
+    }
+
+    /// The session cookie alone is ambient — a cross-site form can ride it — so
+    /// a cookie-authenticated mutation must echo the synchronizer token that
+    /// was embedded in the page served to that session (page injection, not a
+    /// JS-readable cookie: nothing the attacker can set is trusted). An
+    /// explicit bearer header or `?t=` credential is not ambient and is exempt.
+    private func requireCSRFIfCookieBound(_ request: WEBHTTPRequest) throws {
+        guard WEBWireParser.methodMayCarryBody(request.method) else { return }
+        if Digest.matches(request.header(NodeWire.consoleTokenHeader) ?? "", token) { return }
+        if Digest.matches(request.queryValue(NodeWire.consoleTokenQuery) ?? "", token) { return }
+        guard let session = liveSession(request) else { throw WEBConsoleError.unauthorized }
+        guard Digest.matches(request.header(Self.csrfHeaderName) ?? "", session.csrf) else {
+            throw WEBConsoleError.csrfRefused("missing or mismatched \(Self.csrfHeaderName) header")
+        }
     }
 
     /// Also used by the `?c=` exchange road: a brute-forced code counts too.
@@ -9068,14 +11255,18 @@ public actor LocalWebConsoleServer {
         exchangeCodes = exchangeCodes.filter { $0.value > now }
         let key = Digest.sha256Hex(code)
         guard let expiry = exchangeCodes.removeValue(forKey: key), expiry > now else { return nil }
-        return issueSessionCookie(now: now)
+        return issueSessionCookie(now: now).cookie
     }
 
-    private func issueSessionCookie(now: Date) -> String {
-        sessions = sessions.filter { $0.value > now }
+    private func issueSessionCookie(now: Date) -> (cookie: String, csrf: String) {
+        sessions = sessions.filter { $0.value.expiresAt > now }
         let secret = TextKit.randomToken()
-        sessions[Digest.sha256Hex(secret)] = now.addingTimeInterval(Self.sessionLifetime)
-        return "\(Self.sessionCookieName)=\(secret); Path=/; HttpOnly; SameSite=Strict; Max-Age=\(Int(Self.sessionLifetime))"
+        let csrf = TextKit.randomToken()
+        sessions[Digest.sha256Hex(secret)] = WEBSession(
+            expiresAt: now.addingTimeInterval(Self.sessionLifetime),
+            csrf: csrf)
+        return ("\(Self.sessionCookieName)=\(secret); Path=/; HttpOnly; SameSite=Strict; Max-Age=\(Int(Self.sessionLifetime))",
+                csrf)
     }
 
     /// `Cookie: a=1; b=2` → the value of `name`, or `nil`.
@@ -9090,17 +11281,21 @@ public actor LocalWebConsoleServer {
         return nil
     }
 
-    private func hasLiveSession(_ request: WEBHTTPRequest) -> Bool {
+    private func liveSession(_ request: WEBHTTPRequest) -> WEBSession? {
         guard let secret = Self.cookieValue(named: Self.sessionCookieName,
                                             in: request.header("Cookie") ?? ""),
-              !secret.isEmpty else { return false }
+              !secret.isEmpty else { return nil }
         let key = Digest.sha256Hex(secret)
-        guard let expiry = sessions[key] else { return false }
-        if expiry <= Date() {
+        guard let session = sessions[key] else { return nil }
+        if session.expiresAt <= Date() {
             sessions[key] = nil
-            return false
+            return nil
         }
-        return true
+        return session
+    }
+
+    private func hasLiveSession(_ request: WEBHTTPRequest) -> Bool {
+        liveSession(request) != nil
     }
 
     /// `true` once `start()` has returned without throwing.
@@ -9313,13 +11508,26 @@ public actor LocalWebConsoleServer {
             // navigation simply gets the wall (or 429 while throttled). The owner
             // opens the console from the menu bar, which mints an exchange code.
             try admit(request)
-            // A page loaded with a bearer (a pasted `?t=` URL or an explicit
-            // header) also receives a session cookie, so its subresources can
-            // drop the query credential and the token can leave the address bar.
-            return response(Data(WEBConsoleHTML.document.utf8),
+            // The page embeds the session's synchronizer token. A request that
+            // already carried a live cookie keeps that session (a second tab
+            // must not orphan the first tab's token); a bearer-opened page is
+            // additionally given a session cookie so its subresources can drop
+            // the query credential and it can leave the address bar.
+            var extraHeaders: [(String, String)] = []
+            let csrf: String
+            if let live = liveSession(request) {
+                csrf = live.csrf
+            } else {
+                let minted = issueSessionCookie(now: Date())
+                csrf = minted.csrf
+                extraHeaders.append(("Set-Cookie", minted.cookie))
+            }
+            let document = WEBConsoleHTML.document.replacingOccurrences(
+                of: Self.csrfPageMarker, with: "\"\(csrf)\"")
+            return response(Data(document.utf8),
                             type: "text/html; charset=utf-8",
                             status: 200,
-                            extraHeaders: [("Set-Cookie", issueSessionCookie(now: Date()))])
+                            extraHeaders: extraHeaders)
         }
 
         guard path.hasPrefix("/api/") || path.hasPrefix(ConsoleRoute.toolPrefix)
@@ -9393,12 +11601,31 @@ public actor LocalWebConsoleServer {
             return nil
 
         case ConsoleRoute.installStart:
+            // P4-05: the ack is the installer's own post-request state, not a
+            // fixed string. A start that leaves nothing running answers
+            // ok=false; a duplicate trigger is visible as "still running".
             await facade.startInstall()
-            return try json(WEBStatus(ok: true, detail: "install requested"))
+            let started = await facade.installStatus()
+            return try json(WEBInstallStatusResponse(
+                ok: started.running || started.phase == .ready,
+                phase: started.phase.rawValue,
+                running: started.running,
+                progress: started.progress
+            ))
 
         case ConsoleRoute.installCancel:
+            // Cancellation is cooperative, so `ok` means "a running job was
+            // asked to stop" — sampled before the call. The post-call state
+            // tells the page whether the installer already settled.
+            let beforeCancel = await facade.installStatus()
             await facade.cancelInstall()
-            return try json(WEBStatus(ok: true, detail: "cancel requested"))
+            let cancelled = await facade.installStatus()
+            return try json(WEBInstallStatusResponse(
+                ok: beforeCancel.running,
+                phase: cancelled.phase.rawValue,
+                running: cancelled.running,
+                progress: cancelled.progress
+            ))
 
         case ConsoleRoute.pairingRotate:
             guard let offer = await facade.rotatePairing() else {
@@ -9426,8 +11653,8 @@ public actor LocalWebConsoleServer {
             let body: WEBRevokeRequest = try decode(WEBRevokeRequest.self, from: request)
             let key = body.publicKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty else { throw WEBConsoleError.badEngine("publicKey is required") }
-            await facade.revokePairing(publicKey: key)
-            return try json(WEBStatus(ok: true, detail: AppPaths.anonymise(key)))
+            let revoked = await facade.revokePairing(publicKey: key)
+            return try json(WEBPairingRevokeResponse(ok: revoked, detail: AppPaths.anonymise(key)))
 
         case ConsoleRoute.settings:
             let submitted: NodeSettings = try decode(NodeSettings.self, from: request)
@@ -9548,6 +11775,26 @@ public actor LocalWebConsoleServer {
                 outcome: outcome.rawValue,
                 detail: detail
             ))
+
+        case ConsoleRoute.engineHistory:
+            // P4-03: content-free receipts for direct engine calls. Read-only;
+            // the engine id folds through the same alias table the wire uses,
+            // and an unknown id is a 400 rather than an empty page that looks
+            // like a clean history.
+            let body: EngineHistoryRequest = try decode(EngineHistoryRequest.self, from: request)
+            let rawEngine = (body.engine ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard rawEngine.count <= 64 else {
+                throw WEBConsoleError.badEngine("engine 标识过长 / the engine id is too long")
+            }
+            var kind: EngineKind?
+            if !rawEngine.isEmpty {
+                guard let resolved = TenBusinessEngines.engine(for: rawEngine) else {
+                    throw WEBConsoleError.badEngine("未知引擎 / unknown engine: \(rawEngine)")
+                }
+                kind = resolved
+            }
+            let limit = min(max(body.limit ?? 20, 1), EngineExecutionDocument.maximumRecords)
+            return try json(await facade.engineHistory(engine: kind, limit: limit))
 
         case ConsoleRoute.meshStatus:
             switch await facade.meshRuntimeStatus() {
@@ -9912,6 +12159,341 @@ public actor LocalWebConsoleServer {
                 verb: verb,
                 requestId: requestId.isEmpty ? nil : requestId
             )))
+
+        case ConsoleRoute.agentRegistry:
+            // P4-01 operator surface: register / suspend / activate / revoke.
+            // The route bounds every field; identity minting and the lifecycle
+            // graph stay in the registry, which audits each mutation.
+            let body: AgentRegistryRequest = try decode(AgentRegistryRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["list", "register", "suspend", "activate", "revoke"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知 Agent 指令 / unknown agent verb: \(verb)")
+            }
+            let agentId = (body.agentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = (body.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let reason = (body.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard reason.count <= 240 else {
+                throw WEBConsoleError.badEngine("原因过长 / the reason is too long")
+            }
+            if verb == "register" {
+                guard !agentId.isEmpty, agentId.count <= 80, !name.isEmpty, name.count <= 80 else {
+                    throw WEBConsoleError.badEngine("注册需要 1–80 字符的 id 与 name / register needs a 1–80 char id and name")
+                }
+            } else if verb != "list" {
+                guard !agentId.isEmpty, agentId.count <= 80 else {
+                    throw WEBConsoleError.badEngine("agentId 必填且不超过 80 字符 / agentId is required and capped at 80 chars")
+                }
+            }
+            return try json(await facade.agentRegistryControl(AgentRegistryRequest(
+                verb: verb,
+                agentId: agentId.isEmpty ? nil : agentId,
+                name: name.isEmpty ? nil : name,
+                reason: reason.isEmpty ? nil : reason
+            )))
+
+        case ConsoleRoute.agentGrant:
+            // P4-01: the owner issues capabilities. The route only bounds the
+            // body; the facade validates engines against EngineKind and tools
+            // against the live registry before the registry assigns a version.
+            let body: AgentGrantRequest = try decode(AgentGrantRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["list", "issue", "revoke"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知授权指令 / unknown grant verb: \(verb)")
+            }
+            let grantId = (body.grantId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let agentId = (body.agentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let fingerprint = (body.deviceFingerprint ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let lease = (body.leaseId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let engines = body.engines ?? []
+            let tools = body.tools ?? []
+            guard engines.count <= EngineKind.allCases.count,
+                  engines.allSatisfy({ $0.count <= 40 }),
+                  tools.count <= 200,
+                  tools.allSatisfy({ $0.count <= 120 }) else {
+                throw WEBConsoleError.badEngine("授权字段过长 / a grant field is too long")
+            }
+            if verb == "revoke" {
+                guard !grantId.isEmpty, grantId.count <= 120 else {
+                    throw WEBConsoleError.badEngine("grantId 必填且不超过 120 字符 / grantId is required and capped at 120 chars")
+                }
+            } else if verb == "issue" {
+                guard !agentId.isEmpty, agentId.count <= 80,
+                      !fingerprint.isEmpty, fingerprint.count <= 128,
+                      !lease.isEmpty, lease.count <= 80 else {
+                    throw WEBConsoleError.badEngine("签发需要 agentId/deviceFingerprint/leaseId / issue needs agentId, deviceFingerprint and leaseId")
+                }
+                guard !engines.isEmpty || !tools.isEmpty else {
+                    throw WEBConsoleError.badEngine("至少声明一个引擎或工具 / declare at least one engine or tool")
+                }
+            }
+            if let hours = body.expiresInHours {
+                guard hours >= 1, hours <= 8_760 else {
+                    throw WEBConsoleError.badEngine("有效期需在 1–8760 小时之间 / expiry must be 1–8760 hours")
+                }
+            }
+            return try json(await facade.agentGrantControl(AgentGrantRequest(
+                verb: verb,
+                grantId: grantId.isEmpty ? nil : grantId,
+                agentId: agentId.isEmpty ? nil : agentId,
+                deviceFingerprint: fingerprint.isEmpty ? nil : fingerprint,
+                leaseId: lease.isEmpty ? nil : lease,
+                engines: engines,
+                tools: tools,
+                maxRunsPerHour: body.maxRunsPerHour,
+                maxRuntimeSeconds: body.maxRuntimeSeconds,
+                maxPayloadBytes: body.maxPayloadBytes,
+                expiresInHours: body.expiresInHours
+            )))
+
+        case ConsoleRoute.agentTasks:
+            // P4-01 Task Center: read-only. There is no mutation verb on this
+            // route — task state is written by the pipeline's lifecycle alone.
+            let body: AgentTaskCenterRequest = try decode(AgentTaskCenterRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard verb == "list" else {
+                throw WEBConsoleError.badEngine("任务中心只读 / the task center is read-only: \(verb)")
+            }
+            let agentId = (body.agentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard agentId.count <= 80 else {
+                throw WEBConsoleError.badEngine("agentId 过长 / agentId is too long")
+            }
+            var limit = body.limit ?? 50
+            limit = min(max(limit, 1), AgentTaskStore.taskLimit)
+            return try json(await facade.agentTaskCenter(AgentTaskCenterRequest(
+                verb: verb,
+                limit: limit,
+                agentId: agentId.isEmpty ? nil : agentId
+            )))
+
+        case ConsoleRoute.agentTemplates:
+            // P4-01: the template catalog, filtered to tools that are actually
+            // registered. A template is a form; execution still goes through
+            // /api/agent/invoke and every gate.
+            return try json(await facade.agentTemplateList())
+
+        case ConsoleRoute.workflowControl:
+            // P4-02 operator surface: list / save / delete / run / resume /
+            // cancel. Definitions are validated against the live tool
+            // registry in the coordinator; identity fields are all-or-nothing
+            // and the lease token is never persisted by the store.
+            let body: WorkflowControlRequest = try decode(WorkflowControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["list", "save", "delete", "run", "resume", "cancel"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知工作流指令 / unknown workflow verb: \(verb)")
+            }
+            let workflowId = (body.workflowId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let runId = (body.runId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard workflowId.count <= 80, runId.count <= 80 else {
+                throw WEBConsoleError.badEngine("标识过长 / an identifier is too long")
+            }
+            if verb == "save" {
+                guard body.definition != nil else {
+                    throw WEBConsoleError.badEngine("缺少工作流定义 / definition is required")
+                }
+            } else if verb == "delete" || verb == "run" {
+                guard !workflowId.isEmpty else {
+                    throw WEBConsoleError.badEngine("workflowId 必填 / workflowId is required")
+                }
+            } else if verb == "resume" || verb == "cancel" {
+                guard !runId.isEmpty else {
+                    throw WEBConsoleError.badEngine("runId 必填 / runId is required")
+                }
+            }
+            let agentId = (body.agentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let fingerprint = (body.deviceFingerprint ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let lease = (body.leaseToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard agentId.count <= 80, fingerprint.count <= 128, lease.count <= 128 else {
+                throw WEBConsoleError.badEngine("执行身份字段过长 / an execution identity field is too long")
+            }
+            let identityParts = [agentId, fingerprint, lease]
+            let supplied = identityParts.filter { !$0.isEmpty }.count
+            guard supplied == 0 || supplied == 3 else {
+                throw WEBConsoleError.badEngine("执行身份需全部提供或全部留空 / the execution identity is all-or-nothing")
+            }
+            var limit = body.limit ?? 20
+            limit = min(max(limit, 1), WorkflowCoordinator.reportRunLimit)
+            return try json(await facade.workflowControl(WorkflowControlRequest(
+                verb: verb,
+                workflowId: workflowId.isEmpty ? nil : workflowId,
+                runId: runId.isEmpty ? nil : runId,
+                definition: body.definition,
+                agentId: agentId.isEmpty ? nil : agentId,
+                deviceFingerprint: fingerprint.isEmpty ? nil : fingerprint,
+                leaseToken: lease.isEmpty ? nil : lease,
+                limit: limit
+            )))
+
+        case ConsoleRoute.knowledgeControl:
+            // P4-04 operator surface: list / createCollection / import /
+            // importFolder / search / remove / erase. The store enforces every
+            // cap again; this layer only normalises verbs and identifiers so a
+            // malformed request dies before it reaches the ledger.
+            let body: KnowledgeControlRequest = try decode(KnowledgeControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["list", "createcollection", "import", "importfolder",
+                   "search", "remove", "erase"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知知识库指令 / unknown knowledge verb: \(verb)")
+            }
+            let collectionID = (body.collectionID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let documentID = (body.documentID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard collectionID.count <= 64, documentID.count <= 64 else {
+                throw WEBConsoleError.badEngine("标识过长 / an identifier is too long")
+            }
+            if ["createcollection", "import", "importfolder", "search"].contains(verb) {
+                guard !collectionID.isEmpty else {
+                    throw WEBConsoleError.badEngine("collectionID 必填 / collectionID is required")
+                }
+            }
+            if verb == "remove" {
+                guard !documentID.isEmpty else {
+                    throw WEBConsoleError.badEngine("documentID 必填 / documentID is required")
+                }
+            }
+            var limit = body.limit ?? KnowledgeLimits.defaultSearchLimit
+            limit = min(max(limit, 1), KnowledgeLimits.maximumSearchLimit)
+            return try json(await facade.knowledgeControl(KnowledgeControlRequest(
+                verb: verb,
+                collectionID: collectionID.isEmpty ? nil : collectionID,
+                documentID: documentID.isEmpty ? nil : documentID,
+                name: body.name,
+                summary: body.summary,
+                title: body.title,
+                text: body.text,
+                path: body.path,
+                query: body.query,
+                limit: limit
+            )))
+
+        case ConsoleRoute.knowledgeUpload:
+            // Raw file bytes; the query names the target. The size gate is
+            // repeated here so an oversized body is refused before the facade
+            // ever touches the store or PDFKit.
+            guard request.body.count <= KnowledgeLimits.maximumUploadBytes else {
+                throw WEBConsoleError.badEngine(
+                    "文件超过 \(KnowledgeLimits.maximumUploadBytes) 字节上限 / file exceeds the upload cap")
+            }
+            guard !request.body.isEmpty else { throw WEBConsoleError.emptyBody }
+            let collectionID = (request.queryValue("collection") ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let filename = (request.queryValue("filename") ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !collectionID.isEmpty, !filename.isEmpty else {
+                throw WEBConsoleError.badEngine("collection 与 filename 必填 / collection and filename are required")
+            }
+            guard collectionID.count <= 64, filename.count <= 255 else {
+                throw WEBConsoleError.badEngine("标识过长 / an identifier is too long")
+            }
+            return try json(await facade.knowledgeUpload(
+                collectionID: collectionID, filename: filename, data: request.body))
+
+        case ConsoleRoute.notificationsControl:
+            // P4-07: list / setenabled / mute / unmute / retention / clear /
+            // test. The center enforces the caps again; this layer only
+            // normalises the verb and the category so a malformed request dies
+            // before the ledger. Delivery state is part of the answer — the
+            // page must never infer "banner shown" from a 200.
+            let body: NotificationControlRequest = try decode(NotificationControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["list", "setenabled", "mute", "unmute", "retention", "clear", "test"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知通知指令 / unknown notification verb: \(verb)")
+            }
+            let category = (body.category ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard category.count <= 40 else {
+                throw WEBConsoleError.badEngine("类别过长 / the category is too long")
+            }
+            if verb == "setenabled" {
+                guard body.enabled != nil else {
+                    throw WEBConsoleError.badEngine("setenabled 需要 enabled / setenabled requires enabled")
+                }
+            }
+            if verb == "mute" || verb == "unmute" {
+                guard !category.isEmpty else {
+                    throw WEBConsoleError.badEngine("类别必填 / category is required")
+                }
+            }
+            if verb == "retention" {
+                guard let days = body.days else {
+                    throw WEBConsoleError.badEngine("retention 需要 days / retention requires days")
+                }
+                guard (NodeNotificationLimits.minimumRetentionDays...NodeNotificationLimits.maximumRetentionDays).contains(days) else {
+                    throw WEBConsoleError.badEngine(
+                        "保留天数需在 \(NodeNotificationLimits.minimumRetentionDays)–\(NodeNotificationLimits.maximumRetentionDays) 之间 / retention days out of range")
+                }
+            }
+            var limit = body.limit ?? NodeNotificationLimits.defaultReportLimit
+            limit = min(max(limit, 1), NodeNotificationLimits.maximumReportLimit)
+            return try json(await facade.notificationsControl(NotificationControlRequest(
+                verb: verb,
+                enabled: body.enabled,
+                category: category.isEmpty ? nil : category,
+                days: body.days,
+                limit: limit
+            )))
+
+        case ConsoleRoute.backupControl:
+            // P4-08: list / verify / restore / erase. Restore and erase need an
+            // explicit confirm — the service refuses without it, and the page
+            // asks before sending. A snapshot name is length-capped here and
+            // containment-checked in the service.
+            let body: BackupControlRequest = try decode(BackupControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["list", "verify", "restore", "erase"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知备份指令 / unknown backup verb: \(verb)")
+            }
+            let snapshot = (body.snapshot ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard snapshot.count <= NodeBackupLimits.maximumNameLength else {
+                throw WEBConsoleError.badEngine("快照名过长 / the snapshot name is too long")
+            }
+            if verb != "list" {
+                guard !snapshot.isEmpty else {
+                    throw WEBConsoleError.badEngine("快照名必填 / snapshot is required")
+                }
+            }
+            if verb == "restore" || verb == "erase" {
+                guard body.confirm == true else {
+                    throw WEBConsoleError.badEngine("需显式确认 / confirm is required")
+                }
+            }
+            return try json(await facade.backupControl(BackupControlRequest(
+                verb: verb,
+                snapshot: snapshot.isEmpty ? nil : snapshot,
+                confirm: body.confirm
+            )))
+
+        case ConsoleRoute.backupCreate:
+            // POST-only, no body: a snapshot is always written under a fresh
+            // name, so there is nothing for the page to supply.
+            return try json(await facade.backupCreate())
+
+        case ConsoleRoute.metricsControl:
+            // P4-09: status / reset. Reset zeroes persisted counters and says
+            // so; nothing here can invent a number.
+            let body: MetricsControlRequest = try decode(MetricsControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["status", "reset"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知指标指令 / unknown metrics verb: \(verb)")
+            }
+            return try json(await facade.metricsControl(MetricsControlRequest(verb: verb)))
+
+        case ConsoleRoute.toolCatalog:
+            // P4-10: developer metadata only. `list` reads the registered
+            // catalog; `verify` replays the registration checks as a dry run.
+            // Registration stays in-process and plugin execution stays blocked
+            // (R-36) — there is deliberately no verb that enables either.
+            let body: ToolCatalogRequest = try decode(ToolCatalogRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard ["list", "verify"].contains(verb) else {
+                throw WEBConsoleError.badEngine("未知开发者指令 / unknown developer verb: \(verb)")
+            }
+            if verb == "verify" {
+                guard body.descriptor != nil else {
+                    throw WEBConsoleError.badEngine("verify 需要 descriptor / verify requires a descriptor")
+                }
+            }
+            return try json(await facade.toolCatalogControl(ToolCatalogRequest(
+                verb: verb,
+                descriptor: body.descriptor,
+                limit: DeveloperToolCatalog.clampedLimit(body.limit))))
 
         case ConsoleRoute.hardwareBenchControl:
             // Console-only, loopback-only. The manager serialises runs, so two
@@ -10486,6 +13068,23 @@ public actor LocalWebConsoleServer {
     public struct WEBStatus: Codable, Sendable {
         public let ok: Bool
         public let detail: String
+    }
+
+    /// P4-05 install/cancel ack: the installer's post-request state. `ok` is
+    /// derived per verb in the route (start: something is running; cancel: a
+    /// running job was asked to stop), never a fixed true.
+    struct WEBInstallStatusResponse: Codable, Sendable {
+        let ok: Bool
+        let phase: String
+        let running: Bool
+        let progress: Double
+    }
+
+    /// `POST /api/pairing/revoke` — `ok` repeats whether this call actually
+    /// revoked a live, persisted device; the detail is the anonymised key.
+    struct WEBPairingRevokeResponse: Codable, Sendable {
+        let ok: Bool
+        let detail: String
     }
 
     /// `POST /api/config/import` — enough for the card to settle without a

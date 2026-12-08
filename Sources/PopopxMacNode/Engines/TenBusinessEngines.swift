@@ -88,6 +88,16 @@ public actor TenBusinessEngines: NodeEngines {
     /// Ids cancelled while in flight. A cancelled run reports cancellation even
     /// if the engine steps had already produced a success result.
     var cancelledExecutions: Set<UUID> = []
+    /// P4-03: every finished direct call, content-free (identity + outcome +
+    /// duration). Persisted through the agent ledger discipline; the in-memory
+    /// copy keeps serving reads when the document is read-only.
+    var executionLedger: AgentJSONLedger<EngineExecutionDocument>?
+    var executionHistory = EngineExecutionDocument.empty
+    var executionLedgerWarning: String?
+    var executionLedgerReadOnly = false
+    /// P4-09 counter tap, attached by the composition root after the metrics
+    /// center exists. Counts executions that produced a receipt.
+    var metricsTap: NodeMetricsTapping?
 
     /// One registered run. `ownerKey` is the paired sender that started it, or
     /// nil when the console minted the id; the phone cancel grammar can only
@@ -99,6 +109,7 @@ public actor TenBusinessEngines: NodeEngines {
     }
 
     var runtimeLedgerURL: URL { ledgerDirectory.appendingPathComponent("engines.json") }
+    var executionLedgerURL: URL { ledgerDirectory.appendingPathComponent("engine-executions.json") }
     var paywallLedgerURL: URL { ledgerDirectory.appendingPathComponent("paywall.json") }
     var meshInboxURL: URL { ledgerDirectory.appendingPathComponent("mesh_inbox.json") }
     var lockdownLedgerURL: URL { ledgerDirectory.appendingPathComponent("lockdown.json") }
@@ -161,6 +172,13 @@ public actor TenBusinessEngines: NodeEngines {
         sentinelApprovalGate = gate
     }
 
+    /// Installs the P4-09 counter tap. Separate from `init` for the same
+    /// reason the sentinel gate is: the metrics center is assembled around
+    /// this engine, not before it.
+    public func attachMetricsTap(_ tap: NodeMetricsTapping) {
+        metricsTap = tap
+    }
+
     // MARK: Bootstrap
 
     /// Lazy, idempotent, and deliberately not in `init` — an actor
@@ -181,6 +199,17 @@ public actor TenBusinessEngines: NodeEngines {
             stored[kind.rawValue] = runtime
         }
         runtimeState = stored
+
+        let ledger = AgentJSONLedger(
+            url: executionLedgerURL,
+            schemaVersion: 1,
+            makeEmpty: { EngineExecutionDocument.empty }
+        )
+        let loaded = ledger.load()
+        executionLedger = ledger
+        executionHistory = loaded.state
+        executionLedgerWarning = loaded.warning
+        executionLedgerReadOnly = loaded.readOnly
     }
 
     func persistRuntimes() {
@@ -212,6 +241,23 @@ public actor TenBusinessEngines: NodeEngines {
         guard var runtime = runtimeState[kind.rawValue] else { return nil }
         runtime.enabled = document.isEnabled(kind)
         return runtime
+    }
+
+    /// P4-03: newest-first history of finished direct calls. Content-free by
+    /// construction — identity, outcome, duration, nothing the engine said.
+    public func recentExecutions(engine: EngineKind? = nil, limit: Int = 20) async -> [EngineExecutionRecord] {
+        await bootstrap()
+        return executionHistory.recent(engine: engine?.rawValue, limit: limit)
+    }
+
+    /// Whether the history document loaded cleanly and still accepts writes.
+    public func executionLedgerStatus() async -> EngineExecutionLedgerStatus {
+        await bootstrap()
+        return EngineExecutionLedgerStatus(
+            recordCount: executionHistory.records.count,
+            warning: executionLedgerWarning,
+            readOnly: executionLedgerReadOnly
+        )
     }
 
     /// Flips the switch in the durable settings document, not merely in memory,
@@ -260,7 +306,12 @@ public actor TenBusinessEngines: NodeEngines {
         await bootstrap()
         if command.isDeterministicLock {
             let document = await settings.current()
-            let result = await tracked(.phantomSentinel, action: "lockdown", commandID: command.id) {
+            let result = await tracked(
+                .phantomSentinel,
+                action: "lockdown",
+                commandID: command.id,
+                origin: .pairedDevice(fingerprint: EngineCallOrigin.fingerprint(of: command.senderPublicKey))
+            ) {
                 await self.performSentinelLockdown(
                     SentinelLockdownInvocation(
                         trigger: command.action.isEmpty ? "🔒" : command.action,
@@ -312,12 +363,19 @@ public actor TenBusinessEngines: NodeEngines {
                 metrics: ["errorCategory": .string(EngineError.senderNotWhitelisted.category.rawValue)]
             )
         }
+        let executionID = UUID()
         return await runRegistered(
-            executionID: UUID(),
+            executionID: executionID,
             engine: kind,
             ownerKey: command.senderPublicKey
         ) {
-            await self.tracked(kind, action: command.action, commandID: command.id) {
+            await self.tracked(
+                kind,
+                action: command.action,
+                commandID: command.id,
+                origin: .pairedDevice(fingerprint: EngineCallOrigin.fingerprint(of: command.senderPublicKey)),
+                executionID: executionID
+            ) {
                 await self.dispatch(
                     kind,
                     action: command.action,
@@ -396,15 +454,34 @@ public actor TenBusinessEngines: NodeEngines {
         }
     }
 
-    /// The console button path: same routing, dictionary payload.
+    /// The protocol requirement: the console button path, dictionary payload.
     public func invoke(_ kind: EngineKind, action: String, payload: [String: JSONValue]) async -> CommandResult {
+        await invoke(kind, action: action, payload: payload, origin: .localConsole)
+    }
+
+    /// Same routing with an explicit origin and execution id. `origin` names
+    /// the caller for the execution receipt; the handle passes `.agent` or
+    /// `.localConsole` through.
+    public func invoke(
+        _ kind: EngineKind,
+        action: String,
+        payload: [String: JSONValue],
+        origin: EngineCallOrigin,
+        executionID: UUID? = nil
+    ) async -> CommandResult {
         await bootstrap()
         let document = await settings.current()
         if kind == .phantomSentinel, Self.isSentinelLockdown(action) {
             // A route, not an authorization — the one funnel re-checks the
             // engine switch first, then the console principal, then the
             // debounce and the approval gate.
-            return await tracked(kind, action: "lockdown", commandID: nil) {
+            return await tracked(
+                kind,
+                action: "lockdown",
+                commandID: nil,
+                origin: origin,
+                executionID: executionID
+            ) {
                 await self.performSentinelLockdown(
                     SentinelLockdownInvocation(
                         trigger: action.isEmpty ? "🔒" : action,
@@ -420,7 +497,13 @@ public actor TenBusinessEngines: NodeEngines {
         guard document.isEnabled(kind) else {
             return disabledResult(kind, commandID: nil, revision: document.revision)
         }
-        return await tracked(kind, action: action, commandID: nil) {
+        return await tracked(
+            kind,
+            action: action,
+            commandID: nil,
+            origin: origin,
+            executionID: executionID
+        ) {
             await self.dispatch(
                 kind,
                 action: action,
@@ -672,15 +755,19 @@ public actor TenBusinessEngines: NodeEngines {
 
     /// Wraps every engine call: marks the runtime busy, mirrors the start and
     /// finish onto the event hub the web console renders live from, keeps the
-    /// counters, and stamps a measured duration.
+    /// counters, stamps a measured duration, and appends the content-free
+    /// execution receipt (P4-03).
     func tracked(
         _ kind: EngineKind,
         action: String,
         commandID: String?,
+        origin: EngineCallOrigin = .localConsole,
+        executionID: UUID? = nil,
         _ body: () async -> CommandResult
     ) async -> CommandResult {
         let clock = ContinuousClock()
         let began = clock.now
+        let startedAt = Date()
         var opening = runtimeState[kind.rawValue] ?? EngineRuntime(kind: kind, enabled: true)
         opening.busy = true
         runtimeState[kind.rawValue] = opening
@@ -717,6 +804,16 @@ public actor TenBusinessEngines: NodeEngines {
         runtimeState[kind.rawValue] = closing
         persistRuntimes()
 
+        recordExecution(
+            kind: kind,
+            action: label,
+            origin: origin,
+            executionID: executionID,
+            commandID: commandID,
+            startedAt: startedAt,
+            result: result
+        )
+
         await emit(
             .engine,
             "\(result.ok ? "✓" : "✕") \(kind.displayNameEn) · \(TextKit.truncate(result.headline, to: 90)) · \(result.durationMs) ms",
@@ -738,6 +835,53 @@ public actor TenBusinessEngines: NodeEngines {
             )
         }
         return result
+    }
+
+    /// Appends one content-free receipt and persists it. A failed persist keeps
+    /// the in-memory history serving and surfaces the warning; a read-only
+    /// document is never overwritten.
+    func recordExecution(
+        kind: EngineKind,
+        action: String,
+        origin: EngineCallOrigin,
+        executionID: UUID?,
+        commandID: String?,
+        startedAt: Date,
+        result: CommandResult
+    ) {
+        let category: String?
+        if case let .string(text)? = result.metrics["errorCategory"] {
+            category = text
+        } else {
+            category = nil
+        }
+        let record = EngineExecutionRecord(
+            executionID: executionID?.uuidString,
+            engine: kind.rawValue,
+            action: action,
+            source: origin.label,
+            caller: origin.caller,
+            commandID: commandID,
+            startedAt: startedAt,
+            endedAt: Date(),
+            durationMs: result.durationMs,
+            ok: result.ok,
+            errorCategory: category,
+            artifacts: result.artifacts.count,
+            deterministic: result.deterministic
+        )
+        executionHistory.append(record)
+        metricsTap?.recordEngineInvocation()
+        guard let ledger = executionLedger else { return }
+        guard !executionLedgerReadOnly else {
+            executionLedgerWarning = "engine-executions.json is read-only; new receipts stay in memory only"
+            return
+        }
+        do {
+            try ledger.save(executionHistory)
+        } catch {
+            executionLedgerWarning = "engine-executions.json write failed: \(error)"
+        }
     }
 
     func emit(

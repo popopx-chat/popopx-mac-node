@@ -286,8 +286,22 @@ public actor DeduplicationStore {
     private var receipts: [ExecutionReceipt]
     private var writesBlocked: Bool
     private let ledgerWarning: String?
+    /// P4-08/F04: how many persisted in-flight entries were resolved as
+    /// "outcome unknown" when this store opened. Zero in a clean boot.
+    private let recoveredCount: Int
 
-    public init(ledgerURL: URL, now: @escaping @Sendable () -> Date = { Date() }) {
+    /// `recoverInterruptedInFlight` is opt-in: a persisted in-flight entry
+    /// belongs to a process that is gone, and its external effect may have
+    /// landed. With the flag, each one is closed as a failed receipt whose
+    /// detail says exactly that — an unsafe replay is then refused by
+    /// `begin`, and the ledger no longer claims the work is "still running"
+    /// forever. Off by default so a library-only host keeps the raw document
+    /// until it knows recovery is its job.
+    public init(
+        ledgerURL: URL,
+        recoverInterruptedInFlight: Bool = false,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
         let ledger = AgentJSONLedger<LedgerState>(
             url: ledgerURL,
             schemaVersion: 1,
@@ -296,13 +310,52 @@ public actor DeduplicationStore {
         self.ledger = ledger
         self.clock = now
         let loaded = ledger.load()
-        self.entries = loaded.state.entries
-        self.receipts = loaded.state.receipts
+        var resolvedEntries = loaded.state.entries
+        var resolvedReceipts = loaded.state.receipts
+        var recovered = 0
+        if recoverInterruptedInFlight, !loaded.readOnly {
+            let now = clock()
+            for index in resolvedEntries.indices where resolvedEntries[index].state == "inFlight" {
+                let entry = resolvedEntries[index]
+                let receipt = ExecutionReceipt(
+                    id: "receipt-\(UUID().uuidString)",
+                    requestID: "",
+                    executionID: entry.executionID,
+                    idempotencyKey: entry.key,
+                    agentID: entry.agentID,
+                    toolID: entry.toolID,
+                    engine: nil,
+                    state: .failed,
+                    guarantee: .effectivelyOnce,
+                    resultDigest: "",
+                    attempts: entry.attempts,
+                    at: now,
+                    detail: "进程重启：执行结果未知，副作用可能已经发生 / the process restarted; the outcome is unknown and the side effect may have landed")
+                resolvedEntries[index].state = "failed"
+                resolvedEntries[index].receiptID = receipt.id
+                resolvedEntries[index].updatedAt = now
+                resolvedReceipts.append(receipt)
+                recovered += 1
+            }
+            if recovered > 0 {
+                if (try? ledger.save(LedgerState(
+                    entries: resolvedEntries, receipts: resolvedReceipts))) == nil {
+                    resolvedEntries = loaded.state.entries
+                    resolvedReceipts = loaded.state.receipts
+                    recovered = 0
+                }
+            }
+        }
+        self.entries = resolvedEntries
+        self.receipts = resolvedReceipts
         self.writesBlocked = loaded.readOnly
         self.ledgerWarning = loaded.warning
+        self.recoveredCount = recovered
     }
 
     public func warning() -> String? { ledgerWarning }
+
+    public func recoveredInFlightCount() -> Int { recoveredCount }
 
     public func receipt(forKey key: String) -> ExecutionReceipt? {
         receipts.last { $0.idempotencyKey == key }

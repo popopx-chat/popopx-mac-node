@@ -363,6 +363,10 @@ public actor AgentExecutionPipeline {
             engine: engineKind,
             toolID: request.toolID,
             payloadBytes: payloadBytes,
+            runsInLastHour: await tasks.runsInLastHour(
+                agentID: request.agentID,
+                excludingRequestID: request.requestID
+            ),
             requiresApproval: descriptor.risk.requiresOwnerApproval
         ))
         let capabilityApprovalRequired: Bool

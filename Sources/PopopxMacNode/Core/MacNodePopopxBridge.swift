@@ -1527,15 +1527,15 @@ public actor MacNodePopopxBridge: NodeSignaling {
         return SBDeviceWhitelist.authorizes(devices, publicKey: publicKey)
     }
 
-    public func revokeDevice(publicKey: String) async {
+    public func revokeDevice(publicKey: String) async -> Bool {
         await bootstrap()
         guard let index = SBDeviceWhitelist.index(of: publicKey, in: devices) else {
             publish("未找到要撤销的设备 / no paired device with that key", level: .warning, channel: .pairing)
-            return
+            return false
         }
         guard !devices[index].revoked else {
             publish("设备已在撤销名单中 / device is already revoked", level: .notice, channel: .pairing)
-            return
+            return false
         }
         let snapshot = devices
         let indexSnapshot = contactIndex
@@ -1546,7 +1546,7 @@ public actor MacNodePopopxBridge: NodeSignaling {
             // The disk still authorizes this device; do not claim otherwise.
             devices = snapshot
             contactIndex = indexSnapshot
-            return
+            return false
         }
         publish(
             "已撤销设备 \(TextKit.truncate(publicKey, to: 16))，其后续指令将被丢弃；"
@@ -1556,6 +1556,7 @@ public actor MacNodePopopxBridge: NodeSignaling {
             channel: .pairing,
             payload: ["keyHash": .string(Digest.short(Data(publicKey.utf8), length: 8))]
         )
+        return true
     }
 
     /// The only `nonisolated` member: the stream has to be creatable from a
