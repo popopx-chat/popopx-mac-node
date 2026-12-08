@@ -314,6 +314,10 @@ public actor NodeConsole: NodeConsoleFacade {
     private var consoleURLString = ""
     /// Short node fingerprint, used only inside minted call links and UIDs.
     private var nodeReference = ""
+    /// R-55: the console server owns the security-audit sink; the doctor reads
+    /// its counters through this weak bridge (the server already holds the
+    /// facade strongly, so a strong edge back would close a cycle).
+    private weak var consoleServer: LocalWebConsoleServer?
     private var recent: [CommandResult] = []
     private var routerTask: Task<Void, Never>?
     private var clockTask: Task<Void, Never>?
@@ -342,6 +346,12 @@ public actor NodeConsole: NodeConsoleFacade {
     }
 
     // MARK: Lifecycle
+
+    /// R-55: called once by the host after the server exists, so the doctor can
+    /// read the security-audit sink's write health without a strong cycle.
+    func attachConsoleServer(_ server: LocalWebConsoleServer) {
+        consoleServer = server
+    }
 
     /// Starts the command router. The web server itself is started by the host
     /// (`NodeModel`) because it owns the socket and the browser launch.
@@ -5030,7 +5040,10 @@ public actor NodeConsole: NodeConsoleFacade {
         var probes: [DoctorProbe] = [
             LiveIntegrationDoctor.keychainProbe(assistantSecrets),
             LiveIntegrationDoctor.secretCustodyProbe(store: assistantSecrets),
-            LiveIntegrationDoctor.signalingProbe(signaling)
+            LiveIntegrationDoctor.signalingProbe(signaling),
+            LiveIntegrationDoctor.consoleSecurityAuditProbe { [weak self] in
+                await self?.consoleServer?.securityAuditStatus()
+            }
         ]
         if let assistantInkling {
             probes.append(LiveIntegrationDoctor.localModelProbe(assistantInkling))
@@ -5526,6 +5539,7 @@ final class NodeModel: ObservableObject {
         let stack = Self.buildStack()
         console = stack.console
         server = stack.server
+        await stack.console.attachConsoleServer(stack.server)
 
         // Bind the socket before waking the bridge: the console URL is only
         // trustworthy once the listener exists, and a failed bind must not leave a

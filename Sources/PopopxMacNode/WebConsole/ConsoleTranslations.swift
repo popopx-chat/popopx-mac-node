@@ -51,6 +51,8 @@ live	Conectado
 retryState	Reconectando
 offline	Desconectado
 offlineBanner	O canal ao vivo com o nó caiu. Esta página mostra o último snapshot lido com sucesso.
+secAlert	O log de auditoria de segurança está falhando
+secAlertHint	as gravações da auditoria de segurança do console falharam — verifique disco e permissões (logs/console-security.jsonl)
 retry	Reconectar agora
 langGroup	Idioma do console
 langFallback	Ainda não há catálogo revisado, então a página permanece em inglês (os resumos e scripts continuam usando o idioma escolhido)
@@ -1377,6 +1379,8 @@ live	연결됨
 retryState	다시 연결 중
 offline	오프라인
 offlineBanner	노드와의 실시간 채널이 끊어졌습니다. 이 페이지는 마지막으로 성공적으로 읽은 스냅샷을 표시합니다.
+secAlert	보안 감사 로그 쓰기 실패
+secAlertHint	콘솔 보안 감사 기록에 실패했습니다 — 디스크와 권한을 확인하세요 (logs/console-security.jsonl)
 retry	지금 다시 연결
 langGroup	콘솔 언어
 langFallback	아직 교정된 카탈로그가 없어 페이지가 영어로 유지됩니다 (브리핑과 스크립트는 선택한 언어를 계속 사용합니다)
@@ -2703,6 +2707,8 @@ live	متصل
 retryState	إعادة الاتصال
 offline	غير متصل
 offlineBanner	انقطع الاتصال الحي بالعقدة. تعرض هذه الصفحة آخر لقطة قرئت بنجاح.
+secAlert	فشل كتابة سجل التدقيق الأمني
+secAlertHint	فشلت كتابة تدقيق أمان الطرفية — تحقق من القرص والأذونات (logs/console-security.jsonl)
 retry	إعادة الاتصال الآن
 langGroup	لغة لوحة التحكم
 langFallback	لا توجد بعد قائمة لغوية مدققة، لذا تبقى الصفحة بالإنجليزية (تظل الموجزات والنصوص البرمجية باللغة المختارة)

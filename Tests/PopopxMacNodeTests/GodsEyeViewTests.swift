@@ -668,7 +668,7 @@ final class GodsEyeViewTests: XCTestCase {
         let page = WEBConsoleHTML.document
         XCTAssertTrue(page.contains("data-i18n=\"geTitle\""))
         XCTAssertTrue(page.contains("id=\"ge-start\""))
-        XCTAssertTrue(page.contains("onclick=\"PPX.geControl('verify')\""))
+        XCTAssertTrue(page.contains("data-ppx-click=\"PPX.geControl('verify')\""))
         XCTAssertTrue(page.contains("godsEyeControl: \"/api/godseye/control\""))
         XCTAssertTrue(page.contains("godsEyeCredential: \"/api/godseye/credential\""))
         XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.godsEyeControl))

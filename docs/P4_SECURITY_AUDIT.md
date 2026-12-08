@@ -3,8 +3,11 @@
 日期：2026-12-08
 方法：源码精读 + 现有测试证据引用 + 子进程/线面普查（非第三方渗透、非模糊测试）。
 状态：本地审计 **DONE**；ROUND_P4_1 复核见 §23（R3/R4/R5，无新增 FAIL）；
-CI：P3.1 基线 Run 47943578564 **success**（954 executed / 1 skipped / 0 failures，
-headSha `3286603`）；p4 增量未推送、CI NOT VERIFIED（R-12 只对增量成立）。
+ROUND_P4_2 收口见 §24（CSP 收紧为 nonce，R-55 关闭）。
+CI：分层验证——P3.1 基线 Run 47943578564 **success**（954 executed / 1 skipped /
+0 failures，headSha `3286603`）；P4 增量（含 ROUND_P4_1）Run 47984176647
+**success**（1271 executed / 1 skipped / 0 failures，headSha `57aa0ed`）；
+ROUND_P4_2 的 Run 见 `P4_FINAL_ENGINEERING_REPORT.md` §16。
 
 ## 0. 裁决总表
 
@@ -29,10 +32,13 @@ headSha `3286603`）；p4 增量未推送、CI NOT VERIFIED（R-12 只对增量�
 | 17 | 提示注入 / 不可信内容 | **PARTIAL** |
 | 18 | P2-06 插件执行 BLOCKED | PASS（保持封锁） |
 | 19 | Mesh 真实网络执行 BLOCKED（R-40） | PASS（保持封锁） |
-| 20 | CSP | **PARTIAL** |
+| 20 | CSP | PASS（ROUND_P4_2：per-response nonce，无 `unsafe-inline`，§20/§24） |
 
-18 PASS / 2 PARTIAL / 0 FAIL。两个 PARTIAL 都有具名缓解与残余风险
-（§17、§20），不是敞开的洞；但也不把它们说成 PASS。
+**19 PASS / 1 PARTIAL / 0 FAIL**（ROUND_P4_2 后）。唯一的 PARTIAL（提示注入
+扫描，§17）有具名缓解与残余风险，不把它说成 PASS。CSP 原来因
+`script-src 'unsafe-inline'` 记 PARTIAL，本轮以每响应 nonce + 内联处理器的
+委托缝收紧，响应头中不再存在 `unsafe-inline`，并有真实 HTTP 字节级测试
+（`ConsoleCSPNonceTests`）将其钉死。
 
 ## 1. 默认拒绝未授权操作 — PASS
 
@@ -232,23 +238,29 @@ R-36 未解封，P4-10 的目录面也明确不是执行入口。
 没有被替换为假实现。mode=1 拒绝一切请求（§8）。真实跨机执行不是
 P4 通过条件；本仓库测试均为进程内/本机，跨机互通 NOT VERIFIED。
 
-## 20. CSP — **PARTIAL**
+## 20. CSP — PASS（ROUND_P4_2 收紧后）
 
-`LocalWebConsoleServer.swift:10969–10979`：
-`default-src 'self'`；`script-src 'self' 'unsafe-inline'`；
-`style-src 'self' 'unsafe-inline'`；`img-src 'self' data:`；
-`connect-src 'self'`；`object-src 'none'`；`base-uri 'none'`；
-`form-action 'none'`；`frame-ancestors 'none'`。
+**历史（截至 ROUND_P4_1）**：`script-src 'self' 'unsafe-inline'` 是真实
+削弱，故当时记 PARTIAL；缓解是单静态文档、`createElement`/`textContent`
+构建、环回同源。收紧到 nonce 被认为需要额外资产路由。
 
-`script-src` 的 `'unsafe-inline'` 是真实存在的削弱，故不是 PASS。缓解
-（`:10954–10968` 注释，本轮复核与实现一致）：页面是**单一静态字节串**，
-模板期不接收 Swift/用户/远程值；动态节点全部
-`createElement`/`textContent` 构建；全页唯一字符串→标记赋值是
-`svgIcon` 内一张固定、无参数的 SVG path 表；127.0.0.1 环回、同源。
-收紧到 nonce 需要两个额外资产路由并破坏「单文档、无资产路由」约束，
-收益在环回同源模型下接近零。残余风险：若未来有人把远程值拼进
-HTML 字符串，`unsafe-inline` 会掩盖这次错误——渲染纪律是本约束的
-真实执行点，必须按同等级别审查控制台改动。
+**ROUND_P4_2 的做法（无资产路由）**：页面仍是单一静态字节串，
+`<script nonce="__PPX_NONCE__">`/`<style nonce="__PPX_NONCE__">` 在响应期
+被**同一枚**每响应 nonce（128 bit，base64url）替换，头部
+`script-src 'self' 'nonce-…'` 与 `style-src 'self' 'nonce-…'` 由同一函数
+铸造；`script-src-attr 'none'`、`style-src-attr 'none'` 使任何回退的
+内联属性成为硬 CSP 违规。策略中不再有 `unsafe-inline`/`unsafe-eval`。
+全部 104 处内联处理器（99 click / 5 change）迁到 `data-ppx-click`/
+`data-ppx-change` 文档级委托，参数语法封闭（`this`/`this.value`/布尔/
+整数/单引号串），59 处内联样式迁到 `data-ppx-style` 经 CSSOM 注入。
+
+**证据**：`ConsoleCSPNonceTests` 5 项读真实 HTTP 响应：策略无
+`unsafe-inline`；头部 nonce 与两个标签严格相等、全页恰有两处 nonce 属性；
+每响应 nonce 新鲜且为 base64url；就绪标记无 `on*=`、无 ` style="`、无
+`javascript:`，全部 `data-ppx-*` 表达式落在封闭语法内；委托与告警运行时
+在场。`MacNodeContractTests` 的导出普查改钉 `data-ppx-*` 并断言旧内联
+拼写不得回归。残余风险：非浏览器点击级验证（HTTP 字节级已证）；策略
+依赖单文档不变式——若未来引入外部资产路由需重新审计 `default-src`。
 
 ## 21. 本轮审计的局限（如实记录）
 
@@ -256,8 +268,9 @@ HTML 字符串，`unsafe-inline` 会掩盖这次错误——渲染纪律是本�
 - 无浏览器点击验证（P4-10 无 UI；phase H 面板未做真实浏览器五态）。
 - mesh 测试为进程内双端，**不是**分布式验证（跨机 BLOCKED）。
 - 未做内存占用、soak、断网/断电等运行期韧性分析。
-- CI 只验证了 P3.1 基线（Run 47943578564）；本轮增量的复现命令均为
-  本地 `swift test` 过滤器，增量本身 CI NOT VERIFIED（R-12）。
+- CI 已分层验证：P3.1 基线 Run 47943578564、P4 增量 Run 47984176647；
+  ROUND_P4_2 的 Run 见 `P4_FINAL_ENGINEERING_REPORT.md` §16。复现命令仍为
+  本地 `swift test` 过滤器，CI 与本地跑同一命令行。
 
 ## 22. 如何验证（证据复现）
 
@@ -278,12 +291,15 @@ swift test --filter AgentApprovalPersistenceTests
 swift test --filter ConsoleWebSocketBoundaryTests
 swift test --filter SecretCustodyTests
 swift test --filter WorkspaceInteractionTests
+swift test --filter ConsoleCSPNonceTests
+swift test --filter ConsoleSecurityAuditAlertTests
 ```
 
 ## 23. ROUND_P4_1 复核补充（R3/R4/R5）
 
-本轮修复**加强**了既有裁决，未削弱任何一项；总表 18 PASS / 2 PARTIAL / 0 FAIL
-不变，"保持封锁"（§18、§19）不变。
+本轮修复**加强**了既有裁决，未削弱任何一项；就 ROUND_P4_1 而言总表
+18 PASS / 2 PARTIAL / 0 FAIL 不变（CSP 的 PARTIAL 随后由 §24 的 nonce
+收紧解除，现总表为 19 PASS / 1 PARTIAL），"保持封锁"（§18、§19）不变。
 
 ### 23.1 审计点 6（审批重放/有效期）— 加强，仍 PASS
 
@@ -324,3 +340,40 @@ fail-closed 语义见 §8/§14 既有套件。残余 R-56：Upgrade 判定是
 R-55（审计写失败只计数不上报 UI）、R-56（Upgrade 启发式）、
 R-57（托管审计仅元数据）已登记于 `UPGRADE_RISK_REGISTER.md`。
 本轮全量测试：1271 executed / 0 failures（1242 + 29，恒等式成立）。
+
+## 24. ROUND_P4_2 收口（CSP 收紧 / R-55 关闭）
+
+本轮在 `57aa0ed` 之上做 RC 收口；总表由 18 PASS / 2 PARTIAL / 0 FAIL 变为
+**19 PASS / 1 PARTIAL / 0 FAIL**。
+
+### 24.1 审计点 20（CSP）— 由 PARTIAL 升为 PASS
+
+非脆弱化，而是真实收紧：每响应 128-bit nonce 同时铸造给 CSP 头部与页面
+唯一的 `<script>`/`<style>` 标签；`script-src-attr`/`style-src-attr 'none'`；
+全部内联处理器迁移到 `data-ppx-*` 委托缝（封闭参数语法）；内联样式经
+CSSOM 注入。响应中不再存在 `unsafe-inline`/`unsafe-eval` 或任何内联
+`on*=`/` style="`/`javascript:`。证据：`ConsoleCSPNonceTests` 5 项（真实
+HTTP 字节级断言，含负向拼写普查与语法边界）；`MacNodeContractTests`
+导出普查改钉新缝。残余：未做浏览器真实点击验证（档位同 §21）。
+
+### 24.2 审计点 13/R-55（审计面自身可观测）— 加强，仍 PASS
+
+控制台安全审计的写失败不再只计数：`RequestAuditLog.failureCount` 抬升为
+`/api/health` 的 `consoleSecurity {failures,lastError,state}`（`degraded`
+自第一次失败起），控制台顶部横幅与诊断探针 `console_security_audit`
+面向操作员提示磁盘/权限。证据：`ConsoleSecurityAuditAlertTests` 3 项
+（毒化目录 → degraded + 探针 failed；可写对照 → ok 且行真实落盘；
+未装配 → 块省略 + skipped）。该修复关闭 R-55。
+
+### 24.3 R-56 / R-57 不变
+
+Upgrade 检测仍是头令牌启发式（结构性拒绝优先，不存在升级端点）；
+密钥托管仍是 stat-only 元数据审计（不读取内容、不声称静态加密）。
+两者按 `UPGRADE_RISK_REGISTER.md` 如实保留。
+
+### 24.4 计数与 CI
+
+全量 **1279 executed / 0 failures**（1271 + CSP 5 + 审计告警 3 − 0）。
+`ci.yml` 与 `branch-ci.yml` 新增未签名 `.app` 打包步骤与测试计数门禁
+（≥ 1279 且 0 failures），防止「空跑绿」；本轮 Run 见
+`P4_FINAL_ENGINEERING_REPORT.md` §16。

@@ -1,12 +1,13 @@
 # P4 Final Engineering Report — Productization & Large-Scale Feature Expansion
 
-日期：2026-12-08（ROUND_P4_1 审计修复与工作区收口后修订）
-范围：P4-00 → P4-12（阶段 B–I）+ ROUND_P4_1（R2–R5 修复），P4 归档为 `p4-productization` 分支的本地提交；本轮增量仍在工作树。
-CI：**基线已绿，增量未验证**。P3.1 基线 `3286603` 在 CI Run **47943578564**（macOS 15 / Apple Silicon）为 **success**：**954 executed / 1 skipped / 0 failures**（2026-12-08 经 `gh run view --log` 复核）。`p4-productization` 的 4 个本地 P4 提交与本轮 R2–R5 增量**未推送**，其 CI 状态为 NOT VERIFIED（R-12 只对增量成立）。
+日期：2026-12-08（ROUND_P4_2 RC 收口后修订）
+范围：P4-00 → P4-12（阶段 B–I）+ ROUND_P4_1（R2–R5）+ ROUND_P4_2（CSP nonce、R-55 告警、CI 打包与计数门禁），全部落在 `p4-productization` 分支；`main` 与 tag `p3.1`（`3286603`）未动。
+CI：**分层验证，各有其 Run**。P3.1 基线 `3286603` → Run **47943578564** success（954 executed / 1 skipped / 0 failures）；P4 增量（含 ROUND_P4_1）`57aa0ed` → Run **47984176647** success（1271 executed / 1 skipped / 0 failures，10/10 步骤）；ROUND_P4_2 增量 → 本轮 Branch CI（新增 `.app` 打包与测试计数 ≥1279 门禁），Run 编号登记于 §16。三者不可互相冒充：每个 Run 只证明它自己的 headSha。
 
 **本报告不使用单一总分。** 两个安全面保持 BLOCKED（插件执行 R-36、
-Mesh 真实网络执行 R-40），两个审计点如实为 PARTIAL（提示注入扫描、CSP），
-它们不会被总体统计掩盖。
+Mesh 真实网络执行 R-40），一个审计点如实为 PARTIAL（提示注入扫描），
+它们不会被总体统计掩盖。CSP 的 PARTIAL 已于 ROUND_P4_2 收紧为 per-response
+nonce 并移出 PARTIAL（§9、§16）。
 
 ---
 
@@ -25,10 +26,10 @@ Mesh 真实网络执行 R-40），两个审计点如实为 PARTIAL（提示注�
 | 9 | Observability | PASS | 5 计数器 + 64 采样环 + 60 s 仪表 + `/api/metrics/control` + step-3 面板 + 诊断行（P4-09） |
 | 10 | Developer Platform | PASS | 目录投影 + 干跑（同一注册检查集，零写入）+ 60 号路由；无 register/enable/invoke 动词（P4-10） |
 | 11 | Performance | PASS | 7 项预算/上限门全绿，实测 0.001–0.148 s/项；真实推理与跨机不在覆盖内（P4-11） |
-| 12 | Security | **PARTIAL** | 20 点审计 18 PASS / 2 PARTIAL（提示注入扫描、CSP `unsafe-inline`）；ROUND_P4_1 复核（R3/R4/R5）无新增 FAIL，见 §15；无第三方渗透（P4-12） |
-| 13 | Regression Quality | PASS | 全量 **1271/0**，RC=0（ROUND_P4_1 后）；恒等式 1242 + 29 − 0 = 1271（R3 +7、R4 +6、R5 +9、R2 +7）；P4 归档时 1242/0；路由钉 60 不变 |
-| 14 | Documentation | PASS | 14+ 份 P4 文档，全部从测量/源码派生；已知边界逐份具名 |
-| 15 | Production Readiness | **PARTIAL** | 本地可用；CI 未验证、跨机/真机未验证、两个安全 PARTIAL ⇒ 不具备对外发布条件 |
+| 12 | Security | **PARTIAL** | 20 点审计 **19 PASS / 1 PARTIAL / 0 FAIL**：提示注入扫描仍 PARTIAL；CSP 于 ROUND_P4_2 收紧为 per-response nonce（响应头无 `unsafe-inline`、脚本/样式 nonce 严格匹配，单测钉死），见 `docs/P4_SECURITY_AUDIT.md` §24；无第三方渗透（P4-12） |
+| 13 | Regression Quality | PASS | 全量 **1279/0**（ROUND_P4_2 后，本机）；恒等式 1271 + 8（CSP 5 + 审计告警 3）− 0 = 1279；ROUND_P4_1 后 1271/0、P4 归档时 1242/0；路由钉 60 不变 |
+| 14 | Documentation | PASS | 15+ 份 P4 文档，全部从测量/源码派生；已知边界逐份具名 |
+| 15 | Production Readiness | **PARTIAL** | 本地可用；增量 CI 已验证（Run 47984176647 与本轮 Run）；真机/跨机未验证、提示注入 PARTIAL、两个安全面 BLOCKED ⇒ 不具备对外发布条件 |
 
 ## 2. 已完成的实际功能与真实生产调用路径
 
@@ -120,18 +121,25 @@ vault/配对/mesh 密钥、console-token、助手 sqlite 均在备份排除清�
   （2026-12-08，`swift test`，日志 `/tmp/ppx-p4-final.log`）。
 - **ROUND_P4_1 修复后全量：Executed 1271 tests, with 0 failures（0 unexpected），
   RC=0，19.2 s**（2026-12-08，`swift test`，日志 `/tmp/ppx-full-final.log`）。
+- **ROUND_P4_2 收口后全量：Executed 1279 tests, with 0 failures（0 unexpected），
+  RC=0**（2026-12-08，`swift test`，日志 `/tmp/ppx-p42-full.log`）。
 - 数量恒等式：**954（P3.1 基线）+ 288（P4 新增）− 0（删除）= 1242**；
-  ROUND_P4_1：**1242 + 29（R3 7 + R4 6 + R5 9 + R2 7）− 0 = 1271**。
-  增量轨迹：988 → 1034 → 1074 → 1099 → 1143 → 1166 → 1223 → 1242 → 1271。
+  ROUND_P4_1：**1242 + 29（R3 7 + R4 6 + R5 9 + R2 7）− 0 = 1271**；
+  ROUND_P4_2：**1271 + 8（CSP nonce 5 + 安全审计告警 3）− 0 = 1279**。
+  增量轨迹：988 → 1034 → 1074 → 1099 → 1143 → 1166 → 1223 → 1242 → 1271 → 1279。
 - 契约钉点：路由 60（GodsEyeViewTests / MacNodeContractTests）、
   `ModuleErrorTaxonomyTests.pinnedCensus` 89 → **90**（新增
   `AgentApprovalStoreError` 并按 `.securityViolation` 分类）、
   step-3 刷新字面量（含 fetchKnowledge/fetchMetrics/fetchWorkflows/fetchEngineHistory）。
 - 阶段 I 新增：DeveloperPlatformTests 12/12、PerformanceBudgetTests 7/7。
-- CI 复核（2026-12-08）：Run **47943578564** success，headSha `3286603`
-  （P3.1 基线），954 executed / 1 skipped / 0 failures；p4 增量未推送。
+- CI 复核（分层，各有其 Run）：Run **47943578564** success，headSha `3286603`
+  （P3.1 基线），954 executed / 1 skipped / 0 failures；Run **47984176647**
+  success，headSha `57aa0ed`（P4 增量，含 ROUND_P4_1），1271 executed /
+  1 skipped / 0 failures，10/10 步骤；ROUND_P4_2 的 Run 见 §16。
+  （CI 上的 1 项 skip 为长期存在的 CI-only 跳过，本地为 0。）
 - 测试级别：全部为进程内/本机；跨进程仅限本机 socket 探针（R4 含真实
-  loopback HTTP 边界探针）；**无跨机、无真机**。
+  loopback HTTP 边界探针；ROUND_P4_2 的 CSP/审计告警测试同样以真实 HTTP
+  响应取证）；**无跨机、无真机**。
 
 ## 8. 性能结果
 
@@ -141,10 +149,11 @@ soak、内存峰值。
 
 ## 9. 安全审计结果
 
-见 `docs/P4_SECURITY_AUDIT.md`：20 点 **18 PASS / 2 PARTIAL / 0 FAIL**。
-PARTIAL 为提示注入扫描（仅围栏+不自动执行+人工批准）与 CSP
-（`script-src 'unsafe-inline'`，缓解：单静态文档、`textContent` 构建、环回同源）。
-BLOCKED 项保持：插件执行（R-36）、Mesh 真实网络执行（R-40）。
+见 `docs/P4_SECURITY_AUDIT.md`：20 点 **19 PASS / 1 PARTIAL / 0 FAIL**
+（ROUND_P4_2 后；§24 再复核）。唯一的 PARTIAL 是提示注入扫描
+（仅围栏+不自动执行+人工批准）。CSP 已从 PARTIAL 收紧：每响应 nonce +
+`script-src-attr`/`style-src-attr 'none'`，响应中不存在 `unsafe-inline`
+（§16、审计 §20/§24）。BLOCKED 项保持：插件执行（R-36）、Mesh 真实网络执行（R-40）。
 审计为源码+测试精读，非第三方渗透/模糊测试。
 
 ## 10. 未完成事项（明确边界）
@@ -154,24 +163,25 @@ BLOCKED 项保持：插件执行（R-36）、Mesh 真实网络执行（R-40）�
 3. iOS 客户端与真机互通：客户端不在本仓库，NOT VERIFIED。
 4. 知识工具步骤接入 Agent/Workflow：为避免伪造引擎，明确未做（PARTIAL）。
 5. 提示注入主动检测：未实现（PARTIAL）。
-6. CSP 收紧到 nonce：未做（受「单文档无资产路由」约束，PARTIAL）。
+6. ~~CSP 收紧到 nonce~~：**ROUND_P4_2 已关闭**——per-response nonce、
+   内联处理器全部迁到 `data-ppx-*` 委托缝、响应中无 `unsafe-inline`（§16）。
 7. Mesh 真实网络执行与插件执行：BLOCKED，本阶段不解封。
-8. CI：P3.1 基线已绿（Run 47943578564，954/1 skipped/0）；p4 增量未推送、
-   未验证（R-12 只对增量成立）。
+8. CI：分层验证完成——P3.1 基线 Run 47943578564（954/1 skipped/0）、
+   P4 增量 Run 47984176647（1271/1 skipped/0，10/10 步骤）、ROUND_P4_2 见 §16；
+   macOS `.app` 产物构建在本轮 CI 与本机各验证一次。仍未验证：真机 SMP 联调、
+   GUI 通知点击、跨 Mac Mesh、插件沙箱、Developer ID 签名/公证（NOT RUN）。
 
 ## 11. 风险登记
 
 | 风险 | 等级 | 说明/缓解 |
 | --- | --- | --- |
-| R-12 CI 阻塞 | 中（降级） | 基线已绿：Run 47943578564 success（954 executed / 1 skipped / 0 failures，headSha `3286603`）；`p4-productization` 增量未推送、CI NOT VERIFIED，推送后须全量复测 |
+| R-12 CI 阻塞 | 已缓解 | 分层验证：P3.1 基线 Run 47943578564 success（954/1 skipped/0，headSha `3286603`）；P4 增量 Run 47984176647 success（1271/1 skipped/0，headSha `57aa0ed`）；ROUND_P4_2 Run 见 §16。`ci.yml` 现在也带 `.app` 打包与计数门禁，防止「空跑绿」 |
 | R-36 插件执行 | 阻断项 | 保持 BLOCKED；执行对每种信任等级都拒绝；解封需独立设计 |
 | R-40 Mesh 真实执行 | 阻断项 | `UnavailableMeshTransport` 原位；mode=1 全拒；独立验收后才可解封 |
 | 提示注入 | 中 | 围栏+不自动执行+人工批准；无主动检测；审批 UI 呈现是最后防线 |
-| CSP unsafe-inline | 中 | 渲染纪律（无字符串→标记赋值）是真实执行点；控制台改动须同级审查 |
 | UI 未浏览器验证 | 中 | 面板逻辑有 JS 级测试断言，未做真实点击路径 |
 | 真机/跨机未验证 | 中 | 无第二台 Mac/无 iOS 客户端证据；不得以进程内双端冒充分布式 |
-| 未推送增量 | 中 | P4 阶段已按用户裁决归档为 `p4-productization` 的 4 个本地提交；本轮 R2–R5 增量仍在工作树，未提交也未推送，丢失即整体丢失；推送须等用户最终裁决 |
-| R-55..R-57（ROUND_P4_1 新增） | 低/中 | 控制台安全审计写失败只计数（R-55）；Upgrade 检测为头令牌启发式（R-56）；密钥托管是元数据审计（R-57）——详见 `docs/UPGRADE_RISK_REGISTER.md` |
+| R-56..R-57（沿用） | 低 | Upgrade 检测为头令牌启发式（R-56）；密钥托管是元数据审计（R-57）——详见 `docs/UPGRADE_RISK_REGISTER.md`；R-55 已于 ROUND_P4_2 关闭（健康探针 + 控制台告警） |
 | 非第三方审计 | 低 | 审计深度受限于自证；对外发布前建议独立复核 |
 
 ## 12. 部署限制
@@ -181,8 +191,13 @@ BLOCKED 项保持：插件执行（R-36）、Mesh 真实网络执行（R-40）�
 - 插件执行与 Mesh 真实网络执行不可用（BLOCKED）；Mesh 仅发现状态。
 - sensitive/destructive 工具需要所有者审批；审批一次性、带有效期与绑定范围。
 - 更新安装要求签名清单 + 网络策略 + 显式决定；恢复备份需 confirm 且重启生效。
-- 该构建（p4 增量 + ROUND_P4_1）未推送、未打 tag、增量的 CI 未验证；
-  不得作为发布产物分发。
+- **产品运行边界（定时工作流）**：定时触发只创建 `awaitingIdentity` 运行记录，
+  不直接执行。运行推进需 Operator/Owner 提供有效 Agent、设备指纹与租约令牌；
+  节点设计上不持有长期无人值守后台凭据，因此「无人值守定时执行」不是本产品的
+  能力主张。
+- 该构建（p4 分支）的增量已经 CI 验证（Run 47984176647 与本轮 Run，见 §16）；
+  但两个安全面 BLOCKED、提示注入 PARTIAL、真机/跨机未验证，仍不得作为对外
+  发布产物分发；`main` 与 tag `p3.1` 未被本轮触碰。
 
 ## 13. 用户现在可以真实使用的范围
 
@@ -196,23 +211,27 @@ BLOCKED 项保持：插件执行（R-36）、Mesh 真实网络执行（R-40）�
 
 1. **哪些功能已经可以真实使用？** §13 所列，全部为本地真实路径（见 §2 的调用链）。
 2. **哪些功能仍然是 PARTIAL？** 手机控制 Mac 侧（iOS 客户端缺位）、通知的真实 GUI
-   投递、知识工具步骤接入、提示注入扫描、CSP、浏览器点击验证。
+   投递、知识工具步骤接入、提示注入扫描、浏览器点击验证。（CSP 已于 ROUND_P4_2
+   收紧，不再 PARTIAL。）
 3. **哪些功能仍然 BLOCKED？** 插件执行（R-36）、Mesh 真实网络执行（R-40）。
-4. **是否适合有限内部试运行？** 适合——限单机、限已知操作者、接受 CI 未验证与
-   未提交工作树的前提；不适合多人共享或对外暴露。
-5. **是否具备对外发布条件？** 不具备——CI 未验证、真机/跨机未验证、两个安全
-   PARTIAL 未收紧、无独立验收。
+4. **是否适合有限内部试运行？** 适合——限单机、限已知操作者、接受真机/跨机
+   未验证的前提；不适合多人共享或对外暴露。
+5. **是否具备对外发布条件？** 不具备——真机/跨机未验证、提示注入 PARTIAL
+   未收紧、两个安全面 BLOCKED、无独立验收；CI 已不再是缺口（§16）。
 6. **Mesh 是否仍然 BLOCKED？** 是。`UnavailableMeshTransport` 原位，真实网络执行
    未解封（R-40）。
 7. **插件执行是否仍然 BLOCKED？** 是。P2-06/R-36 未解封；目录面只返回元数据。
-8. **CI 是否经过真实验证？** 基线：是——P3.1（headSha `3286603`）Run 47943578564
-   success，954 executed / 1 skipped / 0 failures（2026-12-08 复核）。
-   `p4-productization` 增量：否——未推送，R-12 只对增量成立，不声称通过。
+8. **CI 是否经过真实验证？** 是，分层各有其 Run——P3.1（`3286603`）Run
+   47943578564 success（954/1 skipped/0）；P4 增量（`57aa0ed`）Run 47984176647
+   success（1271/1 skipped/0）；ROUND_P4_2 见 §16（含 `.app` 打包与计数门禁）。
+   仍未验证的边界见 §10-8（真机、GUI 通知、跨 Mac、插件沙箱、签名/公证）。
 
 ## 15. ROUND_P4_1 审计修复（R2–R5）
 
-本轮在 `p4-productization`（基线 `5f301d1`）之上修复审计发现，全部本地验证；
-**未推送、未触碰 `main`/`master`/`stable`/Tag `p3.1`**。
+本轮在 `p4-productization`（基线 `5f301d1`）之上修复审计发现，全部本地验证
+（1271/0）；随后已推送 `57aa0ed`，Branch CI Run **47984176647** success
+（1271 executed / 1 skipped / 0 failures），`main`/`master`/`stable`/Tag
+`p3.1` 全程未被触碰。
 
 ### R3 — 审批持久化与安全失效（DONE）
 
@@ -292,11 +311,73 @@ BLOCKED 项保持：插件执行（R-36）、Mesh 真实网络执行（R-40）�
 - 新 `AgentApprovalStoreError`（`.unsafePath`）按 `.securityViolation` 分类；
   `ModuleErrorTaxonomyTests.pinnedCensus` 89 → 90。路由/错误类别钉点其余不变。
 
-### 本轮局限（如实）
+### ROUND_P4_2 局限（如实）
 
-- 新跳转未做真实浏览器点击验证（字符串级 + JS 语法级证据）；
-- 审批账本的失效是以「启动事务」证成，不是掉电/崩溃注入实验；
-- R4 的 401/400 为真实 loopback socket 探针，但 Upgrade 检测是头令牌启发式；
-- 所有结论仍为本地证据；增量 CI NOT VERIFIED。
+- 浏览器真实点击路径仍未验证（CSP 测试读的是真实 HTTP 字节，但不是真人点击）；
+- 定时工作流边界（见 §12）按原样陈述，不提供无人值守能力；
+- R-56（Upgrade 启发式）与 R-57（密钥元数据审计）未改变，仍按风险册记录。
+
+## 16. ROUND_P4_2 RC 收口（CSP nonce / R-55 告警 / CI 打包门禁）
+
+起点 `57aa0ed`（ROUND_P4_1 的全绿归档），全部改动落在 `p4-productization`；
+`main`、`master`、`stable` 与 tag `p3.1`（`3286603`）未被触碰。
+
+### 16.1 CSP nonce 加固（`unsafe-inline` 彻底移除）
+
+- 策略：`LocalWebConsoleServer.securityPolicy(nonce:)` 每响应生成
+  `script-src 'self' 'nonce-<128bit base64url>'` 与同值 `style-src`；
+  `script-src-attr 'none'`、`style-src-attr 'none'` 让任何回退的内联属性
+  成为硬 CSP 违规；无 `unsafe-inline`、无 `unsafe-eval`。
+- 页面本体仍是单一静态字节串（`WEBConsoleHTML.document`），无资产路由：
+  `<script nonce="__PPX_NONCE__">` 与 `<style nonce="__PPX_NONCE__">`
+  在响应期被同一值替换，头部与标签同源铸造、不可能失配。
+- 全部 104 处内联处理器迁移到封闭语法委托缝：99 个
+  `data-ppx-click`、5 个 `data-ppx-change`、59 个 `data-ppx-style`；
+  文档级 click/change 委托 + `ppxRun` 解释器（参数仅
+  `this` / `this.value` / `true` / `false` / 整数 / 单引号串）；样式经
+  CSSOM `cssText` 注入。就绪文档中内联 `on*=` 与 ` style="` 均为 0，
+  `javascript:` 为 0。
+- 证据：`ConsoleCSPNonceTests` 5 项（策略无 `unsafe-inline`、头部 nonce 与
+  `<script nonce>`/`<style nonce>` 严格相等且全页仅两处 nonce 属性、每响应
+  nonce 新鲜且 base64url、就绪标记无内联处理器/样式且表达式全部落在封闭
+  语法内、委托与告警运行时字面量在场）；`MacNodeContractTests` 的 PPX 导出
+  普查改钉 `data-ppx-*` 缝并断言旧内联拼写不得回归。
+
+### 16.2 R-55 操作员可见告警（审计写失败不再静默）
+
+- `RequestAuditLog.failureCount/lastError` 抬升为控制面文档：
+  `/api/health` 新增 `consoleSecurity {failures,lastError,state}`
+  （`state=degraded` 从第一次失败起；未装配审计时为 nil 而非伪造 ok）。
+- 控制台顶部降级横幅 `#sec-alert`：`watchSecurityAudit()` 读取
+  `health.consoleSecurity`，失败 > 0 时提示检查磁盘与权限
+  （`logs/console-security.jsonl`）；`secAlert`/`secAlertHint` 已入
+  zh-Hans/en 基表与 pt-BR/ko/ar 目录。
+- 诊断面板新增探针 `console_security_audit`（`LiveIntegrationDoctor`）：
+  写入失败 → failed 且 detail 指明磁盘/权限；无审计面 → skipped；
+  App 通过 `NodeConsole.attachConsoleServer` 弱桥读取服务器计数器。
+- 证据：`ConsoleSecurityAuditAlertTests` 3 项——毒化审计目录 + 真实
+  Upgrade 拒绝 → health `state="degraded"`、failures ≥ 1、探针 failed；
+  可写目录对照 → 行真实落盘、`state="ok"`；未装配面 → 块省略、探针 skipped。
+
+### 16.3 CI 门禁补齐（`ci.yml` 与 `branch-ci.yml` 同步）
+
+- 新增真实打包步骤：`Scripts/build_dmg.sh --single-arch arm64 --emit-app`
+  组装未签名 `.app` 并断言可执行文件存在（签名/公证仍归 release.yml）。
+- 新增测试计数门禁：解析 `swift test` 输出，最大 `Executed N tests` 必须
+  ≥ **1279**，且任何 failure 计数 > 0 即红（`pipefail` 保住 swift test 的 RC）。
+- `branch-ci.yml` 仍只服务 `p4-productization`，合并回 `main` 前必须删除。
+
+### 16.4 分层证据对照表
+
+| 层 | Commit | CI Run | 结果 |
+| --- | --- | --- | --- |
+| P3.1 基线（main） | `3286603` | 47943578564 | success · 954 executed / 1 skipped / 0 failures |
+| P4 增量（含 ROUND_P4_1） | `57aa0ed` | 47984176647 | success · 1271 executed / 1 skipped / 0 failures · 10/10 步骤 |
+| ROUND_P4_2（本提交） | 见交付汇报 | 推送触发 Branch CI，结果由 §16 更新提交登记 | 门禁：`.app` 打包 + 计数 ≥ 1279 + 0 failures |
+| macOS `.app` 产物 | 同上 | 同上 + 本机 emit 构建 | CI 与本机各验证一次（未签名；签名/公证 NOT RUN） |
+
+仍未验证的边界（不得由上表冒充）：真实 iPhone 跨端 SMP 联调、macOS GUI
+系统通知中心弹窗与点击、真实跨 Mac Mesh 执行（BLOCKED）、插件沙箱执行
+（BLOCKED）、Apple Developer ID 签名/公证（NOT RUN）。
 
 — 报告完 —

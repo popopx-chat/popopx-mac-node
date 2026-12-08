@@ -430,7 +430,7 @@ enum WEBConsoleHTML {
 <meta name="color-scheme" content="dark">
 <meta name="referrer" content="no-referrer">
 <title>POPOPX Mac Node</title>
-<style>
+<style nonce="__PPX_NONCE__">
 /*PPX_GLASS*/
 /* ---- design tokens ---------------------------------------------------- */
 :root{
@@ -881,6 +881,9 @@ textarea{min-height:66px;resize:vertical;font-family:var(--mono);font-size:var(-
   border:1px solid rgba(255,204,92,.35);background:rgba(255,204,92,.08);color:var(--warn);
   font-size:var(--fs-sm);margin-bottom:var(--s3);
 }
+.banner--alert{
+  border-color:rgba(255,107,120,.45);background:rgba(255,107,120,.10);color:var(--danger);
+}
 /* ---- save bar --------------------------------------------------------- */
 .savebar{
   position:sticky;bottom:0;z-index:20;
@@ -1179,7 +1182,7 @@ input:focus,select:focus,textarea:focus{
       <span id="conn-text" data-i18n="connecting"></span>
     </button>
     <div class="lang" role="group" data-i18n-aria="langGroup" aria-label="Console language">
-      <select class="lang__select" id="lang-select" onchange="PPX.setLang(this.value)"></select>
+      <select class="lang__select" id="lang-select" data-ppx-change="PPX.setLang(this.value)"></select>
       <span class="lang__caret" aria-hidden="true">▾</span>
     </div>
   </div>
@@ -1187,31 +1190,35 @@ input:focus,select:focus,textarea:focus{
 
 <div id="offline" class="banner" hidden>
   <span data-i18n="offlineBanner"></span>
-  <button class="btn btn--mini" onclick="PPX.retry()" data-i18n="retry"></button>
+  <button class="btn btn--mini" data-ppx-click="PPX.retry()" data-i18n="retry"></button>
+</div>
+
+<div id="sec-alert" class="banner banner--alert" hidden>
+  <span id="sec-alert-text"></span>
 </div>
 
 <nav class="rail" data-i18n-aria="railAria" aria-label="Setup steps">
-  <button class="rail__btn is-on" id="rail-1" data-step="1" data-status="todo" onclick="PPX.step(1)">
+  <button class="rail__btn is-on" id="rail-1" data-step="1" data-status="todo" data-ppx-click="PPX.step(1)">
     <span class="rail__idx">01</span>
     <span class="rail__name" data-i18n="s1"></span>
     <span class="rail__badge" id="railbadge-1"></span>
   </button>
-  <button class="rail__btn" id="rail-2" data-step="2" data-status="todo" onclick="PPX.step(2)">
+  <button class="rail__btn" id="rail-2" data-step="2" data-status="todo" data-ppx-click="PPX.step(2)">
     <span class="rail__idx">02</span>
     <span class="rail__name" data-i18n="s2"></span>
     <span class="rail__badge" id="railbadge-2"></span>
   </button>
-  <button class="rail__btn" id="rail-3" data-step="3" data-status="todo" onclick="PPX.step(3)">
+  <button class="rail__btn" id="rail-3" data-step="3" data-status="todo" data-ppx-click="PPX.step(3)">
     <span class="rail__idx">03</span>
     <span class="rail__name" data-i18n="s3"></span>
     <span class="rail__badge" id="railbadge-3"></span>
   </button>
-  <button class="rail__btn" id="rail-4" data-step="4" data-status="todo" onclick="PPX.step(4)">
+  <button class="rail__btn" id="rail-4" data-step="4" data-status="todo" data-ppx-click="PPX.step(4)">
     <span class="rail__idx">04</span>
     <span class="rail__name" data-i18n="s4"></span>
     <span class="rail__badge" id="railbadge-4"></span>
   </button>
-  <button class="rail__btn" id="rail-5" data-step="5" data-status="todo" onclick="PPX.step(5)">
+  <button class="rail__btn" id="rail-5" data-step="5" data-status="todo" data-ppx-click="PPX.step(5)">
     <span class="rail__idx">05</span>
     <span class="rail__name" data-i18n="s5"></span>
     <span class="rail__badge" id="railbadge-5"></span>
@@ -1229,19 +1236,19 @@ input:focus,select:focus,textarea:focus{
     <div class="grid grid--stats" id="stats"></div>
   </div>
 
-  <div class="grid grid--split" style="margin-top:12px">
+  <div class="grid grid--split" data-ppx-style="margin-top:12px">
     <div class="stack">
       <section class="panel">
         <div class="panel__head"><h3 data-i18n="memTitle"></h3><span class="tag" id="tier-tag">—</span></div>
         <div id="gauge"></div>
         <hr class="hair">
         <div class="btn-row">
-          <button class="btn btn--primary" id="btn-deploy" onclick="PPX.installStart()">
+          <button class="btn btn--primary" id="btn-deploy" data-ppx-click="PPX.installStart()">
             <span data-i18n="deploy"></span>
           </button>
-          <button class="btn" id="btn-cancel" onclick="PPX.installCancel()" hidden><span data-i18n="cancelInstall"></span></button>
+          <button class="btn" id="btn-cancel" data-ppx-click="PPX.installCancel()" hidden><span data-i18n="cancelInstall"></span></button>
         </div>
-        <p class="field__note" id="deploy-hint" data-i18n="idleHint" style="margin-top:8px"></p>
+        <p class="field__note" id="deploy-hint" data-i18n="idleHint" data-ppx-style="margin-top:8px"></p>
       </section>
 
       <section class="panel">
@@ -1254,13 +1261,13 @@ input:focus,select:focus,textarea:focus{
       <section class="panel">
         <div class="panel__head"><h3 data-i18n="planTitle"></h3><span class="tag tag--accent" id="plan-llm">—</span></div>
         <div class="tscroll"><table class="table" id="ladder"></table></div>
-        <p class="field__note" id="plan-note" style="margin-top:8px"></p>
+        <p class="field__note" id="plan-note" data-ppx-style="margin-top:8px"></p>
         <hr class="hair">
         <span class="field__label" data-i18n="modelTitle"></span>
-        <select id="model-select" onchange="PPX.modelPick()"></select>
+        <select id="model-select" data-ppx-change="PPX.modelPick()"></select>
         <div class="engine__meta" id="model-live"></div>
         <p class="field__note" id="model-note"></p>
-        <button class="btn btn--mini" id="model-copy" onclick="PPX.modelCopy()" hidden></button>
+        <button class="btn btn--mini" id="model-copy" data-ppx-click="PPX.modelCopy()" hidden></button>
         <hr class="hair">
         <div class="panel__head">
           <h4 data-i18n="modelCardTitle"></h4>
@@ -1268,10 +1275,10 @@ input:focus,select:focus,textarea:focus{
         </div>
         <p class="field__note" id="model-mode-head"></p>
         <div class="pills" id="model-features"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--primary" id="model-pull-btn" onclick="PPX.modelPull()"><span id="model-pull-label" data-i18n="modelPullBtn"></span></button>
-          <button class="btn" id="model-cancel-btn" onclick="PPX.modelCancel()" hidden><span data-i18n="modelCancelBtn"></span></button>
-          <button class="btn" id="model-lite-btn" onclick="PPX.modelLightweight()"><span id="model-lite-label"></span></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--primary" id="model-pull-btn" data-ppx-click="PPX.modelPull()"><span id="model-pull-label" data-i18n="modelPullBtn"></span></button>
+          <button class="btn" id="model-cancel-btn" data-ppx-click="PPX.modelCancel()" hidden><span data-i18n="modelCancelBtn"></span></button>
+          <button class="btn" id="model-lite-btn" data-ppx-click="PPX.modelLightweight()"><span id="model-lite-label"></span></button>
         </div>
         <div class="pullbar" id="model-barwrap" hidden><i id="model-bar"></i></div>
         <p class="field__note" id="model-pull-note"></p>
@@ -1289,19 +1296,19 @@ input:focus,select:focus,textarea:focus{
           <div class="term__head">
             <span class="term__title">node · install.log</span>
             <label class="sr" for="log-filter" data-i18n="levelFilter"></label>
-            <select id="log-filter" onchange="PPX.logFilter()">
+            <select id="log-filter" data-ppx-change="PPX.logFilter()">
               <option value="all" data-i18n="filterAll"></option>
               <option value="info" data-i18n="filterInfo"></option>
               <option value="notice" data-i18n="filterNotice"></option>
               <option value="warning" data-i18n="filterWarning"></option>
               <option value="error" data-i18n="filterError"></option>
             </select>
-            <button class="btn btn--mini" onclick="PPX.logCopy()" data-i18n="copyLog"></button>
-            <button class="btn btn--mini" onclick="PPX.logClear()" data-i18n="clearLog"></button>
+            <button class="btn btn--mini" data-ppx-click="PPX.logCopy()" data-i18n="copyLog"></button>
+            <button class="btn btn--mini" data-ppx-click="PPX.logClear()" data-i18n="clearLog"></button>
           </div>
           <div class="term__body" id="log"></div>
           <div class="term__foot">
-            <button class="btn btn--tiny" id="lockbtn" onclick="PPX.logUnlock()" hidden><span data-i18n="logUnlock"></span></button>
+            <button class="btn btn--tiny" id="lockbtn" data-ppx-click="PPX.logUnlock()" hidden><span data-i18n="logUnlock"></span></button>
             <span class="mute" id="logcount"></span>
           </div>
         </div>
@@ -1315,13 +1322,13 @@ input:focus,select:focus,textarea:focus{
     <div class="stack">
       <div class="panel pair-root" id="pair-root">
         <div class="panel__head">
-          <h2 style="font-size:clamp(15px,1.15vw,18px)" data-i18n="qrTitle"></h2>
+          <h2 data-ppx-style="font-size:clamp(15px,1.15vw,18px)" data-i18n="qrTitle"></h2>
           <span class="tag" id="pair-badge" data-i18n="loadingShort"></span>
         </div>
         <p class="panel__sub" data-i18n="qrSub"></p>
         <div class="btn-row pair-actions">
-          <button class="btn btn--primary" id="pair-generate" onclick="PPX.generatePairing()"><span data-i18n="generateQR"></span></button>
-          <button class="btn btn--ghost" id="pair-copy-link" onclick="PPX.copyPairLink()" data-i18n="copyPairLink"></button>
+          <button class="btn btn--primary" id="pair-generate" data-ppx-click="PPX.generatePairing()"><span data-i18n="generateQR"></span></button>
+          <button class="btn btn--ghost" id="pair-copy-link" data-ppx-click="PPX.copyPairLink()" data-i18n="copyPairLink"></button>
         </div>
         <div id="pair-body"></div>
       </div>
@@ -1339,8 +1346,8 @@ input:focus,select:focus,textarea:focus{
       <section class="panel">
         <div class="panel__head"><h3 data-i18n="bridgeTitle"></h3><span class="tag" id="daemon-tag">—</span></div>
         <div class="grid grid--stats" id="bridge"></div>
-        <p class="field__note mono" id="bridge-binary" style="margin-top:8px"></p>
-        <p class="field__note mono" id="bridge-install" style="margin-top:6px"></p>
+        <p class="field__note mono" id="bridge-binary" data-ppx-style="margin-top:8px"></p>
+        <p class="field__note mono" id="bridge-install" data-ppx-style="margin-top:6px"></p>
       </section>
     </div>
   </div>
@@ -1353,21 +1360,21 @@ input:focus,select:focus,textarea:focus{
     <div class="engines" id="engines"></div>
   </div>
 
-  <section class="panel" style="margin-top:12px">
+  <section class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head"><h3 data-i18n="ehTitle"></h3><span class="tag" id="eh-badge">—</span></div>
     <p class="panel__sub" data-i18n="ehDesc"></p>
     <div class="btn-row">
-      <button class="btn btn--ghost" id="eh-refresh" onclick="PPX.engineHistory(true)" data-i18n="ehRefresh"></button>
+      <button class="btn btn--ghost" id="eh-refresh" data-ppx-click="PPX.engineHistory(true)" data-i18n="ehRefresh"></button>
     </div>
     <p class="field__note" id="eh-warning" hidden></p>
     <div id="eh-history"></div>
   </section>
 
-  <section class="panel" style="margin-top:12px">
+  <section class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head"><h3 data-i18n="wfTitle"></h3><span class="tag" id="wf-badge">—</span></div>
     <p class="panel__sub" data-i18n="wfDesc"></p>
     <div class="btn-row">
-      <button class="btn btn--ghost" id="wf-refresh" onclick="PPX.workflowList(true)" data-i18n="wfRefresh"></button>
+      <button class="btn btn--ghost" id="wf-refresh" data-ppx-click="PPX.workflowList(true)" data-i18n="wfRefresh"></button>
     </div>
     <p class="field__note" id="wf-warning" hidden></p>
     <div id="wf-defs"></div>
@@ -1376,11 +1383,11 @@ input:focus,select:focus,textarea:focus{
     <div id="wf-runs"></div>
   </section>
 
-  <section class="panel" style="margin-top:12px">
+  <section class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head"><h3 data-i18n="knTitle"></h3><span class="tag" id="kn-badge">—</span></div>
     <p class="panel__sub" data-i18n="knDesc"></p>
     <div class="btn-row">
-      <button class="btn btn--ghost" id="kn-refresh" onclick="PPX.knowledgeList(true)" data-i18n="knRefresh"></button>
+      <button class="btn btn--ghost" id="kn-refresh" data-ppx-click="PPX.knowledgeList(true)" data-i18n="knRefresh"></button>
     </div>
     <p class="field__note" id="kn-warning" hidden></p>
     <div class="grid grid--split">
@@ -1402,7 +1409,7 @@ input:focus,select:focus,textarea:focus{
           <input id="kn-csummary" type="text" maxlength="400">
         </label>
         <div class="btn-row">
-          <button class="btn btn--mini" onclick="PPX.knowledgeCreate()" data-i18n="knCreate"></button>
+          <button class="btn btn--mini" data-ppx-click="PPX.knowledgeCreate()" data-i18n="knCreate"></button>
         </div>
         <hr class="hair">
         <span class="field__label" data-i18n="knImport"></span>
@@ -1419,16 +1426,16 @@ input:focus,select:focus,textarea:focus{
           <textarea id="kn-text" rows="4"></textarea>
         </label>
         <div class="btn-row">
-          <button class="btn btn--mini" onclick="PPX.knowledgeImportText()" data-i18n="knImportText"></button>
-          <button class="btn btn--tiny" onclick="PPX.knowledgePick()" data-i18n="knImportFile"></button>
-          <input type="file" id="kn-file" style="display:none" onchange="PPX.knowledgeFile(this)">
+          <button class="btn btn--mini" data-ppx-click="PPX.knowledgeImportText()" data-i18n="knImportText"></button>
+          <button class="btn btn--tiny" data-ppx-click="PPX.knowledgePick()" data-i18n="knImportFile"></button>
+          <input type="file" id="kn-file" data-ppx-style="display:none" data-ppx-change="PPX.knowledgeFile(this)">
         </div>
         <label class="field">
           <span class="field__label" data-i18n="knFolderPath"></span>
           <input id="kn-folder" type="text" dir="ltr" spellcheck="false" maxlength="1024" placeholder="…/notes">
         </label>
         <div class="btn-row">
-          <button class="btn btn--tiny" onclick="PPX.knowledgeFolder()" data-i18n="knImportFolder"></button>
+          <button class="btn btn--tiny" data-ppx-click="PPX.knowledgeFolder()" data-i18n="knImportFolder"></button>
         </div>
         <p class="field__note" data-i18n="knDocHint"></p>
       </div>
@@ -1438,12 +1445,12 @@ input:focus,select:focus,textarea:focus{
           <input id="kn-query" type="text" maxlength="200">
         </label>
         <div class="btn-row">
-          <button class="btn btn--primary" onclick="PPX.knowledgeSearch()" data-i18n="knSearch"></button>
+          <button class="btn btn--primary" data-ppx-click="PPX.knowledgeSearch()" data-i18n="knSearch"></button>
         </div>
         <div id="kn-hits"></div>
         <hr class="hair">
         <div class="btn-row">
-          <button class="btn btn--bad" onclick="PPX.knowledgeEraseAll()" data-i18n="knEraseAll"></button>
+          <button class="btn btn--bad" data-ppx-click="PPX.knowledgeEraseAll()" data-i18n="knEraseAll"></button>
         </div>
         <p class="field__note" data-i18n="knEraseNote"></p>
       </div>
@@ -1453,15 +1460,15 @@ input:focus,select:focus,textarea:focus{
     <div id="kn-docs"></div>
   </section>
 
-  <section class="panel" style="margin-top:12px">
+  <section class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head"><h3 data-i18n="mtTitle"></h3><span class="tag" id="mt-badge">—</span></div>
     <p class="panel__sub" data-i18n="mtDesc"></p>
     <div class="grid grid--stats" id="mt-stats"></div>
     <p class="field__note" id="mt-warning" hidden></p>
     <div class="btn-row">
-      <button class="btn btn--ghost" id="mt-refresh" onclick="PPX.metricsStatus(true)" data-i18n="mtRefresh"></button>
-      <button class="btn btn--tiny" onclick="PPX.metricsCopy()" data-i18n="mtCopy"></button>
-      <button class="btn btn--tiny" id="mt-reset" onclick="PPX.metricsReset()" data-i18n="mtReset"></button>
+      <button class="btn btn--ghost" id="mt-refresh" data-ppx-click="PPX.metricsStatus(true)" data-i18n="mtRefresh"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.metricsCopy()" data-i18n="mtCopy"></button>
+      <button class="btn btn--tiny" id="mt-reset" data-ppx-click="PPX.metricsReset()" data-i18n="mtReset"></button>
     </div>
     <p class="field__note" data-i18n="mtResetNote"></p>
     <hr class="hair">
@@ -1469,7 +1476,7 @@ input:focus,select:focus,textarea:focus{
     <div class="list" id="mt-samples"></div>
   </section>
 
-  <div class="grid grid--split" style="margin-top:12px">
+  <div class="grid grid--split" data-ppx-style="margin-top:12px">
     <div class="stack">
       <section class="panel">
         <div class="panel__head"><h3 data-i18n="meshTitle"></h3><span class="tag" id="mesh-tag">—</span></div>
@@ -1497,8 +1504,8 @@ input:focus,select:focus,textarea:focus{
       <span class="savebar__text" id="save-text" data-i18n="saved"></span>
       <span class="savebar__rev mono" id="save-rev"></span>
     </div>
-    <button class="btn" onclick="PPX.revert()" data-i18n="revert"></button>
-    <button class="btn btn--primary" id="btn-save" onclick="PPX.save()" data-i18n="save"></button>
+    <button class="btn" data-ppx-click="PPX.revert()" data-i18n="revert"></button>
+    <button class="btn btn--primary" id="btn-save" data-ppx-click="PPX.save()" data-i18n="save"></button>
   </div>
 </section>
 
@@ -1514,7 +1521,7 @@ input:focus,select:focus,textarea:focus{
     <p class="field__note" data-i18n="pvGuarantee"></p>
   </div>
 
-  <div class="grid grid--split" style="margin-top:12px">
+  <div class="grid grid--split" data-ppx-style="margin-top:12px">
     <div class="stack">
       <section class="panel">
         <div class="panel__head">
@@ -1524,16 +1531,16 @@ input:focus,select:focus,textarea:focus{
         <div id="pv-access"></div>
         <hr class="hair">
         <div class="btn-row">
-          <button class="btn btn--mini" id="pv-ask" onclick="PPX.pvAuthorize()">—</button>
-          <button class="btn btn--mini" id="pv-check" onclick="PPX.pvCheck()" data-i18n="pvCheck"></button>
+          <button class="btn btn--mini" id="pv-ask" data-ppx-click="PPX.pvAuthorize()">—</button>
+          <button class="btn btn--mini" id="pv-check" data-ppx-click="PPX.pvCheck()" data-i18n="pvCheck"></button>
         </div>
         <div class="engine__meta" id="pv-check-out"></div>
         <p class="field__note" data-i18n="pvAuthNote"></p>
         <hr class="hair">
         <span class="field__label" data-i18n="pvDirsTitle"></span>
         <div id="pv-dirs"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--mini" id="pv-adddir" onclick="PPX.pvAddDir()" data-i18n="pvDirAdd"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--mini" id="pv-adddir" data-ppx-click="PPX.pvAddDir()" data-i18n="pvDirAdd"></button>
         </div>
         <p class="field__note" data-i18n="pvDirHint"></p>
         <hr class="hair">
@@ -1565,7 +1572,7 @@ input:focus,select:focus,textarea:focus{
       <section class="panel">
         <div class="panel__head">
           <h3 data-i18n="pvAuditTitle"></h3>
-          <button class="btn btn--tiny" onclick="PPX.pvAuditCopy()" data-i18n="pvAuditCopy"></button>
+          <button class="btn btn--tiny" data-ppx-click="PPX.pvAuditCopy()" data-i18n="pvAuditCopy"></button>
         </div>
         <div class="pv-log" id="pv-audit"></div>
       </section>
@@ -1577,8 +1584,8 @@ input:focus,select:focus,textarea:focus{
       <span class="savebar__text" id="pv-save-text" data-i18n="saved"></span>
       <span class="savebar__rev mono" id="pv-save-rev"></span>
     </div>
-    <button class="btn" onclick="PPX.revert()" data-i18n="revert"></button>
-    <button class="btn btn--primary" id="pv-save" onclick="PPX.save()" data-i18n="save"></button>
+    <button class="btn" data-ppx-click="PPX.revert()" data-i18n="revert"></button>
+    <button class="btn btn--primary" id="pv-save" data-ppx-click="PPX.save()" data-i18n="save"></button>
   </div>
 </section>
 
@@ -1594,7 +1601,7 @@ input:focus,select:focus,textarea:focus{
     <p class="field__note" data-i18n="hvGuarantee"></p>
   </div>
 
-  <div class="grid grid--split" style="margin-top:12px">
+  <div class="grid grid--split" data-ppx-style="margin-top:12px">
     <div class="stack">
       <section class="panel">
         <div class="panel__head">
@@ -1602,8 +1609,8 @@ input:focus,select:focus,textarea:focus{
           <span class="tag" id="hv-disc-tag">—</span>
         </div>
         <div class="pv" id="hv-caps"><div class="empty" data-i18n="hvDiscIdle"></div></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--mini" id="hv-scan" onclick="PPX.hvScan()" data-i18n="hvScan"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--mini" id="hv-scan" data-ppx-click="PPX.hvScan()" data-i18n="hvScan"></button>
         </div>
         <p class="field__note" id="hv-bound"></p>
       </section>
@@ -1626,30 +1633,30 @@ input:focus,select:focus,textarea:focus{
         <hr class="hair">
         <span class="field__label" data-i18n="hvEntitiesTitle"></span>
         <div id="hv-entities"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--mini" id="hv-addentity" onclick="PPX.hvAddEntity()" data-i18n="hvEntityAdd"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--mini" id="hv-addentity" data-ppx-click="PPX.hvAddEntity()" data-i18n="hvEntityAdd"></button>
         </div>
         <p class="field__note" data-i18n="hvEntityNote"></p>
         <hr class="hair">
         <span class="field__label" data-i18n="hvTargetsTitle"></span>
         <div id="hv-targets"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--tiny" id="hv-addtarget" onclick="PPX.hvAddTarget()" data-i18n="hvTargetAdd"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--tiny" id="hv-addtarget" data-ppx-click="PPX.hvAddTarget()" data-i18n="hvTargetAdd"></button>
         </div>
         <p class="field__note" data-i18n="hvTargetNote"></p>
       </section>
       <section class="panel">
         <div class="panel__head"><h3 data-i18n="hvStatusTitle"></h3></div>
         <div class="list" id="hv-status"><div class="empty" data-i18n="hvStatusIdle"></div></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--tiny" onclick="PPX.hvStatus()" data-i18n="hvRefresh"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--tiny" data-ppx-click="PPX.hvStatus()" data-i18n="hvRefresh"></button>
         </div>
         <p class="field__note" data-i18n="hvGateNote"></p>
       </section>
     </div>
   </div>
 
-  <div class="grid grid--split" style="margin-top:12px">
+  <div class="grid grid--split" data-ppx-style="margin-top:12px">
     <div class="stack">
       <section class="panel">
         <div class="panel__head">
@@ -1659,8 +1666,8 @@ input:focus,select:focus,textarea:focus{
         <p class="panel__sub" data-i18n="upDesc"></p>
         <div class="grid grid--stats" id="up-stats"></div>
         <div class="pv" id="up-pending"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--mini" id="up-check" onclick="PPX.upCheck()" data-i18n="upCheck"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--mini" id="up-check" data-ppx-click="PPX.upCheck()" data-i18n="upCheck"></button>
         </div>
         <p class="field__note" id="up-bound"></p>
       </section>
@@ -1671,8 +1678,8 @@ input:focus,select:focus,textarea:focus{
         </div>
         <div class="grid grid--stats" id="dc-stats"></div>
         <div class="list" id="dc-list"><div class="empty" data-i18n="dcEmpty"></div></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--mini" id="dc-refresh" onclick="PPX.dcRefresh()" data-i18n="dcRefresh"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--mini" id="dc-refresh" data-ppx-click="PPX.dcRefresh()" data-i18n="dcRefresh"></button>
         </div>
         <p class="field__note" data-i18n="dcRefreshNote"></p>
       </section>
@@ -1699,22 +1706,22 @@ input:focus,select:focus,textarea:focus{
         <hr class="hair">
         <span class="field__label" data-i18n="dcFoldersTitle"></span>
         <div id="dc-folders"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--tiny" id="dc-folder-add" onclick="PPX.dcAddFolder()" data-i18n="dcFolderAdd"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--tiny" id="dc-folder-add" data-ppx-click="PPX.dcAddFolder()" data-i18n="dcFolderAdd"></button>
         </div>
         <p class="field__note" data-i18n="dcFolderNote"></p>
         <hr class="hair">
         <span class="field__label" data-i18n="dcFeedsTitle"></span>
         <div id="dc-feeds"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--tiny" id="dc-feed-add" onclick="PPX.dcAddFeed()" data-i18n="dcFeedAdd"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--tiny" id="dc-feed-add" data-ppx-click="PPX.dcAddFeed()" data-i18n="dcFeedAdd"></button>
         </div>
         <p class="field__note" data-i18n="dcFeedNote"></p>
         <hr class="hair">
         <span class="field__label" data-i18n="dcMcpTitle"></span>
         <div id="dc-mcp"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--tiny" id="dc-mcp-add" onclick="PPX.dcAddMcp()" data-i18n="dcMcpAdd"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--tiny" id="dc-mcp-add" data-ppx-click="PPX.dcAddMcp()" data-i18n="dcMcpAdd"></button>
         </div>
         <p class="field__note" data-i18n="dcMcpNote"></p>
       </section>
@@ -1729,7 +1736,7 @@ input:focus,select:focus,textarea:focus{
     </div>
   </div>
 
-  <div class="grid grid--split" style="margin-top:12px">
+  <div class="grid grid--split" data-ppx-style="margin-top:12px">
     <div class="stack">
       <section class="panel">
         <div class="panel__head">
@@ -1738,10 +1745,10 @@ input:focus,select:focus,textarea:focus{
         </div>
         <p class="panel__sub" data-i18n="geDesc"></p>
         <div class="grid grid--stats" id="ge-stats"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--mini" id="ge-start" onclick="PPX.geStart()" data-i18n="geStart"></button>
-          <button class="btn btn--mini" id="ge-stop" onclick="PPX.geStop()" data-i18n="geStop"></button>
-          <button class="btn btn--mini" id="ge-health" onclick="PPX.geHealth()" data-i18n="geHealth"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--mini" id="ge-start" data-ppx-click="PPX.geStart()" data-i18n="geStart"></button>
+          <button class="btn btn--mini" id="ge-stop" data-ppx-click="PPX.geStop()" data-i18n="geStop"></button>
+          <button class="btn btn--mini" id="ge-health" data-ppx-click="PPX.geHealth()" data-i18n="geHealth"></button>
         </div>
         <div class="pv" id="ge-state"></div>
         <p class="field__note" id="ge-bound"></p>
@@ -1754,10 +1761,10 @@ input:focus,select:focus,textarea:focus{
           <span class="tag" id="ge-mcp-tag">—</span>
         </div>
         <div class="list" id="ge-tools"><div class="empty" data-i18n="geToolsIdle"></div></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--tiny" onclick="PPX.geControl('register')" data-i18n="geMcpRegister"></button>
-          <button class="btn btn--tiny" onclick="PPX.geControl('syncTools')" data-i18n="geMcpSync"></button>
-          <button class="btn btn--tiny" onclick="PPX.geControl('unregister')" data-i18n="geMcpUnregister"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--tiny" data-ppx-click="PPX.geControl('register')" data-i18n="geMcpRegister"></button>
+          <button class="btn btn--tiny" data-ppx-click="PPX.geControl('syncTools')" data-i18n="geMcpSync"></button>
+          <button class="btn btn--tiny" data-ppx-click="PPX.geControl('unregister')" data-i18n="geMcpUnregister"></button>
         </div>
         <p class="field__note" id="ge-mcp-note"></p>
       </section>
@@ -1770,9 +1777,9 @@ input:focus,select:focus,textarea:focus{
         <p class="field__note" data-i18n="geSwitchNote"></p>
         <hr class="hair">
         <div class="fields" id="ge-fields"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--tiny" onclick="PPX.geControl('verify')" data-i18n="geVerify"></button>
-          <button class="btn btn--tiny" onclick="PPX.geControl('install')" data-i18n="geInstall"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--tiny" data-ppx-click="PPX.geControl('verify')" data-i18n="geVerify"></button>
+          <button class="btn btn--tiny" data-ppx-click="PPX.geControl('install')" data-i18n="geInstall"></button>
         </div>
         <p class="field__note" data-i18n="geInstallNote"></p>
         <hr class="hair">
@@ -1783,7 +1790,7 @@ input:focus,select:focus,textarea:focus{
     </div>
   </div>
 
-  <div class="panel" style="margin-top:12px">
+  <div class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head">
       <h3 data-i18n="asTitle"></h3>
       <span class="tag" id="as-badge">—</span>
@@ -1797,31 +1804,31 @@ input:focus,select:focus,textarea:focus{
     </div>
     <p class="panel__sub" data-i18n="asInklingDesc"></p>
     <div class="list" id="as-inkling"></div>
-    <div class="list" id="as-inkling-switches" style="margin-top:8px"></div>
+    <div class="list" id="as-inkling-switches" data-ppx-style="margin-top:8px"></div>
     <p class="field__note" id="as-inkling-detail"></p>
     <p class="field__note mono" id="as-inkling-pull"></p>
-    <div class="btn-row" style="margin-top:8px">
-      <button class="btn btn--tiny" onclick="PPX.asRun('inklingProbe')" data-i18n="asInklingProbe"></button>
+    <div class="btn-row" data-ppx-style="margin-top:8px">
+      <button class="btn btn--tiny" data-ppx-click="PPX.asRun('inklingProbe')" data-i18n="asInklingProbe"></button>
     </div>
     <p class="field__note" data-i18n="asInklingNote"></p>
-    <div class="grid grid--split" style="margin-top:12px">
+    <div class="grid grid--split" data-ppx-style="margin-top:12px">
       <div class="stack">
         <span class="field__label" data-i18n="asSwitchesTitle"></span>
         <div id="as-switches"></div>
         <p class="field__note" data-i18n="asSwitchNote"></p>
         <hr class="hair">
         <div class="fields" id="as-fields"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--mini" onclick="PPX.asRun('briefingNow')" data-i18n="asBriefingNow"></button>
-          <button class="btn btn--mini" onclick="PPX.asRun('patrolNow')" data-i18n="asPatrolNow"></button>
-          <button class="btn btn--mini" onclick="PPX.asRun('refreshMail')" data-i18n="asMailNow"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--mini" data-ppx-click="PPX.asRun('briefingNow')" data-i18n="asBriefingNow"></button>
+          <button class="btn btn--mini" data-ppx-click="PPX.asRun('patrolNow')" data-i18n="asPatrolNow"></button>
+          <button class="btn btn--mini" data-ppx-click="PPX.asRun('refreshMail')" data-i18n="asMailNow"></button>
         </div>
         <p class="field__note" id="as-last-report"></p>
         <hr class="hair">
         <span class="field__label" data-i18n="asRepairsTitle"></span>
         <div id="as-repairs"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--tiny" id="as-addrepair" onclick="PPX.asAddRepair()" data-i18n="asRepairAdd"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--tiny" id="as-addrepair" data-ppx-click="PPX.asAddRepair()" data-i18n="asRepairAdd"></button>
         </div>
         <p class="field__note" data-i18n="asRepairsNote"></p>
       </div>
@@ -1841,8 +1848,8 @@ input:focus,select:focus,textarea:focus{
       <span class="tag" id="as-pending-tag">0</span>
     </div>
     <div class="pv" id="as-pending"></div>
-    <div class="btn-row" style="margin-top:8px">
-      <button class="btn btn--tiny" onclick="PPX.asRun('cancelPending')" data-i18n="asCancelAll"></button>
+    <div class="btn-row" data-ppx-style="margin-top:8px">
+      <button class="btn btn--tiny" data-ppx-click="PPX.asRun('cancelPending')" data-i18n="asCancelAll"></button>
     </div>
     <p class="field__note" data-i18n="asPendingNote"></p>
     <hr class="hair">
@@ -1854,7 +1861,7 @@ input:focus,select:focus,textarea:focus{
     <p class="field__note" id="as-boundary"></p>
   </div>
 
-  <div class="panel" style="margin-top:12px">
+  <div class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head">
       <h3 data-i18n="cmpTitle"></h3>
       <span class="tag" id="cmp-badge">—</span>
@@ -1863,10 +1870,10 @@ input:focus,select:focus,textarea:focus{
     <div class="grid grid--stats" id="cmp-stats"></div>
     <p class="field__note" id="cmp-boundary"></p>
     <p class="field__note" data-i18n="cmpLangNote"></p>
-    <div class="btn-row" style="margin-top:8px">
-      <button class="btn btn--mini" id="cmp-probe-btn" onclick="PPX.cmpControl('probe')" data-i18n="cmpProbe"></button>
-      <button class="btn btn--tiny" onclick="PPX.cmpControl('status')" data-i18n="cmpRefresh"></button>
-      <button class="btn btn--tiny" onclick="PPX.cmpControl('purge')" data-i18n="cmpPurge"></button>
+    <div class="btn-row" data-ppx-style="margin-top:8px">
+      <button class="btn btn--mini" id="cmp-probe-btn" data-ppx-click="PPX.cmpControl('probe')" data-i18n="cmpProbe"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.cmpControl('status')" data-i18n="cmpRefresh"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.cmpControl('purge')" data-i18n="cmpPurge"></button>
     </div>
     <p class="field__note mono" id="cmp-probe"></p>
     <p class="field__note" data-i18n="cmpProbeNote"></p>
@@ -1900,7 +1907,7 @@ input:focus,select:focus,textarea:focus{
     <p class="field__note" data-i18n="cmpErasureNote"></p>
   </div>
 
-  <div class="panel" style="margin-top:12px">
+  <div class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head">
       <h3 data-i18n="alTitle"></h3>
       <span class="tag" id="al-badge">—</span>
@@ -1926,9 +1933,9 @@ input:focus,select:focus,textarea:focus{
         </div>
         <span class="field__label" data-i18n="alEnginesField"></span>
         <div id="al-engines"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--mini" onclick="PPX.alIssue()" data-i18n="alIssue"></button>
-          <button class="btn btn--tiny" onclick="PPX.alControl('revokeAll')" data-i18n="alRevokeAll"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--mini" data-ppx-click="PPX.alIssue()" data-i18n="alIssue"></button>
+          <button class="btn btn--tiny" data-ppx-click="PPX.alControl('revokeAll')" data-i18n="alRevokeAll"></button>
         </div>
         <p class="field__note" data-i18n="alIssueNote"></p>
         <div class="pv" id="al-token"></div>
@@ -1944,15 +1951,15 @@ input:focus,select:focus,textarea:focus{
     </div>
   </div>
 
-  <div class="panel" style="margin-top:12px">
+  <div class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head">
       <h3 data-i18n="wsTitle"></h3>
       <span class="tag tag--off" id="ws-badge">—</span>
     </div>
     <p class="panel__sub" data-i18n="wsDesc"></p>
     <div class="grid grid--stats" id="ws-stats"></div>
-    <div class="btn-row" style="margin-top:8px">
-      <button class="btn btn--tiny" onclick="PPX.wsRefresh(true)" data-i18n="wsRefresh"></button>
+    <div class="btn-row" data-ppx-style="margin-top:8px">
+      <button class="btn btn--tiny" data-ppx-click="PPX.wsRefresh(true)" data-i18n="wsRefresh"></button>
     </div>
     <p class="field__note" data-i18n="wsIdentityNote"></p>
     <div class="fields">
@@ -1983,8 +1990,8 @@ input:focus,select:focus,textarea:focus{
             <input id="ws-register-name" type="text" dir="ltr" spellcheck="false" maxlength="80" placeholder="OpenClaw">
           </label>
         </div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--mini" onclick="PPX.wsRegister()" data-i18n="wsRegister"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--mini" data-ppx-click="PPX.wsRegister()" data-i18n="wsRegister"></button>
         </div>
         <p class="field__note" data-i18n="wsRegisterNote"></p>
         <div class="panel__head">
@@ -2028,8 +2035,8 @@ input:focus,select:focus,textarea:focus{
         <div id="ws-grant-engines"></div>
         <span class="field__label" data-i18n="wsToolsField"></span>
         <div id="ws-grant-tools"></div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--mini" onclick="PPX.wsIssueGrant()" data-i18n="wsGrantIssue"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--mini" data-ppx-click="PPX.wsIssueGrant()" data-i18n="wsGrantIssue"></button>
         </div>
         <p class="field__note" data-i18n="wsGrantNote"></p>
       </div>
@@ -2058,7 +2065,7 @@ input:focus,select:focus,textarea:focus{
     <p class="field__note" data-i18n="wsTemplatesNote"></p>
   </div>
 
-  <div class="panel" style="margin-top:12px">
+  <div class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head">
       <h3 data-i18n="hbTitle"></h3>
       <span class="tag" id="hb-badge">—</span>
@@ -2066,9 +2073,9 @@ input:focus,select:focus,textarea:focus{
     <p class="panel__sub" data-i18n="hbDesc"></p>
     <div class="grid grid--stats" id="hb-stats"></div>
     <p class="field__note" id="hb-boundary"></p>
-    <div class="btn-row" style="margin-top:8px">
-      <button class="btn btn--mini" onclick="PPX.hbRun(false)" data-i18n="hbSelfcheck"></button>
-      <button class="btn btn--mini" onclick="PPX.hbRun(true)" data-i18n="hbBenchmark"></button>
+    <div class="btn-row" data-ppx-style="margin-top:8px">
+      <button class="btn btn--mini" data-ppx-click="PPX.hbRun(false)" data-i18n="hbSelfcheck"></button>
+      <button class="btn btn--mini" data-ppx-click="PPX.hbRun(true)" data-i18n="hbBenchmark"></button>
     </div>
     <p class="field__note" id="hb-status"></p>
     <div class="list" id="hb-models"><div class="empty" data-i18n="hbNoReport"></div></div>
@@ -2078,7 +2085,7 @@ input:focus,select:focus,textarea:focus{
     <p class="field__note" data-i18n="hbExportNote"></p>
   </div>
 
-  <div class="panel" style="margin-top:12px">
+  <div class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head">
       <h3 data-i18n="gvTitle"></h3>
       <span class="tag" id="gv-badge">—</span>
@@ -2116,15 +2123,15 @@ input:focus,select:focus,textarea:focus{
         <p class="field__note" data-i18n="gvRowsHint"></p>
       </div>
     </div>
-    <div class="btn-row" style="margin-top:8px">
-      <button class="btn btn--mini" onclick="PPX.gvSavePolicy()" data-i18n="gvSave"></button>
-      <button class="btn btn--tiny" onclick="PPX.gvRefresh()" data-i18n="cmpRefresh"></button>
+    <div class="btn-row" data-ppx-style="margin-top:8px">
+      <button class="btn btn--mini" data-ppx-click="PPX.gvSavePolicy()" data-i18n="gvSave"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.gvRefresh()" data-i18n="cmpRefresh"></button>
     </div>
     <p class="field__note" data-i18n="gvPolicyNote"></p>
     <p class="field__note mono" id="gv-boundary"></p>
   </div>
 
-  <div class="panel" style="margin-top:12px">
+  <div class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head">
       <h3 data-i18n="dlTitle"></h3>
       <span class="tag" id="dl-badge">—</span>
@@ -2141,9 +2148,9 @@ input:focus,select:focus,textarea:focus{
         <div id="dl-approval"></div>
         <div class="fields" id="dl-fields"></div>
         <p class="field__note" data-i18n="dlSwitchNote"></p>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--mini" onclick="PPX.dlDetect()" data-i18n="dlDetect"></button>
-          <button class="btn btn--tiny" onclick="PPX.dlControl('status')" data-i18n="cmpRefresh"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--mini" data-ppx-click="PPX.dlDetect()" data-i18n="dlDetect"></button>
+          <button class="btn btn--tiny" data-ppx-click="PPX.dlControl('status')" data-i18n="cmpRefresh"></button>
         </div>
       </div>
       <div class="stack">
@@ -2159,7 +2166,7 @@ input:focus,select:focus,textarea:focus{
     <p class="field__note" data-i18n="dlLangNote"></p>
   </div>
 
-  <div class="panel" style="margin-top:12px">
+  <div class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head">
       <h3 data-i18n="cvTitle"></h3>
       <span class="tag" id="cv-badge">—</span>
@@ -2176,11 +2183,11 @@ input:focus,select:focus,textarea:focus{
         <div id="cv-approval"></div>
         <div class="fields" id="cv-fields"></div>
         <p class="field__note" data-i18n="cvSwitchNote"></p>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn btn--mini" onclick="PPX.cvDetect()" data-i18n="cvDetect"></button>
-          <button class="btn btn--mini" onclick="PPX.cvSave()" data-i18n="cvSave"></button>
-          <button class="btn btn--tiny" onclick="PPX.cvControl('status')" data-i18n="cmpRefresh"></button>
-          <button class="btn btn--tiny" onclick="PPX.cvRevokeAll()" data-i18n="cvRevokeAll"></button>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--mini" data-ppx-click="PPX.cvDetect()" data-i18n="cvDetect"></button>
+          <button class="btn btn--mini" data-ppx-click="PPX.cvSave()" data-i18n="cvSave"></button>
+          <button class="btn btn--tiny" data-ppx-click="PPX.cvControl('status')" data-i18n="cmpRefresh"></button>
+          <button class="btn btn--tiny" data-ppx-click="PPX.cvRevokeAll()" data-i18n="cvRevokeAll"></button>
         </div>
       </div>
       <div class="stack">
@@ -2196,7 +2203,7 @@ input:focus,select:focus,textarea:focus{
     <p class="field__note" data-i18n="cvLangNote"></p>
   </div>
 
-  <div class="panel" style="margin-top:12px">
+  <div class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head">
       <h3 data-i18n="imTitle"></h3>
       <span class="tag" id="im-badge">—</span>
@@ -2207,8 +2214,8 @@ input:focus,select:focus,textarea:focus{
     <hr class="hair">
     <div class="stack" id="im-rows"></div>
     <p class="field__note" data-i18n="imSwitchNote"></p>
-    <div class="btn-row" style="margin-top:8px">
-      <button class="btn btn--tiny" onclick="PPX.imRefresh()" data-i18n="imRefresh"></button>
+    <div class="btn-row" data-ppx-style="margin-top:8px">
+      <button class="btn btn--tiny" data-ppx-click="PPX.imRefresh()" data-i18n="imRefresh"></button>
     </div>
     <hr class="hair">
     <p class="field__note" id="im-boundary"></p>
@@ -2216,14 +2223,14 @@ input:focus,select:focus,textarea:focus{
     <p class="field__note" data-i18n="imLangNote"></p>
   </div>
 
-  <div class="panel" style="margin-top:12px">
+  <div class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head">
       <h3 data-i18n="opTitle"></h3>
       <span class="tag" id="op-doctor-tag">—</span>
     </div>
     <p class="panel__sub" data-i18n="opDesc"></p>
     <div class="btn-row">
-      <button class="btn btn--tiny" onclick="PPX.opDoctor()" data-i18n="opDoctorRun"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.opDoctor()" data-i18n="opDoctorRun"></button>
     </div>
     <div class="list" id="op-doctor"></div>
     <p class="field__note" id="op-doctor-detail"></p>
@@ -2240,8 +2247,8 @@ input:focus,select:focus,textarea:focus{
       </label>
     </div>
     <div class="btn-row">
-      <button class="btn btn--tiny" onclick="PPX.opHistory()" data-i18n="opHistoryRun"></button>
-      <button class="btn btn--tiny" onclick="PPX.opIndex()" data-i18n="opHistoryIndex"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.opHistory()" data-i18n="opHistoryRun"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.opIndex()" data-i18n="opHistoryIndex"></button>
     </div>
     <div class="list" id="op-history"></div>
     <p class="field__note" data-i18n="opHistoryNote"></p>
@@ -2259,24 +2266,24 @@ input:focus,select:focus,textarea:focus{
     </div>
     <div id="op-watch-switch"></div>
     <div class="btn-row">
-      <button class="btn btn--tiny" onclick="PPX.opWatch('check')" data-i18n="opWatchCheck"></button>
-      <button class="btn btn--tiny" onclick="PPX.opWatch('status')" data-i18n="opWatchRefresh"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.opWatch('check')" data-i18n="opWatchCheck"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.opWatch('status')" data-i18n="opWatchRefresh"></button>
     </div>
     <div class="list" id="op-watch"></div>
     <p class="field__note" id="op-watch-detail"></p>
     <p class="field__note" data-i18n="opWatchNote"></p>
   </div>
 
-  <section class="panel" style="margin-top:12px">
+  <section class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head">
       <h3 data-i18n="ntTitle"></h3>
       <span class="tag" id="nt-badge">—</span>
     </div>
     <p class="panel__sub" data-i18n="ntDesc"></p>
     <div class="btn-row">
-      <button class="btn btn--ghost" id="nt-refresh" onclick="PPX.notificationsList(true)" data-i18n="ntRefresh"></button>
-      <button class="btn btn--tiny" id="nt-test" onclick="PPX.notificationsTest()" data-i18n="ntTest"></button>
-      <button class="btn btn--tiny" id="nt-clear" onclick="PPX.notificationsClear()" data-i18n="ntClear"></button>
+      <button class="btn btn--ghost" id="nt-refresh" data-ppx-click="PPX.notificationsList(true)" data-i18n="ntRefresh"></button>
+      <button class="btn btn--tiny" id="nt-test" data-ppx-click="PPX.notificationsTest()" data-i18n="ntTest"></button>
+      <button class="btn btn--tiny" id="nt-clear" data-ppx-click="PPX.notificationsClear()" data-i18n="ntClear"></button>
     </div>
     <p class="field__note" id="nt-warning" hidden></p>
     <div id="nt-switch"></div>
@@ -2285,7 +2292,7 @@ input:focus,select:focus,textarea:focus{
         <span class="field__label" data-i18n="ntRetention"></span>
         <input id="nt-days" type="number" min="1" max="30" step="1" dir="ltr" value="7">
       </label>
-      <button class="btn btn--tiny" onclick="PPX.notificationsRetention()" data-i18n="ntApply"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.notificationsRetention()" data-i18n="ntApply"></button>
     </div>
     <hr class="hair">
     <span class="field__label" data-i18n="ntMuteTitle"></span>
@@ -2295,24 +2302,24 @@ input:focus,select:focus,textarea:focus{
     <div id="nt-records"></div>
   </section>
 
-  <section class="panel" style="margin-top:12px">
+  <section class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head">
       <h3 data-i18n="bkTitle"></h3>
       <span class="tag" id="bk-badge">—</span>
     </div>
     <p class="panel__sub" data-i18n="bkDesc"></p>
     <div class="btn-row">
-      <button class="btn btn--mini" id="bk-export" onclick="PPX.exportConfig()" data-i18n="bkExport"></button>
-      <button class="btn btn--mini" id="bk-import" onclick="PPX.importConfig()" data-i18n="bkImport"></button>
-      <input type="file" id="bk-file" accept="application/json,.json" style="display:none" onchange="PPX.pickConfig(this)">
+      <button class="btn btn--mini" id="bk-export" data-ppx-click="PPX.exportConfig()" data-i18n="bkExport"></button>
+      <button class="btn btn--mini" id="bk-import" data-ppx-click="PPX.importConfig()" data-i18n="bkImport"></button>
+      <input type="file" id="bk-file" accept="application/json,.json" data-ppx-style="display:none" data-ppx-change="PPX.pickConfig(this)">
     </div>
     <p class="field__note" id="bk-note" hidden></p>
     <p class="field__note" data-i18n="bkGateNote"></p>
     <hr class="hair">
     <span class="field__label" data-i18n="bkSnapshotsTitle"></span>
     <div class="btn-row">
-      <button class="btn btn--mini" id="bk-create" onclick="PPX.backupCreate()" data-i18n="bkCreate"></button>
-      <button class="btn btn--ghost" id="bk-refresh" onclick="PPX.backupList(true)" data-i18n="bkSnapRefresh"></button>
+      <button class="btn btn--mini" id="bk-create" data-ppx-click="PPX.backupCreate()" data-i18n="bkCreate"></button>
+      <button class="btn btn--ghost" id="bk-refresh" data-ppx-click="PPX.backupList(true)" data-i18n="bkSnapRefresh"></button>
     </div>
     <p class="field__note" id="bk-snap-warning" hidden></p>
     <div id="bk-snapshots"></div>
@@ -2324,14 +2331,14 @@ input:focus,select:focus,textarea:focus{
       <span class="savebar__text" id="hv-save-text" data-i18n="saved"></span>
       <span class="savebar__rev mono" id="hv-save-rev"></span>
     </div>
-    <button class="btn" onclick="PPX.revert()" data-i18n="revert"></button>
-    <button class="btn btn--primary" id="hv-save" onclick="PPX.save()" data-i18n="save"></button>
+    <button class="btn" data-ppx-click="PPX.revert()" data-i18n="revert"></button>
+    <button class="btn btn--primary" id="hv-save" data-ppx-click="PPX.save()" data-i18n="save"></button>
   </div>
 </section>
 </main>
 
 <div class="drawer" id="drawer">
-  <button class="drawer__head" onclick="PPX.devToggle()">
+  <button class="drawer__head" data-ppx-click="PPX.devToggle()">
     <h3 data-i18n="devTitle"></h3>
     <span class="mute" data-i18n="devHint"></span>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
@@ -2344,8 +2351,8 @@ input:focus,select:focus,textarea:focus{
     </div>
     <div class="stack">
       <div class="btn-row">
-        <button class="btn btn--mini" onclick="PPX.fetchRaw()" data-i18n="rawFetch"></button>
-        <button class="btn btn--mini" onclick="PPX.rawCopy()" data-i18n="rawCopy"></button>
+        <button class="btn btn--mini" data-ppx-click="PPX.fetchRaw()" data-i18n="rawFetch"></button>
+        <button class="btn btn--mini" data-ppx-click="PPX.rawCopy()" data-i18n="rawCopy"></button>
       </div>
       <pre class="raw" id="raw">—</pre>
     </div>
@@ -2354,8 +2361,8 @@ input:focus,select:focus,textarea:focus{
       <textarea id="cmd" spellcheck="false"></textarea>
       <p class="field__note" data-i18n="cmdHint"></p>
       <div class="btn-row">
-        <button class="btn" onclick="PPX.cmdSend()" data-i18n="cmdSend"></button>
-        <button class="btn btn--ghost" onclick="PPX.cmdClear()" data-i18n="cmdClear"></button>
+        <button class="btn" data-ppx-click="PPX.cmdSend()" data-i18n="cmdSend"></button>
+        <button class="btn btn--ghost" data-ppx-click="PPX.cmdClear()" data-i18n="cmdClear"></button>
       </div>
       <pre class="raw" id="cmdout">—</pre>
     </div>
@@ -2380,7 +2387,7 @@ input:focus,select:focus,textarea:focus{
 </div>
 <div id="toasts" role="status" aria-live="polite"></div>
 
-<script>
+<script nonce="__PPX_NONCE__">
 "use strict";
 /* =====================================================================
    POPOPX Mac Node console — vanilla ES2020, no dependencies.
@@ -2567,6 +2574,8 @@ var I18N = {
   retryState: { zh: "重连中", en: "Reconnecting" },
   offline: { zh: "已离线", en: "Offline" },
   offlineBanner: { zh: "控制台与节点的实时通道已中断，页面显示的是最后一次成功读取的数据。", en: "The live channel to the node dropped. This page shows the last snapshot that was read successfully." },
+  secAlert: { zh: "安全审计日志写入失败", en: "Security audit log is failing" },
+  secAlertHint: { zh: "控制台安全审计写入失败，请检查磁盘与权限（logs/console-security.jsonl）", en: "console security audit writes failed — check disk and permissions (logs/console-security.jsonl)" },
   retry: { zh: "立即重连", en: "Reconnect now" },
   /* The picker writes one node-wide setting, so these strings talk about both
      halves: what the page paints and what the node stores. */
@@ -4098,6 +4107,7 @@ function h(tag, attrs, kids) {
       else if (key === "html") { throw new Error("markup injection is not allowed"); }
       else if (key === "on") { Object.keys(value).forEach(function (ev) { node.addEventListener(ev, value[ev]); }); }
       else if (key === "style") { Object.keys(value).forEach(function (p) { node.style.setProperty(p, value[p]); }); }
+      else if (key === "onclick" && typeof value === "string") { node.setAttribute("data-ppx-click", value); }
       else if (key === "hidden") { if (value) { node.hidden = true; } }
       else { node.setAttribute(key, String(value)); }
     });
@@ -4109,6 +4119,42 @@ function h(tag, attrs, kids) {
   return node;
 }
 function clear(node) { while (node && node.firstChild) { node.removeChild(node.firstChild); } }
+/* The CSP no longer admits inline event-handler attributes. Markup carries the
+   original intent as data-ppx-click / data-ppx-change ("PPX.name(args)"); these
+   delegated listeners resolve the closed grammar below and nothing else. The
+   static gate in ConsoleCSPNonceTests enumerates every expression in the
+   document against it, so an out-of-grammar handler is a test failure, not a
+   dead button in the browser. */
+function ppxRun(node, expr) {
+  var match = /^PPX\.([A-Za-z0-9_]+)\((.*)\)$/.exec(String(expr || ""));
+  if (!match) { return undefined; }
+  var fn = PPX[match[1]];
+  if (typeof fn !== "function") { return undefined; }
+  var args = [];
+  var raw = match[2].trim();
+  if (raw) {
+    raw.split(",").forEach(function (part) {
+      part = part.trim();
+      if (part === "this") { args.push(node); }
+      else if (part === "this.value") { args.push(node.value); }
+      else if (part === "true") { args.push(true); }
+      else if (part === "false") { args.push(false); }
+      else if (/^-?[0-9]+$/.test(part)) { args.push(parseInt(part, 10)); }
+      else if (/^'[^']*'$/.test(part)) { args.push(part.slice(1, -1)); }
+      else { args.push(undefined); }
+    });
+  }
+  return fn.apply(node, args);
+}
+function ppxDelegated(event, attribute) {
+  var node = event.target && event.target.closest ? event.target.closest("[" + attribute + "]") : null;
+  if (node) { ppxRun(node, node.getAttribute(attribute)); }
+}
+function hydratePpxStyles() {
+  document.querySelectorAll("[data-ppx-style]").forEach(function (node) {
+    node.style.cssText = node.getAttribute("data-ppx-style") || "";
+  });
+}
 function setText(id, value) { var node = el(id); if (node) { node.textContent = value === null || value === undefined ? "" : String(value); } }
 function show(id, on) { var node = el(id); if (node) { node.hidden = !on; } }
 
@@ -10734,9 +10780,23 @@ function tick() {
   if (!S.esTimer && Date.now() - CONN.lastOk > 8000) { openSSE(); }
   if (Date.now() - CONN.lastPoll > 20000) { refreshSnapshot(false); }
 }
+function watchSecurityAudit() {
+  api(ROUTE.health, { method: "GET" }).then(function (health) {
+    var audit = health && health.consoleSecurity;
+    var failures = audit ? Number(audit.failures) || 0 : 0;
+    if (failures > 0) {
+      el("sec-alert-text").textContent = t("secAlert") + " · " + t("secAlertHint") + " (" + String(failures) + ")";
+      show("sec-alert", true);
+    }
+  }).catch(function () {});
+}
 function boot() {
   if (S.booted) { return; }
   S.booted = true;
+  hydratePpxStyles();
+  document.addEventListener("click", function (event) { ppxDelegated(event, "data-ppx-click"); });
+  document.addEventListener("change", function (event) { ppxDelegated(event, "data-ppx-change"); });
+  watchSecurityAudit();
   el("log").addEventListener("scroll", onLogScroll);
   el("cmd").value = "::popopx_sys::NODE_CMD::shadow_cos::briefing::{}";
   el("raw").textContent = t("rawEmpty");
@@ -11066,43 +11126,58 @@ public actor LocalWebConsoleServer {
 
     // MARK: Response headers
 
-    /// `default-src 'self'` with an explicit `'unsafe-inline'` for `style-src`
-    /// and `script-src`.
+    /// `default-src 'self'` plus a per-response CSP nonce (ROUND_P4_2).
     ///
-    /// Why inline is the right trade here rather than a hole: the document is
-    /// one static byte string (`WEBConsoleHTML.document`) that never receives a
-    /// Swift, user or remote value at template time — every dynamic node on the
-    /// page is built with `createElement`/`textContent`, and the only place
-    /// markup is assigned from a string anywhere in the page is one hard-coded
-    /// SVG path table inside `svgIcon`, which takes no arguments. The inline
-    /// blocks are therefore the app's own audited code, delivered from the same
-    /// origin over loopback; an attacker able to change them already has the
-    /// binary. The stricter alternative — two extra asset routes plus a
-    /// per-response nonce — buys nothing against a 127.0.0.1-only origin while
-    /// breaking the "one embedded document, no asset routes" requirement, so the
-    /// constraint is enforced in the renderer instead of in the header.
-    static let securityPolicy = [
-        "default-src 'self'",
-        "script-src 'self' 'unsafe-inline'",
-        "style-src 'self' 'unsafe-inline'",
-        "img-src 'self' data:",
-        "connect-src 'self'",
-        "font-src 'self'",
-        "object-src 'none'",
-        "base-uri 'none'",
-        "form-action 'none'",
-        "frame-ancestors 'none'"
-    ].joined(separator: "; ")
+    /// The document is still one static byte string (`WEBConsoleHTML.document`)
+    /// that never receives a Swift, user or remote value at template time. What
+    /// changed is how its own inline code earns the right to run: the single
+    /// `<script>`/`<style>` pair carries `nonce="…"` minted for this exact
+    /// response, and every former inline handler/style attribute in the markup
+    /// was moved to `data-ppx-click`/`data-ppx-change`/`data-ppx-style` and is
+    /// re-bound by delegated listeners inside the nonce'd script (CSSOM
+    /// hydration for the styles). `script-src-attr`/`style-src-attr 'none'`
+    /// keep it closed: a reintroduced inline attribute is a hard CSP violation
+    /// in the browser, not a silent regression. No asset routes were added —
+    /// the single-document constraint is intact.
+    static func securityPolicy(nonce: String) -> String {
+        [
+            "default-src 'self'",
+            "script-src 'self' 'nonce-\(nonce)'",
+            "script-src-attr 'none'",
+            "style-src 'self' 'nonce-\(nonce)'",
+            "style-src-attr 'none'",
+            "img-src 'self' data:",
+            "connect-src 'self'",
+            "font-src 'self'",
+            "object-src 'none'",
+            "base-uri 'none'",
+            "form-action 'none'",
+            "frame-ancestors 'none'"
+        ].joined(separator: "; ")
+    }
+
+    /// 128 random bits as base64url without padding: inside CSP's base64-value
+    /// grammar, and freshly minted for every response.
+    static func makeNonce() -> String {
+        var rng = SystemRandomNumberGenerator()
+        let bytes = (0..<16).map { _ in UInt8.random(in: .min ... .max, using: &rng) }
+        return Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
 
     /// Stamped on every response and every event stream. `response(...)` is the
     /// only way to build a body, so a route cannot forget one.
-    static let securityHeaders: [(String, String)] = [
-        ("X-Content-Type-Options", "nosniff"),
-        ("X-Frame-Options", "DENY"),
-        ("Referrer-Policy", "no-referrer"),
-        ("Cross-Origin-Resource-Policy", "same-origin"),
-        ("Content-Security-Policy", securityPolicy)
-    ]
+    static func securityHeaders(nonce: String) -> [(String, String)] {
+        [
+            ("X-Content-Type-Options", "nosniff"),
+            ("X-Frame-Options", "DENY"),
+            ("Referrer-Policy", "no-referrer"),
+            ("Cross-Origin-Resource-Policy", "same-origin"),
+            ("Content-Security-Policy", securityPolicy(nonce: nonce))
+        ]
+    }
 
     // MARK: State
 
@@ -11144,6 +11219,10 @@ public actor LocalWebConsoleServer {
     /// The page slot the listener replaces with the session's synchronizer
     /// token at serve time. The static document keeps the empty literal.
     static let csrfPageMarker = "/*PPX_CSRF*/\"\""
+    /// The `<script>`/`<style>` tags carry this marker in source and receive the
+    /// per-response CSP nonce at serve time; the header and the attribute are
+    /// minted together in the index route so they can never disagree.
+    static let noncePageMarker = "__PPX_NONCE__"
     static let exchangeQueryName = "c"
     /// Five minutes to hand the code to the browser; single-use regardless.
     static let exchangeLifetime: TimeInterval = 300
@@ -11267,6 +11346,20 @@ public actor LocalWebConsoleServer {
             authenticated: authenticated,
             payloadHash: ExecutionFingerprint.digest("\(request.method)|\(path)")
         ))
+    }
+
+    /// R-55: the audit sink's own health, as the health page and the doctor
+    /// probe see it. Nil when this server was built without a sink — the
+    /// caller says "not assembled" instead of inventing an OK.
+    public func securityAuditStatus() async -> WEBConsoleSecurityAudit? {
+        guard let securityAudit else { return nil }
+        let failures = await securityAudit.failureCount
+        let lastError = await securityAudit.lastError
+        return WEBConsoleSecurityAudit(
+            failures: failures,
+            lastError: lastError,
+            state: failures > 0 ? "degraded" : "ok"
+        )
     }
 
     // MARK: Life and death
@@ -11667,7 +11760,7 @@ public actor LocalWebConsoleServer {
                 return WEBHTTPResponse(status: 302,
                                        reason: "Found",
                                        typeHeader: "text/plain; charset=utf-8",
-                                       headers: Self.securityHeaders
+                                       headers: Self.securityHeaders(nonce: Self.makeNonce())
                                            + [("Cache-Control", "no-store")]
                                            + [("Content-Length", String(banner.count))]
                                            + [("Location", ConsoleRoute.index)]
@@ -11692,12 +11785,16 @@ public actor LocalWebConsoleServer {
                 csrf = minted.csrf
                 extraHeaders.append(("Set-Cookie", minted.cookie))
             }
-            let document = WEBConsoleHTML.document.replacingOccurrences(
+            let nonce = Self.makeNonce()
+            var document = WEBConsoleHTML.document.replacingOccurrences(
+                of: Self.noncePageMarker, with: nonce)
+            document = document.replacingOccurrences(
                 of: Self.csrfPageMarker, with: "\"\(csrf)\"")
             return response(Data(document.utf8),
                             type: "text/html; charset=utf-8",
                             status: 200,
-                            extraHeaders: extraHeaders)
+                            extraHeaders: extraHeaders,
+                            nonce: nonce)
         }
 
         guard path.hasPrefix("/api/") || path.hasPrefix(ConsoleRoute.toolPrefix)
@@ -11760,7 +11857,8 @@ public actor LocalWebConsoleServer {
                     disk: ResourceMonitor.DiskSample.live(),
                     schedulers: await facade.schedulerDiagnostics()
                 ),
-                mesh: meshStatus
+                mesh: meshStatus,
+                consoleSecurity: await securityAuditStatus()
             )
             return try json(health)
 
@@ -13086,9 +13184,10 @@ public actor LocalWebConsoleServer {
                           type: String,
                           status: Int,
                           length: Int? = nil,
-                          extraHeaders: [(String, String)] = []) -> WEBHTTPResponse {
+                          extraHeaders: [(String, String)] = [],
+                          nonce: String? = nil) -> WEBHTTPResponse {
         let payload = body
-        var pairs = Self.securityHeaders
+        var pairs = Self.securityHeaders(nonce: nonce ?? Self.makeNonce())
         pairs.append(("Cache-Control", "no-store"))
         pairs.append(("Content-Length", String(length ?? payload.count)))
         pairs.append(contentsOf: extraHeaders)
@@ -13103,7 +13202,7 @@ public actor LocalWebConsoleServer {
         let status = error.httpStatus
         let api = path.hasPrefix("/api/") || path.hasPrefix(ConsoleRoute.toolPrefix)
             || path.hasPrefix(ConsoleRoute.discoveryPrefix)
-        var pairs = Self.securityHeaders
+        var pairs = Self.securityHeaders(nonce: Self.makeNonce())
         pairs.append(("Cache-Control", "no-store"))
         if case .unsupportedMethod = error {
             pairs.append(("Allow", Self.allowHeader(for: path)))
@@ -13219,6 +13318,16 @@ public actor LocalWebConsoleServer {
     /// Local `GET /api/health` body: the console's own liveness. The snapshot is
     /// the document of record for anything about the node; `diagnostics` is the
     /// P1-07 redacted projection of it (see `NodeHealthMonitor`).
+    /// R-55: the console security audit (`logs/console-security.jsonl`) write
+    /// health. `failures` counts rows that never reached disk since launch;
+    /// `state` is `degraded` from the first failure on, so the console banner
+    /// and the doctor probe key off one field.
+    public struct WEBConsoleSecurityAudit: Codable, Sendable {
+        public let failures: Int
+        public let lastError: String
+        public let state: String
+    }
+
     public struct WEBHealth: Codable, Sendable {
         public let ok: Bool
         public let service: String
@@ -13233,6 +13342,8 @@ public actor LocalWebConsoleServer {
         /// R-51: the assembled runtime's snapshot (lifecycle, mode, audit chain,
         /// revocation propagation); nil when this build has no mesh runtime.
         public let mesh: MeshRuntimeStatus?
+        /// R-55: security-audit write health; nil when no sink is assembled.
+        public let consoleSecurity: WEBConsoleSecurityAudit?
     }
 
     public struct WEBStatus: Codable, Sendable {
@@ -13724,7 +13835,7 @@ public actor LocalWebConsoleServer {
             for (name, value) in headers {
                 head += "\(name): \(value)\r\n"
             }
-            for (name, value) in LocalWebConsoleServer.securityHeaders where !provided.contains(name.lowercased()) {
+            for (name, value) in LocalWebConsoleServer.securityHeaders(nonce: LocalWebConsoleServer.makeNonce()) where !provided.contains(name.lowercased()) {
                 head += "\(name): \(value)\r\n"
             }
             // No `Content-Length`, no `Transfer-Encoding`: a stream that simply

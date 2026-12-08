@@ -173,6 +173,10 @@ bash Scripts/build-release.sh --output dist --version 1.0.3 --build 5
 
 数据根目录：`~/Library/Application Support/PopopxMacNode/`
 
+### 定时工作流不会无人值守执行
+
+定时触发只会**创建**一条 `awaitingIdentity` 状态的工作流运行记录。在 Owner 提供有效 Agent、设备指纹与租约令牌之前，没有任何步骤会执行；节点在设计上不持有长期无人值守的后台凭据。「定时」只表示「已为 Owner 排队」，从不表示「夜里自己跑」。
+
 ---
 
 ## 十大主权引擎

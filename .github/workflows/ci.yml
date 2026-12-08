@@ -1,13 +1,14 @@
 name: CI · POPOPX Mac Node
 
-# POPOPX Mac Node — 推送或 PR 合入 main 时的编译与单元测试门禁。
-# Build and test gate for pushes and pull requests to main.
+# POPOPX Mac Node — 推送或 PR 合入 main 时的编译、打包与单元测试门禁。
+# Build, package and test gate for pushes and pull requests to main.
 #
-# 只运行 swift build --build-tests 与 swift test；不触碰证书、签名、公证
-# 与发布资产。发版仍由 release.yml 负责（仅 v* 标签或 workflow_dispatch），
-# 两个工作流互不依赖。
-# This workflow never touches signing certificates, notarization or release
-# assets; releasing stays in release.yml and the two workflows are independent.
+# 运行 swift build --build-tests、未签名 .app 组装（Scripts/build_dmg.sh
+# --emit-app）与带计数下限的 swift test；不触碰证书、签名、公证与发布资产。
+# 发版仍由 release.yml 负责（仅 v* 标签或 workflow_dispatch），两个工作流互不依赖。
+# This workflow builds the unsigned .app via Scripts/build_dmg.sh and gates the
+# suite on a test-count floor; it never touches signing certificates,
+# notarization or release assets — releasing stays in release.yml.
 #
 # Copyright (C) 2026 POPOPX Chat
 # SPDX-License-Identifier: AGPL-3.0-only
@@ -65,5 +66,25 @@ jobs:
       - name: Build tests · 编译测试目标
         run: swift build --build-tests
 
-      - name: Test · 单元测试
-        run: swift test
+      - name: Build app bundle · 打包未签名 .app
+        run: |
+          set -euo pipefail
+          bash Scripts/build_dmg.sh --single-arch arm64 --emit-app "$RUNNER_TEMP/ppx-app"
+          test -x "$RUNNER_TEMP/ppx-app/POPOPX Mac Node.app/Contents/MacOS/PopopxMacNodeApp"
+
+      - name: Test and gate · 单元测试与计数门禁
+        run: |
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/swift-test.log"
+          swift test 2>&1 | tee "$LOG"
+          TOTAL=$(sed -nE 's/.*Executed ([0-9]+) tests, with .*/\1/p' "$LOG" | sort -nr | head -1)
+          BAD=$(sed -nE 's/.*Executed [0-9]+ tests, with .* ([0-9]+) failures.*/\1/p' "$LOG" | sort -nr | head -1)
+          echo "executed=${TOTAL:-0} failures=${BAD:-0} (floor: 1279)"
+          if [[ "${TOTAL:-0}" -lt 1279 ]]; then
+            echo "::error::the suite executed only ${TOTAL:-0} tests; the floor is 1279"
+            exit 1
+          fi
+          if [[ "${BAD:-0}" -gt 0 ]]; then
+            echo "::error::the suite reported ${BAD} failures"
+            exit 1
+          fi

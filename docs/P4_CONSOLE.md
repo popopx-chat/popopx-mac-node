@@ -3,8 +3,12 @@
 日期：2026-12-08
 基线：P4-03 后 1074/0；本阶段新增 25 项测试，现全量 **1099/0**
 （`swift build --build-tests` / `swift build`（App）/ `swift test` 三绿，0 新警告）。
-状态：**DONE（本地三绿）**；P4-05 中 CSP 收紧一项 **PARTIAL**（见 §9）；
-未提交（任务书 §21）；CI **NOT VERIFIED**（R-12）。
+状态：**DONE（本地三绿）**——本文件是 P4-05 阶段的历史交付记录。
+P4-05 中 CSP 收紧一项当时记 **PARTIAL**，**已于 ROUND_P4_2 关闭**
+（每响应 nonce、无 `unsafe-inline`，见 `P4_SECURITY_AUDIT.md` §20/§24）。
+CI：阶段当时的 NOT VERIFIED 已由后续推送解除——P4 增量 Run 47984176647
+success（1271 executed / 1 skipped / 0 failures），ROUND_P4_2 的 Run 见
+`P4_FINAL_ENGINEERING_REPORT.md` §16。
 
 本阶段把 Console 从「能看」推进到「敢信」：新面板只消费既有真实路由，
 每个可见状态来自服务端字段；安装/取消与撤销的应答改为节点现场状态，
@@ -109,13 +113,15 @@
   全绿；i18n 键集三语言与 base 逐键相等（含新 64 行）；内联脚本 `node --check` 通过。
 - 端口：19220–19222、19230、19240–19241（与本仓既有套件不冲突）。
 - App 目标 `swift build` exit 0；0 新警告（唯一警告为 MeshRuntimeTests 既有项）。
-- CI：**NOT VERIFIED**（R-12）。
+- CI（阶段当时）：NOT VERIFIED；后由 P4 增量 Run 47984176647
+  （1271/1 skipped/0）与 ROUND_P4_2 的 Run（最终报告 §16）解除。
 
 ## 9. 已知缺口
 
-1. **CSP 未收紧（PARTIAL）**：仍为 `script-src 'self' 'unsafe-inline'`。单文档内联
-   脚本之外，整页 `onclick=` 属性遍布，nonce 不覆盖事件处理器属性；收紧需把内联
-   事件全部改写为 `addEventListener` 并外置脚本，属独立重构，不在本阶段冒进。
+1. ~~CSP 未收紧（PARTIAL）~~：**ROUND_P4_2 已关闭**——保留单文档不动，
+   `<script>`/`<style>` 回应期补齐每响应 nonce，整页 104 处内联处理器迁到
+   `data-ppx-click`/`data-ppx-change` 文档级委托（59 处内联样式经 CSSOM 注入），
+   策略无 `unsafe-inline`（`P4_SECURITY_AUDIT.md` §20/§24；`ConsoleCSPNonceTests`）。
 2. 统一审计视图（P4-F06）未建：现以执行回执为审计入口；跨模块审计留阶段 I。
 3. Knowledge 页 BLOCKED（待 P4-04）；Mesh 页 BLOCKED（R-40）。
 4. iPhone 端 Console 不属本阶段（P4-06，阶段 G）。
@@ -124,5 +130,6 @@
 
 ## 10. 结论
 
-P4-05 主体 **PASS（本地）**：25 项新测试、五套页面契约、CSRF 与两类诚实应答
-落地；CSP 收紧一项 **PARTIAL** 并已具名理由；CI **NOT VERIFIED**。
+P4-05 主体 **PASS**：25 项新测试、五套页面契约、CSRF 与两类诚实应答落地；
+CSP 收紧于 ROUND_P4_2 完成（20 点审计现为 19 PASS / 1 PARTIAL）；
+CI 已分层验证（Run 47984176647 + ROUND_P4_2 Run，见最终报告 §16）。
