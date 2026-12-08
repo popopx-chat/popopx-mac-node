@@ -2,7 +2,7 @@
 
 日期：2026-12-08（ROUND_P4_2 RC 收口后修订）
 范围：P4-00 → P4-12（阶段 B–I）+ ROUND_P4_1（R2–R5）+ ROUND_P4_2（CSP nonce、R-55 告警、CI 打包与计数门禁），全部落在 `p4-productization` 分支；`main` 与 tag `p3.1`（`3286603`）未动。
-CI：**分层验证，各有其 Run**。P3.1 基线 `3286603` → Run **47943578564** success（954 executed / 1 skipped / 0 failures）；P4 增量（含 ROUND_P4_1）`57aa0ed` → Run **47984176647** success（1271 executed / 1 skipped / 0 failures，10/10 步骤）；ROUND_P4_2 增量 → 本轮 Branch CI（新增 `.app` 打包与测试计数 ≥1279 门禁），Run 编号登记于 §16。三者不可互相冒充：每个 Run 只证明它自己的 headSha。
+CI：**分层验证，各有其 Run**。P3.1 基线 `3286603` → Run **47943578564** success（954 executed / 1 skipped / 0 failures）；P4 增量（含 ROUND_P4_1）`57aa0ed` → Run **47984176647** success（1271 executed / 1 skipped / 0 failures，10/10 步骤）；ROUND_P4_2 增量 `b09bdfb` → Run **48016181460** success（1279 executed / 1 skipped / 0 failures，11/11 步骤，含 `.app` 打包与计数 ≥1279 门禁；首轮 Run 48015690789 红于 CI 工具链类型检查预算，见 §16.3）。三者不可互相冒充：每个 Run 只证明它自己的 headSha。
 
 **本报告不使用单一总分。** 两个安全面保持 BLOCKED（插件执行 R-36、
 Mesh 真实网络执行 R-40），一个审计点如实为 PARTIAL（提示注入扫描），
@@ -29,7 +29,7 @@ nonce 并移出 PARTIAL（§9、§16）。
 | 12 | Security | **PARTIAL** | 20 点审计 **19 PASS / 1 PARTIAL / 0 FAIL**：提示注入扫描仍 PARTIAL；CSP 于 ROUND_P4_2 收紧为 per-response nonce（响应头无 `unsafe-inline`、脚本/样式 nonce 严格匹配，单测钉死），见 `docs/P4_SECURITY_AUDIT.md` §24；无第三方渗透（P4-12） |
 | 13 | Regression Quality | PASS | 全量 **1279/0**（ROUND_P4_2 后，本机）；恒等式 1271 + 8（CSP 5 + 审计告警 3）− 0 = 1279；ROUND_P4_1 后 1271/0、P4 归档时 1242/0；路由钉 60 不变 |
 | 14 | Documentation | PASS | 15+ 份 P4 文档，全部从测量/源码派生；已知边界逐份具名 |
-| 15 | Production Readiness | **PARTIAL** | 本地可用；增量 CI 已验证（Run 47984176647 与本轮 Run）；真机/跨机未验证、提示注入 PARTIAL、两个安全面 BLOCKED ⇒ 不具备对外发布条件 |
+| 15 | Production Readiness | **PARTIAL** | 本地可用；增量 CI 已验证（Run 47984176647 与 48016181460）；真机/跨机未验证、提示注入 PARTIAL、两个安全面 BLOCKED ⇒ 不具备对外发布条件 |
 
 ## 2. 已完成的实际功能与真实生产调用路径
 
@@ -135,7 +135,8 @@ vault/配对/mesh 密钥、console-token、助手 sqlite 均在备份排除清�
 - CI 复核（分层，各有其 Run）：Run **47943578564** success，headSha `3286603`
   （P3.1 基线），954 executed / 1 skipped / 0 failures；Run **47984176647**
   success，headSha `57aa0ed`（P4 增量，含 ROUND_P4_1），1271 executed /
-  1 skipped / 0 failures，10/10 步骤；ROUND_P4_2 的 Run 见 §16。
+  1 skipped / 0 failures，10/10 步骤；ROUND_P4_2 的 Run **48016181460** success，
+  headSha `b09bdfb`，1279 executed / 1 skipped / 0 failures，11/11 步骤（§16）。
   （CI 上的 1 项 skip 为长期存在的 CI-only 跳过，本地为 0。）
 - 测试级别：全部为进程内/本机；跨进程仅限本机 socket 探针（R4 含真实
   loopback HTTP 边界探针；ROUND_P4_2 的 CSP/审计告警测试同样以真实 HTTP
@@ -167,7 +168,8 @@ soak、内存峰值。
    内联处理器全部迁到 `data-ppx-*` 委托缝、响应中无 `unsafe-inline`（§16）。
 7. Mesh 真实网络执行与插件执行：BLOCKED，本阶段不解封。
 8. CI：分层验证完成——P3.1 基线 Run 47943578564（954/1 skipped/0）、
-   P4 增量 Run 47984176647（1271/1 skipped/0，10/10 步骤）、ROUND_P4_2 见 §16；
+   P4 增量 Run 47984176647（1271/1 skipped/0，10/10 步骤）、ROUND_P4_2
+   Run 48016181460（1279/1 skipped/0，11/11 步骤，见 §16）；
    macOS `.app` 产物构建在本轮 CI 与本机各验证一次。仍未验证：真机 SMP 联调、
    GUI 通知点击、跨 Mac Mesh、插件沙箱、Developer ID 签名/公证（NOT RUN）。
 
@@ -175,7 +177,7 @@ soak、内存峰值。
 
 | 风险 | 等级 | 说明/缓解 |
 | --- | --- | --- |
-| R-12 CI 阻塞 | 已缓解 | 分层验证：P3.1 基线 Run 47943578564 success（954/1 skipped/0，headSha `3286603`）；P4 增量 Run 47984176647 success（1271/1 skipped/0，headSha `57aa0ed`）；ROUND_P4_2 Run 见 §16。`ci.yml` 现在也带 `.app` 打包与计数门禁，防止「空跑绿」 |
+| R-12 CI 阻塞 | 已缓解 | 分层验证：P3.1 基线 Run 47943578564 success（954/1 skipped/0，headSha `3286603`）；P4 增量 Run 47984176647 success（1271/1 skipped/0，headSha `57aa0ed`）；ROUND_P4_2 Run 48016181460 success（1279/1 skipped/0，headSha `b09bdfb`，11/11 步骤）。`ci.yml` 现在也带 `.app` 打包与计数门禁，防止「空跑绿」 |
 | R-36 插件执行 | 阻断项 | 保持 BLOCKED；执行对每种信任等级都拒绝；解封需独立设计 |
 | R-40 Mesh 真实执行 | 阻断项 | `UnavailableMeshTransport` 原位；mode=1 全拒；独立验收后才可解封 |
 | 提示注入 | 中 | 围栏+不自动执行+人工批准；无主动检测；审批 UI 呈现是最后防线 |
@@ -195,7 +197,7 @@ soak、内存峰值。
   不直接执行。运行推进需 Operator/Owner 提供有效 Agent、设备指纹与租约令牌；
   节点设计上不持有长期无人值守后台凭据，因此「无人值守定时执行」不是本产品的
   能力主张。
-- 该构建（p4 分支）的增量已经 CI 验证（Run 47984176647 与本轮 Run，见 §16）；
+- 该构建（p4 分支）的增量已经 CI 验证（Run 47984176647 与 48016181460，见 §16）；
   但两个安全面 BLOCKED、提示注入 PARTIAL、真机/跨机未验证，仍不得作为对外
   发布产物分发；`main` 与 tag `p3.1` 未被本轮触碰。
 
@@ -223,7 +225,8 @@ soak、内存峰值。
 7. **插件执行是否仍然 BLOCKED？** 是。P2-06/R-36 未解封；目录面只返回元数据。
 8. **CI 是否经过真实验证？** 是，分层各有其 Run——P3.1（`3286603`）Run
    47943578564 success（954/1 skipped/0）；P4 增量（`57aa0ed`）Run 47984176647
-   success（1271/1 skipped/0）；ROUND_P4_2 见 §16（含 `.app` 打包与计数门禁）。
+   success（1271/1 skipped/0）；ROUND_P4_2 Run 48016181460 success
+   （1279/1 skipped/0，见 §16，含 `.app` 打包与计数门禁）。
    仍未验证的边界见 §10-8（真机、GUI 通知、跨 Mac、插件沙箱、签名/公证）。
 
 ## 15. ROUND_P4_1 审计修复（R2–R5）
@@ -366,6 +369,13 @@ soak、内存峰值。
 - 新增测试计数门禁：解析 `swift test` 输出，最大 `Executed N tests` 必须
   ≥ **1279**，且任何 failure 计数 > 0 即红（`pipefail` 保住 swift test 的 RC）。
 - `branch-ci.yml` 仍只服务 `p4-productization`，合并回 `main` 前必须删除。
+- 本轮 CI 实况（不掩盖红）：首轮 Run **48015690789**（headSha `f9747eb`）
+  红在 Build tests——macOS-15 的 swiftc 对 302 重定向的五元头数组拼接报
+  「unable to type-check this expression in reasonable time」；本机新工具链
+  两种写法皆绿，该红只有 CI 的编译预算能看见。拆分为逐条 `append` 后提交
+  `b09bdfb`；Run **48016181460** 的首次排队因 macOS-arm64 容量取消
+  （`runner_name:""`、`steps:[]`，见 R-12），rerun 后全绿——1279 executed /
+  1 skipped / 0 failures，11/11 步骤，打包与门禁步骤均真实执行。
 
 ### 16.4 分层证据对照表
 
@@ -373,7 +383,8 @@ soak、内存峰值。
 | --- | --- | --- | --- |
 | P3.1 基线（main） | `3286603` | 47943578564 | success · 954 executed / 1 skipped / 0 failures |
 | P4 增量（含 ROUND_P4_1） | `57aa0ed` | 47984176647 | success · 1271 executed / 1 skipped / 0 failures · 10/10 步骤 |
-| ROUND_P4_2（本提交） | 见交付汇报 | 推送触发 Branch CI，结果由 §16 更新提交登记 | 门禁：`.app` 打包 + 计数 ≥ 1279 + 0 failures |
+| ROUND_P4_2（代码） | `f9747eb` → `b09bdfb` | 48015690789（红）→ **48016181460**（rerun 绿） | success · 1279 executed / 1 skipped / 0 failures · 11/11 步骤（`.app` 打包 + 计数 ≥ 1279 门禁）；首轮红因与修复见 §16.3 |
+| ROUND_P4_2（本 §16 补记） | 本提交（仅文档） | 推送后由 Branch CI 全量复跑 | 文档不改变代码；代码证据以 48016181460（headSha `b09bdfb`）为准 |
 | macOS `.app` 产物 | 同上 | 同上 + 本机 emit 构建 | CI 与本机各验证一次（未签名；签名/公证 NOT RUN） |
 
 仍未验证的边界（不得由上表冒充）：真实 iPhone 跨端 SMP 联调、macOS GUI
