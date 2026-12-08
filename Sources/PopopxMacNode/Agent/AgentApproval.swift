@@ -22,6 +22,15 @@
 //  process-scoped — a restart invalidates every pending approval, which is the
 //  conservative failure direction.
 //
+//  ROUND_P4_1/R3: with a configured `AgentApprovalStore`, the same lifecycle
+//  is recorded in SQLite: requests (with task ID, parameter digest,
+//  capability version and timestamps), decisions, receipts and audit events.
+//  `boot()` runs the store's mandatory restart invalidation and the gate
+//  refuses to propose/decide while the store is unhealthy — a decision that
+//  cannot be durably recorded must not mint a receipt. ID reuse is refused
+//  against both memory and disk, so a fresh execution always gets a fresh
+//  record and a fresh one-time receipt.
+//
 
 import CryptoKit
 import Foundation
@@ -111,6 +120,10 @@ public struct AgentApprovalPolicyResolver: Sendable {
 
 public struct AgentApprovalRequest: Codable, Sendable, Equatable, Identifiable {
     public var id: String
+    /// The `AgentTask` this approval belongs to. Informational linkage only —
+    /// it is persisted and shown in the inbox, and deliberately *not* part of
+    /// `bindingDigest`, so existing bindings stay byte-identical.
+    public var taskID: String?
     public var agentID: String
     public var deviceFingerprint: String
     public var leaseID: String
@@ -126,6 +139,7 @@ public struct AgentApprovalRequest: Codable, Sendable, Equatable, Identifiable {
 
     public init(
         id: String,
+        taskID: String? = nil,
         agentID: String,
         deviceFingerprint: String,
         leaseID: String,
@@ -140,6 +154,7 @@ public struct AgentApprovalRequest: Codable, Sendable, Equatable, Identifiable {
         reason: String = ""
     ) {
         self.id = id
+        self.taskID = taskID
         self.agentID = agentID
         self.deviceFingerprint = deviceFingerprint
         self.leaseID = leaseID
@@ -271,20 +286,45 @@ public actor AgentApprovalGate {
 
     private let clock: @Sendable () -> Date
     private let signer = AgentApprovalSigner()
+    private let store: AgentApprovalStore?
+    private var bootReport: ApprovalBootInvalidationReport?
     private var requests: [String: AgentApprovalRequest] = [:]
     private var decisions: [String: Decision] = [:]
     private var receipts: [String: AgentApprovalReceipt] = [:]
     private var usedReceipts: Set<String> = []
     private var audit: [AgentApprovalAuditEvent] = []
 
-    public init(now: @escaping @Sendable () -> Date = { Date() }) {
+    public init(
+        now: @escaping @Sendable () -> Date = { Date() },
+        store: AgentApprovalStore? = nil
+    ) {
         self.clock = now
+        self.store = store
     }
+
+    /// Runs the store's mandatory restart invalidation: every leftover
+    /// `pending` request and every unconsumed receipt from a previous process
+    /// is marked invalidated on disk before this gate serves anything. Call
+    /// exactly once per process start; with no store this is a no-op that
+    /// returns nil.
+    @discardableResult
+    public func boot() async -> ApprovalBootInvalidationReport? {
+        guard let store else { return nil }
+        let report = await store.bootInvalidation(at: clock())
+        bootReport = report
+        let event = note(
+            "boot", requestID: "-", agentID: "-", toolID: "-", outcome: "invalidated",
+            detail: "pending=\(report.pendingInvalidated) receipts=\(report.receiptsInvalidated)")
+        await persist(event)
+        return report
+    }
+
+    public var lastBootReport: ApprovalBootInvalidationReport? { bootReport }
 
     // MARK: Proposal
 
     @discardableResult
-    public func propose(_ request: AgentApprovalRequest) throws -> AgentApprovalRequest {
+    public func propose(_ request: AgentApprovalRequest) async throws -> AgentApprovalRequest {
         let now = clock()
         guard !request.id.isEmpty, request.id.count <= 80 else {
             throw AgentApprovalError.invalidRequest("request id must be 1–80 characters")
@@ -299,12 +339,29 @@ public actor AgentApprovalGate {
         if requests[request.id] != nil {
             throw AgentApprovalError.duplicateRequest(request.id)
         }
-        purgeExpired(now: now)
+        await purgeExpired(now: now)
         guard requests.count < Self.pendingLimit else {
             throw AgentApprovalError.queueFull
         }
+        if let store {
+            // A decision that cannot be durably recorded must not be admitted:
+            // fail closed at the proposal point, never mint an unrecorded
+            // pending request.
+            guard await store.isWritable else {
+                throw AgentApprovalError.ledgerReadOnly(await store.failureReason)
+            }
+            if await store.requestExists(id: request.id) {
+                // An id from a previous process is never re-admitted: a fresh
+                // execution must produce a fresh record and a fresh receipt.
+                throw AgentApprovalError.duplicateRequest(request.id)
+            }
+            if let failure = await store.insertRequest(request) {
+                throw AgentApprovalError.ledgerReadOnly(failure)
+            }
+        }
         requests[request.id] = request
-        note("propose", request, outcome: "pending", detail: "risk=\(request.risk.rawValue) sideEffect=\(request.sideEffect.rawValue)")
+        let event = note("propose", request, outcome: "pending", detail: "risk=\(request.risk.rawValue) sideEffect=\(request.sideEffect.rawValue)")
+        await persist(event)
         return request
     }
 
@@ -326,7 +383,7 @@ public actor AgentApprovalGate {
     // MARK: Decision (console path only)
 
     @discardableResult
-    public func decide(requestID: String, verb: String, by: String = "console") throws -> AgentApprovalReceipt? {
+    public func decide(requestID: String, verb: String, by: String = "console") async throws -> AgentApprovalReceipt? {
         let now = clock()
         guard let request = requests[requestID] else {
             throw AgentApprovalError.unknownRequest(requestID)
@@ -353,13 +410,41 @@ public actor AgentApprovalGate {
                     expiresAt: min(request.expiresAt, now.addingTimeInterval(Self.defaultLifetimeSeconds))
                 )
             )
+            if let store {
+                // Persist before committing memory: an approved decision that
+                // could not be recorded must not hand out a receipt.
+                guard await store.isWritable else {
+                    throw AgentApprovalError.ledgerReadOnly(await store.failureReason)
+                }
+                if let failure = await store.insertReceipt(receipt) {
+                    throw AgentApprovalError.ledgerReadOnly(failure)
+                }
+                if let failure = await store.markDecided(
+                    requestID: requestID, state: .approved, by: by, at: now
+                ) {
+                    await store.deleteReceipt(id: receipt.id)
+                    throw AgentApprovalError.ledgerReadOnly(failure)
+                }
+            }
             decisions[requestID] = Decision(verb: "approved", at: now, by: by)
             receipts[requestID] = receipt
-            note("decide", request, outcome: "approved", detail: "by=\(by)")
+            let event = note("decide", request, outcome: "approved", detail: "by=\(by)")
+            await persist(event)
             return receipt
         case "denied", "deny":
+            if let store {
+                guard await store.isWritable else {
+                    throw AgentApprovalError.ledgerReadOnly(await store.failureReason)
+                }
+                if let failure = await store.markDecided(
+                    requestID: requestID, state: .denied, by: by, at: now
+                ) {
+                    throw AgentApprovalError.ledgerReadOnly(failure)
+                }
+            }
             decisions[requestID] = Decision(verb: "denied", at: now, by: by)
-            note("decide", request, outcome: "denied", detail: "by=\(by)")
+            let event = note("decide", request, outcome: "denied", detail: "by=\(by)")
+            await persist(event)
             return nil
         default:
             throw AgentApprovalError.invalidRequest("verb must be approved or denied")
@@ -372,24 +457,24 @@ public actor AgentApprovalGate {
     /// from live state at execution time: a stale allow from a previous
     /// evaluation is exactly what this call exists to catch.
     @discardableResult
-    public func redeem(requestID: String, context: AgentApprovalContext) throws -> AgentApprovalReceipt {
+    public func redeem(requestID: String, context: AgentApprovalContext) async throws -> AgentApprovalReceipt {
         let now = clock()
         guard let request = requests[requestID] else {
             throw AgentApprovalError.unknownRequest(requestID)
         }
         if let decision = decisions[requestID], decision.verb == "denied" {
-            note("redeem", request, outcome: "refused", detail: "denied earlier")
+            await persist(note("redeem", request, outcome: "refused", detail: "denied earlier"))
             throw AgentApprovalError.denied(requestID)
         }
         guard let receipt = receipts[requestID] else {
             throw AgentApprovalError.receiptMissing(requestID)
         }
         guard !usedReceipts.contains(receipt.id) else {
-            note("redeem", request, outcome: "refused", detail: "receipt already used")
+            await persist(note("redeem", request, outcome: "refused", detail: "receipt already used"))
             throw AgentApprovalError.alreadyUsed(receipt.id)
         }
         guard now < receipt.expiresAt, now < request.expiresAt else {
-            note("redeem", request, outcome: "refused", detail: "approval expired")
+            await persist(note("redeem", request, outcome: "refused", detail: "approval expired"))
             throw AgentApprovalError.expired(requestID)
         }
         guard signer.validate(
@@ -398,7 +483,7 @@ public actor AgentApprovalGate {
             bindingDigest: receipt.bindingDigest,
             expiresAt: receipt.expiresAt
         ) else {
-            note("redeem", request, outcome: "refused", detail: "receipt signature invalid")
+            await persist(note("redeem", request, outcome: "refused", detail: "receipt signature invalid"))
             throw AgentApprovalError.receiptInvalid(receipt.id)
         }
         guard receipt.bindingDigest == request.bindingDigest else {
@@ -409,29 +494,36 @@ public actor AgentApprovalGate {
               context.leaseID == request.leaseID,
               context.toolID == request.toolID,
               context.engine == request.engine else {
-            note("redeem", request, outcome: "refused", detail: "binding fields moved")
+            await persist(note("redeem", request, outcome: "refused", detail: "binding fields moved"))
             throw AgentApprovalError.bindingMismatch(requestID)
         }
         guard context.parameterDigest == request.parameterDigest else {
-            note("redeem", request, outcome: "refused", detail: "parameter digest changed")
+            await persist(note("redeem", request, outcome: "refused", detail: "parameter digest changed"))
             throw AgentApprovalError.parameterSubstitution
         }
         guard context.capabilityVersion == request.capabilityVersion else {
-            note("redeem", request, outcome: "refused", detail: "capability v\(request.capabilityVersion) → v\(context.capabilityVersion)")
+            await persist(note("redeem", request, outcome: "refused", detail: "capability v\(request.capabilityVersion) → v\(context.capabilityVersion)"))
             throw AgentApprovalError.capabilityChanged(bound: request.capabilityVersion, current: context.capabilityVersion)
         }
         guard context.agentActive else {
-            note("redeem", request, outcome: "refused", detail: "agent not active")
+            await persist(note("redeem", request, outcome: "refused", detail: "agent not active"))
             throw AgentApprovalError.revokedAgent(request.agentID)
         }
         guard context.leaseActive else {
-            note("redeem", request, outcome: "refused", detail: "lease not active")
+            await persist(note("redeem", request, outcome: "refused", detail: "lease not active"))
             throw AgentApprovalError.leaseInactive(request.leaseID)
         }
         // One-shot: consume only after every check passed, so a failed
-        // redemption does not burn the owner's approval.
+        // redemption does not burn the owner's approval. The in-memory
+        // consumption below is authoritative for this process; the persisted
+        // mark is best-effort because a write failure here must not strand an
+        // already-approved execution — the next boot invalidates every
+        // unconsumed receipt anyway, so cross-process replay stays closed.
         usedReceipts.insert(receipt.id)
-        note("redeem", request, outcome: "ok", detail: "receipt \(receipt.id) consumed")
+        if let store {
+            _ = await store.markConsumed(receiptID: receipt.id, at: now)
+        }
+        await persist(note("redeem", request, outcome: "ok", detail: "receipt \(receipt.id) consumed"))
         return receipt
     }
 
@@ -441,25 +533,57 @@ public actor AgentApprovalGate {
         Array(audit.suffix(max(0, limit)))
     }
 
-    private func purgeExpired(now: Date) {
+    private func purgeExpired(now: Date) async {
         let stale = requests.values.filter { now >= $0.expiresAt && decisions[$0.id] == nil }
+        guard !stale.isEmpty else { return }
         for request in stale {
             requests[request.id] = nil
         }
+        if let store {
+            await store.markExpired(requestIDs: stale.map(\.id), at: now)
+        }
     }
 
-    private func note(_ verb: String, _ request: AgentApprovalRequest, outcome: String, detail: String) {
-        audit.append(AgentApprovalAuditEvent(
+    @discardableResult
+    private func note(
+        _ verb: String,
+        _ request: AgentApprovalRequest,
+        outcome: String,
+        detail: String
+    ) -> AgentApprovalAuditEvent {
+        note(verb, requestID: request.id, agentID: request.agentID, toolID: request.toolID, outcome: outcome, detail: detail)
+    }
+
+    @discardableResult
+    private func note(
+        _ verb: String,
+        requestID: String,
+        agentID: String,
+        toolID: String,
+        outcome: String,
+        detail: String
+    ) -> AgentApprovalAuditEvent {
+        let event = AgentApprovalAuditEvent(
             at: clock(),
             verb: verb,
-            requestID: request.id,
-            agentID: request.agentID,
-            toolID: request.toolID,
+            requestID: requestID,
+            agentID: agentID,
+            toolID: toolID,
             outcome: outcome,
             detail: TextKit.truncate(detail, to: 200)
-        ))
+        )
+        audit.append(event)
         if audit.count > Self.auditLimit {
             audit.removeFirst(audit.count - Self.auditLimit)
         }
+        return event
+    }
+
+    /// Mirrors one in-memory audit event to the durable ledger. Best-effort for
+    /// refusal traces; propose/decide gate on the store separately, so a
+    /// decision is never minted on an unhealthy store.
+    private func persist(_ event: AgentApprovalAuditEvent) async {
+        guard let store else { return }
+        _ = await store.appendAudit(event)
     }
 }

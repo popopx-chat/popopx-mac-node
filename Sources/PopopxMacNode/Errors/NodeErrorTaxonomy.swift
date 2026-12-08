@@ -393,6 +393,14 @@ extension RequestAuditError: NodeStructuredError {
     }
 }
 
+extension AgentApprovalStoreError: NodeStructuredError {
+    public var category: NodeErrorCategory {
+        switch self {
+        case .unsafePath: return .securityViolation
+        }
+    }
+}
+
 extension HardenedSandboxError: NodeStructuredError {
     public var category: NodeErrorCategory {
         switch self {
@@ -718,7 +726,7 @@ extension WEBConsoleError: NodeStructuredError {
         switch self {
         case .unauthorized, .leaseRefused, .agentRefused, .meshRefused, .csrfRefused: return .permission
         case .rateLimited, .listenerFailed: return .retryable
-        case .foreignAuthority, .addressNotLoopback: return .securityViolation
+        case .foreignAuthority, .addressNotLoopback, .websocketUnsupported: return .securityViolation
         case .notFound, .portOutOfRange, .missingContentLength, .malformedHeaders, .unsupportedEncoding,
              .targetTooLong, .emptyBody, .undecodableBody, .unsupportedMethod, .noPairingOffer,
              .unknownEngine, .badEngine, .configurationRefused, .meshInvalid: return .userInput

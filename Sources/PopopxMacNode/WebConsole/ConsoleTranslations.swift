@@ -429,6 +429,9 @@ wfUnavailable	O motor de fluxos de trabalho não está conectado neste nó.
 wfRun	Executar
 wfCancel	Cancelar
 wfResume	Retomar
+wfGoApprove	Ir aprovar
+wfApprovalGone	Essa aprovação não está mais pendente
+wfFailure	Falha
 wfSteps	etapas
 wfManual	Sob demanda
 wfSchedule	Agenda
@@ -1208,6 +1211,7 @@ wsNeedsAttention	precisa de atenção
 wsRiskSensitive	de risco
 wsRiskReadOnly	somente leitura
 wsApprove	Aprovar
+wsTaskLink	Tarefa vinculada
 wsDeny	Recusar
 wsExpiresTag	expira
 hbTitle	Verificação de hardware e benchmark no dispositivo
@@ -1751,6 +1755,9 @@ wfUnavailable	이 노드에는 워크플로 엔진이 연결되어 있지 않습
 wfRun	실행
 wfCancel	취소
 wfResume	재개
+wfGoApprove	승인하러 가기
+wfApprovalGone	해당 승인은 더 이상 대기 중이 아닙니다
+wfFailure	실패 원인
 wfSteps	단계
 wfManual	수동
 wfSchedule	일정
@@ -2530,6 +2537,7 @@ wsNeedsAttention	주의 필요
 wsRiskSensitive	위험
 wsRiskReadOnly	읽기 전용
 wsApprove	승인
+wsTaskLink	연결된 작업
 wsDeny	거부
 wsExpiresTag	만료
 hbTitle	기기 하드웨어 자가 점검과 실측 벤치마크
@@ -3073,6 +3081,9 @@ wfUnavailable	محرك سير العمل غير موصول على هذه الع�
 wfRun	تشغيل
 wfCancel	إلغاء
 wfResume	استئناف
+wfGoApprove	الانتقال إلى الموافقة
+wfApprovalGone	لم يعد طلب الموافقة هذا بانتظار القرار
+wfFailure	سبب الفشل
 wfSteps	خطوات
 wfManual	يدوي
 wfSchedule	الجدولة
@@ -3852,6 +3863,7 @@ wsNeedsAttention	يحتاج إلى انتباه
 wsRiskSensitive	محفوف بالمخاطر
 wsRiskReadOnly	للقراءة فقط
 wsApprove	موافقة
+wsTaskLink	المهمة المرتبطة
 wsDeny	رفض
 wsExpiresTag	ينتهي
 hbTitle	فحص عتاد الجهاز والقياس الفعلي للأداء

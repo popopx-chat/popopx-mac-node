@@ -3496,6 +3496,10 @@ public enum AppPaths {
     /// command — command id, namespace, action, verified flag, payload digest.
     /// Payload bodies never reach this file.
     public static var gatewayRequestAuditFile: URL { logs.appendingPathComponent("gateway-requests.jsonl") }
+    /// R4 console security trace: one JSONL row per refused protocol upgrade
+    /// (and any future console security verdict). No credentials — a path
+    /// digest and the verdict only.
+    public static var consoleSecurityAuditFile: URL { logs.appendingPathComponent("console-security.jsonl") }
     /// The compute ledger: the last 64 signed erasure receipts. No file bodies,
     /// no prompts, no token values — a receipt names a task and a digest.
     public static var computeLedgerFile: URL { ledger.appendingPathComponent("compute.json") }
@@ -3529,6 +3533,11 @@ public enum AppPaths {
     public static var agentIdempotencyLedgerFile: URL { ledger.appendingPathComponent("agent-idempotency.json") }
     /// P2 task ledger: the lifecycle records behind every invocation.
     public static var agentTaskLedgerFile: URL { ledger.appendingPathComponent("agent-tasks.json") }
+    /// R3 approval ledger: request/decision/receipt/audit history in SQLite
+    /// (0600 under a 0700 directory). Leftover pending requests and unconsumed
+    /// receipts are invalidated on every boot — the file records that a stale
+    /// one-time approval must never be trusted, it does not preserve one.
+    public static var agentApprovalLedgerFile: URL { ledger.appendingPathComponent("agent-approvals.sqlite3") }
     /// P4-02 automation workflows: definitions (with the scheduler bookmark)
     /// and run checkpoints. Neither document ever carries a lease token.
     public static var workflows: URL { root.appendingPathComponent("workflows", isDirectory: true) }

@@ -278,6 +278,7 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
     /// `NodeErrorTaxonomy.swift`.
     private static let pinnedCensus: [String] = [
         "Sources/PopopxMacNode/Agent/AgentApproval.swift::AgentApprovalError",
+        "Sources/PopopxMacNode/Agent/AgentApprovalStore.swift::AgentApprovalStoreError",
         "Sources/PopopxMacNode/Agent/AgentCapability.swift::AgentCapabilityError",
         "Sources/PopopxMacNode/Agent/AgentExecutionPipeline.swift::AgentPipelineError",
         "Sources/PopopxMacNode/Agent/AgentTask.swift::AgentTaskTransitionError",

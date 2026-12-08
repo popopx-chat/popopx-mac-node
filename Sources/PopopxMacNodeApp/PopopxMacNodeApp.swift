@@ -1200,15 +1200,21 @@ public actor NodeConsole: NodeConsoleFacade {
     }
 
     /// P2: assembles the agent execution chain and its built-in tool catalog.
-    /// The registries persist under `ledger/`; the approval gate is in-memory,
-    /// because an undecided request must not survive a restart and be replayed
-    /// against a fresh process. Registration failures are published, never
-    /// swallowed — a tool that failed to register is a gate that cannot answer.
+    /// The registries persist under `ledger/`; the approval gate keeps its
+    /// live state in memory, because an undecided request must not survive a
+    /// restart and be replayed against a fresh process. R3 adds the durable
+    /// half: the request/decision/receipt/audit history lands in SQLite and
+    /// `boot()` invalidates every leftover pending request and unconsumed
+    /// receipt before the pipeline serves anything. Registration failures are
+    /// published, never swallowed — a tool that failed to register is a gate
+    /// that cannot answer.
     private func configureAgentPipeline(leases: AgentLeaseManager) async {
         let tools = ToolRegistry(ledgerURL: AppPaths.agentToolRegistryFile)
         toolRegistry = tools
         let capabilities = AgentCapabilityRegistry(ledgerURL: AppPaths.agentCapabilityLedgerFile)
-        let approvals = AgentApprovalGate()
+        let approvals = AgentApprovalGate(
+            store: AgentApprovalStore(url: AppPaths.agentApprovalLedgerFile))
+        let bootInvalidation = await approvals.boot()
         let metrics = NodeMetricsCenter(url: AppPaths.metricsFile)
         metricsCenter = metrics
         // P4-08/F04: a persisted in-flight entry belongs to a dead process.
@@ -1251,6 +1257,18 @@ public actor NodeConsole: NodeConsoleFacade {
                 "任务账本已结算 \(reconciledTasks) 个跨重启失联任务 / \(reconciledTasks) orphaned task(s) reconciled on boot",
                 level: .notice,
                 payload: ["count": .int(reconciledTasks)]
+            )
+        }
+        if let invalidation = bootInvalidation,
+           invalidation.pendingInvalidated + invalidation.receiptsInvalidated > 0 {
+            await hub.publish(
+                .system,
+                "审批账本已失效 \(invalidation.pendingInvalidated) 个遗留待审批与 \(invalidation.receiptsInvalidated) 份未消费回执 / invalidated \(invalidation.pendingInvalidated) stale pending approval(s) and \(invalidation.receiptsInvalidated) unconsumed receipt(s) on boot",
+                level: .warning,
+                payload: [
+                    "pending": .int(invalidation.pendingInvalidated),
+                    "receipts": .int(invalidation.receiptsInvalidated),
+                ]
             )
         }
         // One tool per catalog action, so the registry cannot describe a
@@ -5011,6 +5029,7 @@ public actor NodeConsole: NodeConsoleFacade {
         let config = (await settings.current()).assistantConfig.normalised
         var probes: [DoctorProbe] = [
             LiveIntegrationDoctor.keychainProbe(assistantSecrets),
+            LiveIntegrationDoctor.secretCustodyProbe(store: assistantSecrets),
             LiveIntegrationDoctor.signalingProbe(signaling)
         ]
         if let assistantInkling {
@@ -5886,7 +5905,9 @@ final class NodeModel: ObservableObject {
             settings: settings,
             hub: hub
         )
-        return (console, LocalWebConsoleServer(facade: console))
+        return (console, LocalWebConsoleServer(
+            facade: console,
+            securityAudit: RequestAuditLog(url: AppPaths.consoleSecurityAuditFile)))
     }
 
     private func installSignalHandlers() {

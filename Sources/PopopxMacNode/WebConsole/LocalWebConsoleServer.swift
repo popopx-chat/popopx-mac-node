@@ -92,6 +92,10 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
     case meshRefused(String)
     /// The mesh request itself was malformed or named something unknown. 400.
     case meshInvalid(String)
+    /// No WebSocket endpoint exists on this server. Any `Upgrade` request is
+    /// refused before a route runs; always 400 after admission and recorded in
+    /// the console security audit log.
+    case websocketUnsupported(String)
     case sendFailed(String)
     case connectionClosed
     case writerClosed
@@ -108,7 +112,7 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
         case .targetTooLong: return 414
         case .oversizedHead: return 400
         case .malformedHeaders, .emptyBody, .undecodableBody, .unknownEngine, .badEngine,
-             .configurationRefused: return 400
+             .configurationRefused, .websocketUnsupported: return 400
         case .unsupportedMethod: return 405
         case .notListening: return 503
         case .noPairingOffer, .alreadyListening: return 409
@@ -190,6 +194,8 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
             return "Mesh refused (403): \(detail)"
         case .meshInvalid(let detail):
             return "Mesh request refused (400): \(detail)"
+        case .websocketUnsupported(let detail):
+            return "No WebSocket endpoint on this console (400): \(detail). The node-owned channel is the SSE stream at \(ConsoleRoute.events)."
         case .sendFailed(let detail):
             return "Write failed: \(detail)"
         case .connectionClosed, .writerClosed:
@@ -217,6 +223,18 @@ struct WEBHTTPRequest {
 
     func header(_ name: String) -> String? {
         headers[name.lowercased()]
+    }
+
+    /// True when the client asks for a protocol switch (`Upgrade: …` with a
+    /// non-empty value, or `Connection: upgrade`). This server has no
+    /// WebSocket/HTTP2 endpoint, so every such request is refused before any
+    /// route runs — see `LocalWebConsoleServer.refuseUpgrade(_:)`.
+    var isUpgradeRequest: Bool {
+        if let upgrade = header("Upgrade"), !upgrade.trimmingCharacters(in: .whitespaces).isEmpty {
+            return true
+        }
+        let connection = header("Connection")?.lowercased() ?? ""
+        return connection.split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == "upgrade" }
     }
 
     func queryValue(_ name: String) -> String? {
@@ -645,6 +663,7 @@ textarea{min-height:66px;resize:vertical;font-family:var(--mono);font-size:var(-
 .fields--wide{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
 .list{display:flex;flex-direction:column;gap:var(--s2)}
 .list__row{display:flex;gap:var(--s2);align-items:center}
+.list__row.is-target{outline:2px solid var(--accent-lift);outline-offset:-2px;border-radius:var(--r-s)}
 .list__row input{flex:1 1 auto;min-width:0}
 /* switch */
 .switch{
@@ -2928,6 +2947,9 @@ var I18N = {
   wfRun: { zh: "运行", en: "Run" },
   wfCancel: { zh: "取消", en: "Cancel" },
   wfResume: { zh: "恢复", en: "Resume" },
+  wfGoApprove: { zh: "去审批", en: "Go approve" },
+  wfApprovalGone: { zh: "该审批已不在待审批列表中", en: "That approval is no longer pending" },
+  wfFailure: { zh: "失败原因", en: "Failure" },
   wfSteps: { zh: "步", en: "steps" },
   wfManual: { zh: "手动", en: "Manual" },
   wfSchedule: { zh: "计划", en: "Schedule" },
@@ -3716,6 +3738,7 @@ var I18N = {
   wsRiskSensitive: { zh: "高风险", en: "risky" },
   wsRiskReadOnly: { zh: "只读", en: "read-only" },
   wsApprove: { zh: "批准", en: "Approve" },
+  wsTaskLink: { zh: "关联任务", en: "Linked task" },
   wsDeny: { zh: "拒绝", en: "Deny" },
   wsExpiresTag: { zh: "到期", en: "expires" },
   /* ---- Local hardware self-check and on-device benchmark ---- */
@@ -5432,10 +5455,26 @@ function renderWorkflows() {
   var runsBody = document.createElement("tbody");
   runs.forEach(function (run) {
     var row = document.createElement("tr");
-    row.appendChild(h("td", {}, [
+    var nameCell = h("td", {}, [
       h("div", { cls: "cell-strong", text: String(run.workflowName || "") }),
       h("div", { cls: "mono mute", text: String(run.id || "") })
-    ]));
+    ]);
+    /* Structured failure attribution: the run's own reason plus each step
+       that recorded one, kept under the run name so a failed run explains
+       itself without opening the node logs. */
+    if (run.failureReason) {
+      nameCell.appendChild(h("div", {
+        cls: "mute", text: t("wfFailure") + " · " + String(run.failureReason)
+      }));
+    }
+    (run.steps || []).forEach(function (step) {
+      if (step && step.failureReason) {
+        nameCell.appendChild(h("div", {
+          cls: "mono mute", text: String(step.stepID || "") + " · " + String(step.failureReason)
+        }));
+      }
+    });
+    row.appendChild(nameCell);
     row.appendChild(h("td", { text: t(WF_TRIGGER_KEYS[String(run.trigger)] || "") || String(run.trigger || "") }));
     row.appendChild(h("td", {}, h("span", {
       cls: "tag " + workflowStateClass(run.state),
@@ -5447,6 +5486,20 @@ function renderWorkflows() {
     row.appendChild(h("td", { text: stampOf(dateOf(run.updatedAt)) + " · " + relTime(dateOf(run.updatedAt)) }));
     var actions = h("td", {});
     var state = String(run.state || "");
+    if (state === "waitingApproval") {
+      var approvalID = "";
+      (run.steps || []).forEach(function (step) {
+        if (!approvalID && step && step.approvalRequestID) { approvalID = String(step.approvalRequestID); }
+      });
+      if (approvalID) {
+        actions.appendChild(h("button", {
+          cls: "btn btn--mini",
+          text: t("wfGoApprove"),
+          "data-approval": approvalID,
+          onclick: "PPX.wfApprove(this)"
+        }));
+      }
+    }
     if (state === "awaitingIdentity" || state === "interrupted" || state === "waitingApproval") {
       actions.appendChild(h("button", {
         cls: "btn btn--mini",
@@ -8104,7 +8157,7 @@ function alIssue() {
    runs, but every gate (lease, capability, approval redemption, idempotency)
    re-validates inside the pipeline, so nothing here is an authority. */
 var WS_BUSY = false;
-var WS_STATE = { loaded: false, agents: [], grants: [], pending: [], tasks: [], templates: [] };
+var WS_STATE = { loaded: false, agents: [], grants: [], pending: [], tasks: [], templates: [], highlight: null, pendingFocus: null };
 function wsStateTerminal(state) {
   return state === "succeeded" || state === "failed" || state === "cancelled" || state === "timedOut";
 }
@@ -8219,6 +8272,11 @@ function wsRefresh(manual) {
     WS_STATE.loaded = true;
     renderWorkspace();
     buildWorkspaceControls();
+    if (WS_STATE.pendingFocus) {
+      var focus = WS_STATE.pendingFocus;
+      WS_STATE.pendingFocus = null;
+      wsApplyFocus(focus);
+    }
     if (manual) { toast("ok", t("wsLoaded")); }
   }).catch(function (error) {
     WS_BUSY = false;
@@ -8229,6 +8287,10 @@ function wsAfterMutation(report, verb) {
   WS_BUSY = false;
   renderWorkspace();
   buildWorkspaceControls();
+  /* A decision can release a workflow step parked at waitingApproval, and a
+     run submission can create one. Refresh the runs only when that panel has
+     already been loaded, so the workspace never boots the workflow fetch. */
+  if (S.wfReport) { fetchWorkflows(true); }
   toast(report && report.ok ? "ok" : "warn", String((report && report.detail) || verb));
 }
 function wsRegistryControl(verb, agentID) {
@@ -8258,6 +8320,41 @@ function wsDecide(verb, requestID) {
     WS_STATE.pending = (report && report.pending) || [];
     wsAfterMutation(report, verb);
   }).catch(function (error) { WS_BUSY = false; fail("wsFailed", error); });
+}
+/* The closeout jump: a workflow run parked at waitingApproval or a task
+   carrying an approvalRequestID can land the owner on the inbox row instead
+   of asking them to re-find it. The row is re-painted with the is-target
+   outline, then the highlight clears itself so a later replay doesn't
+   fake a still-live request. */
+function wsFocusApproval(requestID) {
+  var id = String(requestID || "");
+  PPX.step(4);
+  if (!id) { return; }
+  if (!WS_STATE.loaded) {
+    /* First visit: there is no pending list to look in yet. Hand the id to
+       the load that is already running (or start one), never guess. */
+    WS_STATE.pendingFocus = id;
+    if (!WS_BUSY) { wsRefresh(false); }
+    return;
+  }
+  wsApplyFocus(id);
+}
+function wsApplyFocus(id) {
+  var known = WS_STATE.pending.some(function (row) { return String(row.id || "") === id; });
+  if (!known) { toast("warn", t("wfApprovalGone") + " · " + id); return; }
+  WS_STATE.highlight = id;
+  renderWorkspaceApprovals();
+  var target = null;
+  Array.prototype.forEach.call(document.querySelectorAll("[data-approval-id]"), function (row) {
+    if (row.getAttribute("data-approval-id") === id) { target = row; }
+  });
+  if (!target) { return; }
+  target.scrollIntoView({ block: "center" });
+  window.setTimeout(function () {
+    if (WS_STATE.highlight !== id) { return; }
+    WS_STATE.highlight = null;
+    renderWorkspaceApprovals();
+  }, 3600);
 }
 function wsIssueGrant() {
   if (WS_BUSY) { return; }
@@ -8365,16 +8462,26 @@ function renderWorkspaceApprovals() {
     approve.addEventListener("click", function () { wsDecide("approve", String(row.id || "")); });
     var deny = h("button", { cls: "btn btn--tiny", type: "button", text: t("wsDeny") });
     deny.addEventListener("click", function () { wsDecide("deny", String(row.id || "")); });
-    host.appendChild(h("div", { cls: "list__row" }, [
+    var cells = [
       h("span", { cls: "dot dot--warn" }),
       h("span", { cls: "pv-line mono", text: String(row.toolID || "") }),
-      h("span", { cls: "pv-line", text: String(row.agentID || "") }),
-      pvTag(String(row.risk || ""), "warn"),
-      h("span", { cls: "pv-meta mono", text: String(row.id || "") }),
-      h("span", { cls: "pv-meta", text: t("wsExpiresTag") + " " + pvWhen(row.expiresAt) }),
-      approve,
-      deny
-    ]));
+      h("span", { cls: "pv-line", text: String(row.agentID || "") })
+    ];
+    if (row.taskID) {
+      /* Informational linkage only: the task id this approval was raised for,
+         so the owner sees which run a decision unblocks. */
+      cells.push(h("span", { cls: "pv-meta mono", text: t("wsTaskLink") + " · " + String(row.taskID) }));
+    }
+    cells.push(pvTag(String(row.risk || ""), "warn"));
+    cells.push(h("span", { cls: "pv-meta mono", text: String(row.id || "") }));
+    cells.push(h("span", { cls: "pv-meta", text: t("wsExpiresTag") + " " + pvWhen(row.expiresAt) }));
+    cells.push(approve);
+    cells.push(deny);
+    var targeted = Boolean(WS_STATE.highlight) && String(row.id || "") === String(WS_STATE.highlight);
+    host.appendChild(h("div", {
+      cls: "list__row" + (targeted ? " is-target" : ""),
+      "data-approval-id": String(row.id || "")
+    }, cells));
   });
 }
 function renderWorkspaceGrants() {
@@ -8419,7 +8526,12 @@ function renderWorkspaceTasks() {
       h("span", { cls: "pv-meta", text: pvWhen(row.createdAt) })
     ];
     if (row.needsAttention) { cells.push(pvTag(t("wsNeedsAttention"), "warn")); }
-    if (row.approvalRequestID) { cells.push(h("span", { cls: "pv-meta mono", text: String(row.approvalRequestID) })); }
+    if (row.approvalRequestID) {
+      cells.push(h("span", { cls: "pv-meta mono", text: String(row.approvalRequestID) }));
+      var jump = h("button", { cls: "btn btn--tiny", type: "button", text: t("wfGoApprove") });
+      jump.addEventListener("click", function () { wsFocusApproval(String(row.approvalRequestID)); });
+      cells.push(jump);
+    }
     if (row.failureReason) { cells.push(h("span", { cls: "pv-meta", text: String(row.failureReason) })); }
     host.appendChild(h("div", { cls: "list__row" }, cells));
   });
@@ -10726,6 +10838,9 @@ var PPX = {
   workflowResume: function (button) {
     workflowVerb("resume", { runId: String((button && button.getAttribute("data-run")) || "") }, "wfResume");
   },
+  wfApprove: function (button) {
+    wsFocusApproval(String((button && button.getAttribute("data-approval")) || ""));
+  },
   workflowCancel: function (button) {
     workflowVerb("cancel", { runId: String((button && button.getAttribute("data-run")) || "") }, "wfCancel");
   },
@@ -11059,6 +11174,12 @@ public actor LocalWebConsoleServer {
     private var authFailureCount = 0
     private var authBlockedUntil: Date?
 
+    /// R4: every refused protocol upgrade lands here, on disk
+    /// (`logs/console-security.jsonl`), with the offered protocol and whether
+    /// the caller presented a valid credential — an authentication failure and
+    /// a post-auth probing of the wrong channel are different signals.
+    private let securityAudit: RequestAuditLog?
+
     /// Gates every console route. Throws 429 while the window is open; otherwise
     /// runs the credential check and prices each failure into the next window.
     private func admit(_ request: WEBHTTPRequest) throws {
@@ -11076,8 +11197,7 @@ public actor LocalWebConsoleServer {
     /// was embedded in the page served to that session (page injection, not a
     /// JS-readable cookie: nothing the attacker can set is trusted). An
     /// explicit bearer header or `?t=` credential is not ambient and is exempt.
-    private func requireCSRFIfCookieBound(_ request: WEBHTTPRequest) throws {
-        guard WEBWireParser.methodMayCarryBody(request.method) else { return }
+    private func requireCSRFIfCookieBound(_ request: WEBHTTPRequest) throws {        guard WEBWireParser.methodMayCarryBody(request.method) else { return }
         if Digest.matches(request.header(NodeWire.consoleTokenHeader) ?? "", token) { return }
         if Digest.matches(request.queryValue(NodeWire.consoleTokenQuery) ?? "", token) { return }
         guard let session = liveSession(request) else { throw WEBConsoleError.unauthorized }
@@ -11111,14 +11231,54 @@ public actor LocalWebConsoleServer {
         authBlockedUntil = nil
     }
 
+    /// Refuses every protocol-upgrade request before any route runs and records
+    /// the attempt. Fail-closed by construction: there is no branch here that
+    /// would ever admit an upgrade.
+    private func refuseUpgrade(_ request: WEBHTTPRequest) async throws {
+        let path = Self.normalisedPath(from: request.path)
+        try refuseIfThrottled()
+        guard authorized(request) else {
+            noteAuthenticationFailure()
+            await recordSecurityEvent(
+                request, path: path, action: "wsUpgradeRefused-unauthorized", authenticated: false)
+            throw WEBConsoleError.unauthorized
+        }
+        noteAuthenticationSuccess()
+        await recordSecurityEvent(
+            request, path: path, action: "wsUpgradeRefused-noEndpoint", authenticated: true)
+        let offered = request.header("Upgrade") ?? "upgrade"
+        throw WEBConsoleError.websocketUnsupported("offered protocol \(offered)")
+    }
+
+    /// Appends one row to the console security audit log. The row carries the
+    /// method + path digest and the verdict — never a credential, never a
+    /// header value other than the offered protocol nickname in `action`.
+    private func recordSecurityEvent(
+        _ request: WEBHTTPRequest,
+        path: String,
+        action: String,
+        authenticated: Bool
+    ) async {
+        guard let securityAudit else { return }
+        await securityAudit.append(RequestAuditLog.Row(
+            commandId: "-",
+            service: "console",
+            action: action,
+            authenticated: authenticated,
+            payloadHash: ExecutionFingerprint.digest("\(request.method)|\(path)")
+        ))
+    }
+
     // MARK: Life and death
 
     public init(facade: any NodeConsoleFacade,
                 host: String = NodeWire.consoleHost,
-                port: UInt16 = NodeWire.consolePort) {
+                port: UInt16 = NodeWire.consolePort,
+                securityAudit: RequestAuditLog? = nil) {
         self.facade = facade
         self.host = host
         self.requestedPort = port
+        self.securityAudit = securityAudit
         self.token = TextKit.randomToken()
     }
 
@@ -11479,6 +11639,16 @@ public actor LocalWebConsoleServer {
                        connection: WEBConnection,
                        writer: WEBWriter) async throws -> WEBHTTPResponse? {
         try Self.assertLocalAuthority(request)
+        // R4: this server has exactly one long-lived channel (the SSE stream at
+        // `ConsoleRoute.events`) and no protocol-switch endpoint. An `Upgrade`
+        // request is refused *before* any route runs — unauthenticated callers
+        // meet the same 401 wall as every other route, authenticated callers
+        // get a 400 naming the refusal — and both outcomes are written to the
+        // console security audit log. There is no code path here that ever
+        // answers 101.
+        if request.isUpgradeRequest {
+            try await refuseUpgrade(request)
+        }
         if path == ConsoleRoute.index {
             guard Self.allows(request.method, for: path) else {
                 throw WEBConsoleError.unsupportedMethod(request.method)
