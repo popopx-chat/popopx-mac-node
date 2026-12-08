@@ -140,12 +140,24 @@ public actor TenBusinessEngineHandle: NodeEngine {
     /// unknown action, failed gate) arrive as `CommandResult.ok == false`, the
     /// same contract every existing caller already handles.
     public func execute(action: String, payload: [String: JSONValue]) async -> CommandResult {
-        await execute(action: action, payload: payload, executionID: UUID())
+        await execute(action: action, payload: payload, executionID: UUID(), origin: .agent)
     }
 
     /// Same as `execute(action:payload:)`, but the caller keeps the id it
     /// minted and can later call `cancel(executionID:)` with it.
     public func execute(action: String, payload: [String: JSONValue], executionID: UUID) async -> CommandResult {
+        await execute(action: action, payload: payload, executionID: executionID, origin: .agent)
+    }
+
+    /// The origin-carrying variant: the console facade passes `.localConsole`,
+    /// everything else is `.agent`. The receipt records what the caller said
+    /// here; the gates ahead of the engine do not consult it.
+    public func execute(
+        action: String,
+        payload: [String: JSONValue],
+        executionID: UUID,
+        origin: EngineCallOrigin
+    ) async -> CommandResult {
         if retired {
             return CommandResult(
                 engine: engineKind,
@@ -156,7 +168,13 @@ public actor TenBusinessEngineHandle: NodeEngine {
             )
         }
         return await runRegistered(executionID: executionID) {
-            await self.node.invoke(self.engineKind, action: action, payload: payload)
+            await self.node.invoke(
+                self.engineKind,
+                action: action,
+                payload: payload,
+                origin: origin,
+                executionID: executionID
+            )
         }
     }
 

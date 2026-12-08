@@ -26,7 +26,7 @@ private struct NoTrafficFacade: NodeConsoleFacade {
     func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {}
     func rotatePairing() async -> PairingOffer? { nil }
     func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
-    func revokePairing(publicKey: String) async {}
+    func revokePairing(publicKey: String) async -> Bool { false }
     func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
     func submitWireCommand(_ text: String) async -> CommandResult { fatalError("binding does not consult the node") }
     func invokeEngine(_ kind: EngineKind, action: String, payload: [String: JSONValue]) async -> CommandResult { fatalError("binding does not consult the node") }
@@ -52,7 +52,7 @@ private struct PushableFacade: NodeConsoleFacade {
     func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {}
     func rotatePairing() async -> PairingOffer? { nil }
     func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
-    func revokePairing(publicKey: String) async {}
+    func revokePairing(publicKey: String) async -> Bool { false }
     func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
     func submitWireCommand(_ text: String) async -> CommandResult { fatalError("the event route does not run commands") }
     func invokeEngine(_ kind: EngineKind, action: String, payload: [String: JSONValue]) async -> CommandResult { fatalError("the event route does not run engines") }
@@ -580,7 +580,7 @@ private struct PrivacyConsoleFacade: NodeConsoleFacade {
     func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {}
     func rotatePairing() async -> PairingOffer? { nil }
     func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
-    func revokePairing(publicKey: String) async {}
+    func revokePairing(publicKey: String) async -> Bool { false }
     func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
     func submitWireCommand(_ text: String) async -> CommandResult {
         fatalError("the decision route does not run commands")
@@ -752,7 +752,7 @@ private struct PairingConsoleFacade: NodeConsoleFacade {
     func cancelInstall() async {}
     func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {}
     func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
-    func revokePairing(publicKey: String) async {}
+    func revokePairing(publicKey: String) async -> Bool { false }
     func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
     func submitWireCommand(_ text: String) async -> CommandResult {
         fatalError("the pairing route does not run commands")
@@ -868,7 +868,7 @@ private struct UpdateConsoleFacade: NodeConsoleFacade {
     func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {}
     func rotatePairing() async -> PairingOffer? { nil }
     func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
-    func revokePairing(publicKey: String) async {}
+    func revokePairing(publicKey: String) async -> Bool { false }
     func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
     func submitWireCommand(_ text: String) async -> CommandResult {
         fatalError("the update routes do not run commands")
@@ -1007,7 +1007,7 @@ private struct GeneratePairingFacade: NodeConsoleFacade {
         )
     }
     func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
-    func revokePairing(publicKey: String) async { box.note(publicKey) }
+    func revokePairing(publicKey: String) async -> Bool { box.note(publicKey); return true }
     func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
     func submitWireCommand(_ text: String) async -> CommandResult {
         fatalError("the pairing routes do not run commands")
@@ -1144,7 +1144,7 @@ private struct ConfigRouteFacade: NodeConsoleFacade {
     func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {}
     func rotatePairing() async -> PairingOffer? { nil }
     func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
-    func revokePairing(publicKey: String) async {}
+    func revokePairing(publicKey: String) async -> Bool { false }
     func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
     func submitWireCommand(_ text: String) async -> CommandResult {
         fatalError("the configuration routes do not run commands")
@@ -1276,7 +1276,7 @@ private struct CancelableEngineFacade: NodeConsoleFacade {
     func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {}
     func rotatePairing() async -> PairingOffer? { nil }
     func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
-    func revokePairing(publicKey: String) async {}
+    func revokePairing(publicKey: String) async -> Bool { false }
     func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
     func submitWireCommand(_ text: String) async -> CommandResult {
         fatalError("the engine routes do not run commands")
@@ -1369,7 +1369,7 @@ final class PipelineRouteFacade: NodeConsoleFacade, @unchecked Sendable {
     func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {}
     func rotatePairing() async -> PairingOffer? { nil }
     func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
-    func revokePairing(publicKey: String) async {}
+    func revokePairing(publicKey: String) async -> Bool { false }
     func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
     func submitWireCommand(_ text: String) async -> CommandResult {
         fatalError("the agent routes do not run commands")

@@ -443,6 +443,14 @@ public actor ToolRegistry {
 
     public func warning() -> String? { ledgerWarning }
 
+    public func isReadOnly() -> Bool { writesBlocked }
+
+    /// P4-10: the registration check set as a public dry-run seam. Same code
+    /// `register` runs; it validates a candidate without touching the ledger.
+    public static func registrationIssues(for descriptor: ToolDescriptor) -> [String] {
+        issues(in: descriptor)
+    }
+
     // MARK: Reads
 
     public func descriptor(id: String) -> ToolDescriptor? {

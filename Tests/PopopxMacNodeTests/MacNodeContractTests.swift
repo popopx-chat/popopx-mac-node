@@ -276,12 +276,25 @@ final class MacNodeContractTests: XCTestCase {
         // both POST-only and console-only), and the engine card's cancel route
         // (`/api/engine/cancel`, POST-only and console-only), and the P2 agent
         // pipeline's pair (`/api/agent/invoke` lease-authenticated,
-        // `/api/agent/approval` console-only, both POST-only), and the P3.1 mesh
+        // `/api/agent/approval` console-only, both POST-only), the P3.1 mesh
         // runtime's three routes (`/api/mesh/status` GET; `/api/mesh/control` and
-        // `/api/mesh/dispatch` POST-only).
+        // `/api/mesh/dispatch` POST-only), and the P4-01 agent workspace's four
+        // routes (`/api/agent/registry`, `/api/agent/grant`, `/api/agent/tasks`,
+        // `/api/agent/templates`, all POST-only and console-only), and the P4-02
+        // workflow surface's one route (`/api/workflow/control`, POST-only and
+        // console-only; steps reuse the agent pipeline), and the P4-03 engine
+        // history route (`/api/engine/history`, POST-only and console-only), and
+        // the P4-04 knowledge surface's two routes (`/api/knowledge/control` and
+        // `/api/knowledge/upload`, both POST-only and console-only), and the P4-07
+        // notification inbox (`/api/notifications/control`, POST-only), and the
+        // P4-08 backup surface (`/api/backup/control`, `/api/backup/create`, both
+        // POST-only), the P4-09 metrics control (`/api/metrics/control`,
+        // POST-only), and the P4-10 developer metadata surface
+        // (`/api/dev/tools`, POST-only; list + registration dry run only —
+        // plugin execution stays blocked).
         // The tool surface under `/v1/tools/` and the discovery prefix are matched by
         // prefix, not literal, so only their literal endpoints are counted here.
-        XCTAssertEqual(routes.count, 47)
+        XCTAssertEqual(routes.count, 60)
         for route in routes {
             XCTAssertTrue(route.hasPrefix("/"), route)
             XCTAssertFalse(route.contains(".."), route)
@@ -407,11 +420,14 @@ final class MacNodeContractTests: XCTestCase {
     /// it reports the gap instead of passing quietly.
     func testConsoleScriptParsesAsJavaScript() throws {
         let page = WEBConsoleHTML.document
-        guard let open = page.range(of: "<script>"),
+        // The CSP nonce rides the script tag as an attribute, so the locator
+        // takes the first tag opening and then the first `>` after it.
+        guard let open = page.range(of: "<script"),
+              let openEnd = page.range(of: ">", range: open.upperBound..<page.endIndex),
               let close = page.range(of: "</script>", options: .backwards) else {
             return XCTFail("the served document has no inline script to parse")
         }
-        let script = String(page[open.upperBound..<close.lowerBound])
+        let script = String(page[openEnd.upperBound..<close.lowerBound])
         XCTAssertGreaterThan(script.utf8.count, 100_000, "the slice is not the console body")
 
         // The GUI test host does not inherit a shell profile, so `PATH` alone is
@@ -1205,9 +1221,11 @@ final class MacNodeContractTests: XCTestCase {
         XCTAssertEqual(registry.components(separatedBy: "key:\"").count - 1, ModelAdmission.allCases.count)
     }
 
-    /// Every inline handler the model panel wires up must exist on the exported
-    /// object: a renamed function is a silent `undefined` in the browser, never a
-    /// build error, and the picker would simply stop responding.
+    /// Every delegated handler the model panel wires up must exist on the
+    /// exported object: a renamed function is a silent `undefined` in the
+    /// browser, never a build error, and the picker would simply stop
+    /// responding. ROUND_P4_2 moved the attributes from inline `onclick=` to
+    /// `data-ppx-*` so the CSP can ban inline attributes outright.
     func testInlineConsoleHandlersExistOnTheExportedObject() throws {
         let document = WEBConsoleHTML.document
         guard let start = document.range(of: "var PPX = {"),
@@ -1216,7 +1234,7 @@ final class MacNodeContractTests: XCTestCase {
         }
         let exports = String(document[start.lowerBound..<end.lowerBound])
         var checked = 0
-        for attribute in ["onclick=\"PPX.", "onchange=\"PPX."] {
+        for attribute in ["data-ppx-click=\"PPX.", "data-ppx-change=\"PPX."] {
             for chunk in document.components(separatedBy: attribute).dropFirst() {
                 let name = chunk.prefix { $0.isLetter || $0.isNumber }
                 checked += 1
@@ -1228,8 +1246,12 @@ final class MacNodeContractTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(checked, 10, "the handler census found almost nothing; the attributes changed spelling")
-        XCTAssertTrue(document.contains("onchange=\"PPX.modelPick()\""), "no model picker handler")
-        XCTAssertTrue(document.contains("onclick=\"PPX.modelCopy()\""), "no pull-command copy handler")
+        XCTAssertTrue(document.contains("data-ppx-change=\"PPX.modelPick()\""), "no model picker handler")
+        XCTAssertTrue(document.contains("data-ppx-click=\"PPX.modelCopy()\""), "no pull-command copy handler")
+        for banned in ["onclick=\"PPX.", "onchange=\"PPX."] {
+            XCTAssertFalse(document.contains(banned),
+                           "an inline handler cannot run under script-src-attr 'none': \(banned)")
+        }
     }
 
     /// A Traditional reader gets the model notes too: the `zhHant` column is the
@@ -1743,7 +1765,7 @@ final class MacNodeContractTests: XCTestCase {
 
         XCTAssertEqual(english.levelTwoCount, 12, "the document has twelve top-level sections (P3 added the Edge Compute Mesh section)")
         XCTAssertEqual(english.levelTwoCount, chinese.levelTwoCount, "one README gained or lost a section")
-        XCTAssertEqual(english.levelThreeCount, 11, "one build guide, the daemon install guide, the optional-model note, plus eight self-audit checks")
+        XCTAssertEqual(english.levelThreeCount, 12, "one build guide, the daemon install guide, the optional-model note, the schedule-boundary note, plus eight self-audit checks")
         XCTAssertEqual(english.levelThreeCount, chinese.levelThreeCount, "the audit guide no longer mirrors")
         XCTAssertEqual(english.fenceCount, chinese.fenceCount, "the two documents no longer show the same commands")
         XCTAssertEqual(english.tableRowCount, chinese.tableRowCount, "the tables must keep the same rows")

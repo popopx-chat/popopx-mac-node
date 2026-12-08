@@ -412,6 +412,51 @@ extension TenBusinessEngines {
         return "in \(hours) h \(minutes) min"
     }
 
+    // MARK: - P4-F09: the scheduler the 「按计划」 action claimed
+
+    /// The due predicate, pure and testable: the engine is switched on, at
+    /// least one feed is configured, the fire window is open, and no bulletin
+    /// has gone out today. The broadcast itself re-checks the window and the
+    /// same-day bookmark; this predicate only decides whether a tick is worth
+    /// starting (and keeps an empty-window tick from minting a failed receipt
+    /// every 60 seconds).
+    func morningScheduledDue(now: Date, document: NodeSettings, calendar: Calendar) -> Bool {
+        guard document.isEnabled(.morningTv), !document.morningTv.feeds.isEmpty else { return false }
+        guard morningWindowOpen(at: now, config: document.morningTv, calendar: calendar) else { return false }
+        if let last = document.morningTv.lastBroadcastAt, calendar.isDate(last, inSameDayAs: now) {
+            return false
+        }
+        return true
+    }
+
+    /// One scheduler tick: runs the real 「按计划」 broadcast when due, nil when
+    /// not. The composition root's app tick calls this every minute; the
+    /// runner is injectable so tests can prove the trigger without network or
+    /// ffmpeg. The real path writes `lastBroadcastAt` when it produces the
+    /// bulletin, which is what makes the next same-day tick a no-op.
+    public func morningScheduledTick(
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        broadcast: (@Sendable () async -> CommandResult)? = nil
+    ) async -> CommandResult? {
+        await bootstrap()
+        let document = await settings.current()
+        guard morningScheduledDue(now: now, document: document, calendar: calendar) else { return nil }
+        let executionID = UUID()
+        return await tracked(
+            .morningTv,
+            action: "scheduled",
+            commandID: nil,
+            origin: .scheduler,
+            executionID: executionID
+        ) {
+            if let broadcast {
+                return await broadcast()
+            }
+            return await self.morningBroadcast(payload: .object([:]), commandID: nil, forced: false)
+        }
+    }
+
     func morningScriptSystem(_ language: ConsoleLanguage) -> String {
         Self.systemTemplate(
             language,

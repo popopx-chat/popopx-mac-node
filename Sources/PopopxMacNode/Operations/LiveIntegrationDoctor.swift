@@ -350,4 +350,21 @@ public extension LiveIntegrationDoctor {
             return failed ? .failed(parts.joined(separator: " · ")) : .ok(parts.joined(separator: " · "))
         }
     }
+
+    /// R-55: whether the console security audit's rows are actually reaching
+    /// disk. `status` returns nil when no audit sink is assembled — reported as
+    /// skipped, never as OK.
+    static func consoleSecurityAuditProbe(
+        status: @escaping @Sendable () async -> LocalWebConsoleServer.WEBConsoleSecurityAudit?
+    ) -> DoctorProbe {
+        DoctorProbe(id: "console_security_audit", title: "安全审计写入 / Security audit sink") {
+            guard let audit = await status() else {
+                return .skipped("控制台安全审计未装配 / no console audit sink")
+            }
+            guard audit.failures > 0 else {
+                return .ok("审计行均已写入 logs/console-security.jsonl / audit rows reach disk")
+            }
+            return .failed("审计写入失败 \(audit.failures) 次，请检查磁盘与权限（logs/console-security.jsonl）/ \(audit.failures) failed writes — check disk and permissions · \(audit.lastError)")
+        }
+    }
 }

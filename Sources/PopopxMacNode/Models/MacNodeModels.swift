@@ -3061,7 +3061,7 @@ public struct TimelockEnvelope: Codable, Sendable, Equatable {
 
 /// Everything the browser console subscribes to on `GET /api/events`.
 public struct ConsoleEvent: Codable, Sendable, Equatable {
-    public enum Channel: String, Codable, Sendable {
+    public enum Channel: String, Codable, Sendable, CaseIterable {
         case install
         case pairing
         case engine
@@ -3496,6 +3496,10 @@ public enum AppPaths {
     /// command — command id, namespace, action, verified flag, payload digest.
     /// Payload bodies never reach this file.
     public static var gatewayRequestAuditFile: URL { logs.appendingPathComponent("gateway-requests.jsonl") }
+    /// R4 console security trace: one JSONL row per refused protocol upgrade
+    /// (and any future console security verdict). No credentials — a path
+    /// digest and the verdict only.
+    public static var consoleSecurityAuditFile: URL { logs.appendingPathComponent("console-security.jsonl") }
     /// The compute ledger: the last 64 signed erasure receipts. No file bodies,
     /// no prompts, no token values — a receipt names a task and a digest.
     public static var computeLedgerFile: URL { ledger.appendingPathComponent("compute.json") }
@@ -3529,6 +3533,30 @@ public enum AppPaths {
     public static var agentIdempotencyLedgerFile: URL { ledger.appendingPathComponent("agent-idempotency.json") }
     /// P2 task ledger: the lifecycle records behind every invocation.
     public static var agentTaskLedgerFile: URL { ledger.appendingPathComponent("agent-tasks.json") }
+    /// R3 approval ledger: request/decision/receipt/audit history in SQLite
+    /// (0600 under a 0700 directory). Leftover pending requests and unconsumed
+    /// receipts are invalidated on every boot — the file records that a stale
+    /// one-time approval must never be trusted, it does not preserve one.
+    public static var agentApprovalLedgerFile: URL { ledger.appendingPathComponent("agent-approvals.sqlite3") }
+    /// P4-02 automation workflows: definitions (with the scheduler bookmark)
+    /// and run checkpoints. Neither document ever carries a lease token.
+    public static var workflows: URL { root.appendingPathComponent("workflows", isDirectory: true) }
+    public static var workflowDefinitionsFile: URL { workflows.appendingPathComponent("definitions.json") }
+    public static var workflowRunsFile: URL { workflows.appendingPathComponent("runs.json") }
+    /// P4-04 knowledge base: collections, documents and their chunks in one
+    /// hardened ledger. Everything stays on this Mac — no embedding service.
+    public static var knowledge: URL { root.appendingPathComponent("knowledge", isDirectory: true) }
+    public static var knowledgeLedgerFile: URL { knowledge.appendingPathComponent("documents.json") }
+    /// P4-07 local notifications: settings and the bounded inbox. Records
+    /// carry the rendered console line and a delivery outcome — never an
+    /// event payload.
+    public static var notificationsFile: URL { ledger.appendingPathComponent("notifications.json") }
+    /// P4-08 backups: one document per snapshot, written by `NodeBackupService`.
+    /// Restore names a file here instead of shipping bytes through HTTP.
+    public static var backups: URL { root.appendingPathComponent("backups", isDirectory: true) }
+    /// P4-09 metrics: cumulative counters and gauge samples. Numbers only —
+    /// no ids, no paths, no message text.
+    public static var metricsFile: URL { ledger.appendingPathComponent("metrics.json") }
     /// HMAC key for one-shot approvals — a sensor capture or an out-of-scope
     /// resource access. Separate from the compute and privacy keys so a leaked
     /// receipt from one domain can never validate another.
@@ -3559,7 +3587,7 @@ public enum AppPaths {
             root, engines, ltxWorkspace, weights, logs, config, vault, sealed,
             pairing, popopx, outbox, sandboxes, ledger, output, quarantine,
             updates, updateStaging, discover, compute, computeWorkspaces,
-            cctv, cctvWorkspaces
+            cctv, cctvWorkspaces, backups
         ]
         for url in directories {
             try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
@@ -4300,7 +4328,8 @@ public protocol NodeSignaling: Sendable {
     /// nil when there is no offer or the envelope could not be rendered.
     func pairingSVG() async -> String?
     func pairedDevices() async -> [PairedDevice]
-    func revokeDevice(publicKey: String) async
+    /// `true` only when a live device was revoked and the revocation persisted.
+    func revokeDevice(publicKey: String) async -> Bool
     func incomingCommands() -> AsyncStream<NodeCommand>
     func deliver(_ result: CommandResult, to serviceId: String) async -> Bool
 }
@@ -4420,6 +4449,289 @@ public struct AgentApprovalControlReport: Codable, Sendable, Equatable {
     }
 }
 
+// MARK: - Agent workspace console surface (P4-01)
+
+/// One agent record as the management page reads it. `grantCount` is derived
+/// live from the registry; nothing here is writable from the page.
+public struct AgentRegistryEntry: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var version: String
+    public var status: String
+    public var registeredAt: Date
+    public var suspendedReason: String?
+    public var revokedAt: Date?
+    public var capabilityVersion: Int
+    public var grantCount: Int
+
+    public init(
+        id: String, name: String, version: String, status: String,
+        registeredAt: Date, suspendedReason: String? = nil, revokedAt: Date? = nil,
+        capabilityVersion: Int, grantCount: Int
+    ) {
+        self.id = id
+        self.name = name
+        self.version = version
+        self.status = status
+        self.registeredAt = registeredAt
+        self.suspendedReason = suspendedReason
+        self.revokedAt = revokedAt
+        self.capabilityVersion = capabilityVersion
+        self.grantCount = grantCount
+    }
+}
+
+/// `verb`: `list`, `register`, `suspend`, `activate`, `revoke`.
+public struct AgentRegistryRequest: Codable, Sendable, Equatable {
+    public var verb: String
+    public var agentId: String?
+    public var name: String?
+    public var reason: String?
+
+    public init(verb: String, agentId: String? = nil, name: String? = nil, reason: String? = nil) {
+        self.verb = verb
+        self.agentId = agentId
+        self.name = name
+        self.reason = reason
+    }
+}
+
+public struct AgentRegistryReport: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var verb: String
+    public var detail: String
+    public var agents: [AgentRegistryEntry]
+
+    public init(ok: Bool, verb: String, detail: String, agents: [AgentRegistryEntry]) {
+        self.ok = ok
+        self.verb = verb
+        self.detail = detail
+        self.agents = agents
+    }
+}
+
+/// One capability grant as the page reads it. The evaluator still consults the
+/// live registry; this entry is a projection, never an authority.
+public struct AgentGrantEntry: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var agentID: String
+    public var deviceFingerprint: String
+    public var leaseID: String
+    public var capabilityVersion: Int
+    public var engines: [String]
+    public var tools: [String]
+    public var operations: [String]
+    public var maxRunsPerHour: Int
+    public var maxRuntimeSeconds: Int
+    public var maxPayloadBytes: Int
+    public var requiresOwnerApprovalFor: [String]
+    public var issuedAt: Date
+    public var expiresAt: Date?
+    public var revokedAt: Date?
+
+    public init(
+        id: String, agentID: String, deviceFingerprint: String, leaseID: String,
+        capabilityVersion: Int, engines: [String], tools: [String], operations: [String],
+        maxRunsPerHour: Int, maxRuntimeSeconds: Int, maxPayloadBytes: Int,
+        requiresOwnerApprovalFor: [String], issuedAt: Date,
+        expiresAt: Date? = nil, revokedAt: Date? = nil
+    ) {
+        self.id = id
+        self.agentID = agentID
+        self.deviceFingerprint = deviceFingerprint
+        self.leaseID = leaseID
+        self.capabilityVersion = capabilityVersion
+        self.engines = engines
+        self.tools = tools
+        self.operations = operations
+        self.maxRunsPerHour = maxRunsPerHour
+        self.maxRuntimeSeconds = maxRuntimeSeconds
+        self.maxPayloadBytes = maxPayloadBytes
+        self.requiresOwnerApprovalFor = requiresOwnerApprovalFor
+        self.issuedAt = issuedAt
+        self.expiresAt = expiresAt
+        self.revokedAt = revokedAt
+    }
+}
+
+/// `verb`: `list`, `issue`, `revoke`. `issue` requires `agentId`,
+/// `deviceFingerprint`, `leaseId` and at least one engine or tool. Engines are
+/// raw `EngineKind` values; tools must already be registered and available.
+public struct AgentGrantRequest: Codable, Sendable, Equatable {
+    public var verb: String
+    public var grantId: String?
+    public var agentId: String?
+    public var deviceFingerprint: String?
+    public var leaseId: String?
+    public var engines: [String]?
+    public var tools: [String]?
+    public var maxRunsPerHour: Int?
+    public var maxRuntimeSeconds: Int?
+    public var maxPayloadBytes: Int?
+    /// 1…8760. nil means the grant does not expire on its own.
+    public var expiresInHours: Int?
+
+    public init(
+        verb: String, grantId: String? = nil, agentId: String? = nil,
+        deviceFingerprint: String? = nil, leaseId: String? = nil,
+        engines: [String]? = nil, tools: [String]? = nil,
+        maxRunsPerHour: Int? = nil, maxRuntimeSeconds: Int? = nil,
+        maxPayloadBytes: Int? = nil, expiresInHours: Int? = nil
+    ) {
+        self.verb = verb
+        self.grantId = grantId
+        self.agentId = agentId
+        self.deviceFingerprint = deviceFingerprint
+        self.leaseId = leaseId
+        self.engines = engines
+        self.tools = tools
+        self.maxRunsPerHour = maxRunsPerHour
+        self.maxRuntimeSeconds = maxRuntimeSeconds
+        self.maxPayloadBytes = maxPayloadBytes
+        self.expiresInHours = expiresInHours
+    }
+}
+
+public struct AgentGrantReport: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var verb: String
+    public var detail: String
+    public var grants: [AgentGrantEntry]
+
+    public init(ok: Bool, verb: String, detail: String, grants: [AgentGrantEntry]) {
+        self.ok = ok
+        self.verb = verb
+        self.detail = detail
+        self.grants = grants
+    }
+}
+
+/// One row of the Task Center. `needsAttention` marks a non-terminal task
+/// created before this process assembled the pipeline: the process that ran it
+/// is gone, and recovery is an explicit operator decision (R-39).
+public struct AgentTaskEntry: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var requestID: String
+    public var agentID: String
+    public var toolID: String
+    public var engine: String?
+    public var state: String
+    public var createdAt: Date
+    public var startedAt: Date?
+    public var finishedAt: Date?
+    public var failureReason: String?
+    public var approvalRequestID: String?
+    public var idempotencyKey: String?
+    public var executionID: String?
+    public var needsAttention: Bool
+
+    public init(
+        id: String, requestID: String, agentID: String, toolID: String, engine: String?,
+        state: String, createdAt: Date, startedAt: Date? = nil, finishedAt: Date? = nil,
+        failureReason: String? = nil, approvalRequestID: String? = nil,
+        idempotencyKey: String? = nil, executionID: String? = nil, needsAttention: Bool
+    ) {
+        self.id = id
+        self.requestID = requestID
+        self.agentID = agentID
+        self.toolID = toolID
+        self.engine = engine
+        self.state = state
+        self.createdAt = createdAt
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.failureReason = failureReason
+        self.approvalRequestID = approvalRequestID
+        self.idempotencyKey = idempotencyKey
+        self.executionID = executionID
+        self.needsAttention = needsAttention
+    }
+
+    /// `needsAttention` is true only when a task is still non-terminal but was
+    /// created before this process built the pipeline: its executor is gone,
+    /// and recovery is an explicit operator decision (R-39), never a silent
+    /// re-label.
+    public init(record: AgentTaskRecord, bootAt: Date) {
+        self.init(
+            id: record.id,
+            requestID: record.requestID,
+            agentID: record.agentID,
+            toolID: record.toolID,
+            engine: record.engine,
+            state: record.state.rawValue,
+            createdAt: record.createdAt,
+            startedAt: record.startedAt,
+            finishedAt: record.finishedAt,
+            failureReason: record.failureReason,
+            approvalRequestID: record.approvalRequestID,
+            idempotencyKey: record.idempotencyKey,
+            executionID: record.executionID,
+            needsAttention: !record.state.isTerminal && record.createdAt < bootAt
+        )
+    }
+}
+
+public struct AgentTaskCenterRequest: Codable, Sendable, Equatable {
+    public var verb: String
+    public var limit: Int?
+    public var agentId: String?
+
+    public init(verb: String = "list", limit: Int? = nil, agentId: String? = nil) {
+        self.verb = verb
+        self.limit = limit
+        self.agentId = agentId
+    }
+}
+
+public struct AgentTaskCenterReport: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var verb: String
+    public var detail: String
+    public var tasks: [AgentTaskEntry]
+
+    public init(ok: Bool, verb: String, detail: String, tasks: [AgentTaskEntry]) {
+        self.ok = ok
+        self.verb = verb
+        self.detail = detail
+        self.tasks = tasks
+    }
+}
+
+/// One P4-01 template: a registered tool, its engine, safe default arguments
+/// and the argument names the operator must fill. A template is a form, not an
+/// authority — execution still passes every capability/approval gate.
+public struct AgentTaskTemplate: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var titleZh: String
+    public var titleEn: String
+    public var toolID: String
+    public var engine: String
+    public var summaryZh: String
+    public var summaryEn: String
+    public var defaultArguments: [String: JSONValue]
+    public var requiredArguments: [String]
+    /// `readOnly` or `sensitive`. No template binds a destructive tool.
+    public var risk: String
+
+    public init(
+        id: String, titleZh: String, titleEn: String, toolID: String, engine: String,
+        summaryZh: String, summaryEn: String,
+        defaultArguments: [String: JSONValue] = [:], requiredArguments: [String] = [],
+        risk: String
+    ) {
+        self.id = id
+        self.titleZh = titleZh
+        self.titleEn = titleEn
+        self.toolID = toolID
+        self.engine = engine
+        self.summaryZh = summaryZh
+        self.summaryEn = summaryEn
+        self.defaultArguments = defaultArguments
+        self.requiredArguments = requiredArguments
+        self.risk = risk
+    }
+}
+
 /// Everything the web console may call. Implemented by the composition root in
 /// the menu-bar target so that the console never imports a concrete engine.
 public protocol NodeConsoleFacade: Sendable {
@@ -4427,6 +4739,11 @@ public protocol NodeConsoleFacade: Sendable {
     func events() -> AsyncStream<ConsoleEvent>
     func startInstall() async
     func cancelInstall() async
+    /// Post-request installer state, read immediately after `startInstall` /
+    /// `cancelInstall` so those routes answer with what the node is actually
+    /// doing instead of a fixed ack. A facade without an installer reports
+    /// idle — nothing is running — rather than letting the route imply a start.
+    func installStatus() async -> InstallState
     func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async
     func rotatePairing() async -> PairingOffer?
     /// One click on 「生成一次性配对二维码」: retires the standing offer, mints a
@@ -4434,7 +4751,11 @@ public protocol NodeConsoleFacade: Sendable {
     /// could not be produced; a nil `svg` still carries a usable offer.
     func generatePairing() async -> PairingGeneration?
     func pairingQR(pixelSize: Int) async -> QRAsset?
-    func revokePairing(publicKey: String) async
+    /// Revokes one paired device. `true` only when this call moved a live,
+    /// persisted device onto the revoked list; an unknown key, an already
+    /// revoked row or a failed persist answer `false` so the console can say
+    /// nothing was revoked instead of claiming a fixed success.
+    func revokePairing(publicKey: String) async -> Bool
     func updateSettings(_ settings: NodeSettings) async -> NodeSettings
     func submitWireCommand(_ text: String) async -> CommandResult
     func invokeEngine(_ kind: EngineKind, action: String, payload: [String: JSONValue]) async -> CommandResult
@@ -4545,6 +4866,46 @@ public protocol NodeConsoleFacade: Sendable {
     func agentInvoke(_ request: AgentPipelineInvokeRequest) async -> Result<AgentPipelineInvokeReport, AgentPipelineError>
     /// The owner's pending-approval surface: `list`, `approve` or `deny`.
     func agentApprovalControl(_ request: AgentApprovalControlRequest) async -> AgentApprovalControlReport
+    /// P4-01 agent management: `list`, `register`, `suspend`, `activate`,
+    /// `revoke`. Only the owner reaches this — an agent has no console token.
+    func agentRegistryControl(_ request: AgentRegistryRequest) async -> AgentRegistryReport
+    /// P4-01 capability grants: `list`, `issue`, `revoke`. Issuance validates
+    /// engines/tools against the live catalog and registry before writing.
+    func agentGrantControl(_ request: AgentGrantRequest) async -> AgentGrantReport
+    /// P4-01 Task Center: the read-only projection over `AgentTaskStore`.
+    func agentTaskCenter(_ request: AgentTaskCenterRequest) async -> AgentTaskCenterReport
+    /// P4-01 templates: the catalog intersected with currently registered tools.
+    func agentTemplateList() async -> [AgentTaskTemplate]
+    /// P4-02 agent workspaces' second half: `list`, `save`, `delete`, `run`,
+    /// `resume`, `cancel` over the workflow store and coordinator. Execution
+    /// identity (agent + fingerprint + lease token) travels in the request and
+    /// is never persisted; every step still passes the full pipeline.
+    func workflowControl(_ request: WorkflowControlRequest) async -> WorkflowControlReport
+    /// P4-04 knowledge base: `list`, `createCollection`, `import`,
+    /// `importFolder`, `search`, `remove`, `erase` over the local store.
+    /// Everything stays on this Mac; hits are untrusted data, never directives.
+    func knowledgeControl(_ request: KnowledgeControlRequest) async -> KnowledgeControlReport
+    /// P4-04 single-file import: raw bytes with `?collection=&filename=` from
+    /// the route. Text/PDF only; the size cap is enforced before any parsing.
+    func knowledgeUpload(collectionID: String, filename: String, data: Data) async -> KnowledgeControlReport
+    /// P4-03: the content-free execution history of direct engine calls. Read
+    /// only; identity fields are a caller label and a hashed key prefix, never
+    /// the payload or the result text.
+    func engineHistory(engine: EngineKind?, limit: Int) async -> EngineHistoryReport
+    /// P4-07: local notification settings and inbox over `NodeNotificationCenter`.
+    func notificationsControl(_ request: NotificationControlRequest) async -> NotificationControlReport
+    /// P4-08: backup snapshots — `list`, `verify`, `restore`, `erase` over
+    /// `NodeBackupService`. Restore is all-or-nothing and reports `requiresRestart`.
+    func backupControl(_ request: BackupControlRequest) async -> BackupControlReport
+    /// P4-08: writes one fresh snapshot into `backups/` and answers with its
+    /// manifest — the bytes stay on this Mac; the page never receives them.
+    func backupCreate() async -> BackupControlReport
+    /// P4-09: the local metrics card — `status` and `reset`. Numbers only.
+    func metricsControl(_ request: MetricsControlRequest) async -> MetricsControlReport
+    /// P4-10: the developer metadata surface — `list` the registered tool
+    /// catalog and `verify` a candidate descriptor as a dry run. Registration
+    /// stays in-process; plugin execution stays blocked (R-36).
+    func toolCatalogControl(_ request: ToolCatalogRequest) async -> ToolCatalogReport
     /// The gate an external Agent Host's `/api/engine/invoke` must pass: the
     /// lease must exist, be live, and allow-listed for the engine. A failure is
     /// answered with HTTP 403 by the server.
@@ -4601,6 +4962,11 @@ public enum MeshSurfaceFailure: Error, Equatable, Sendable, NodeStructuredError 
 public extension NodeConsoleFacade {
     /// Convenience overload: the console always asks for a 512 px QR.
     func pairingQR() async -> QRAsset? { await pairingQR(pixelSize: 512) }
+
+    /// No installer assembled means nothing is running, which is exactly what
+    /// an idle state says; the install ack then reads ok=false instead of a
+    /// fabricated success.
+    func installStatus() async -> InstallState { InstallState() }
 
     /// A facade without a signing bridge cannot mint; nil becomes the same 409
     /// `noPairingOffer` the rotate route raises. `NodeConsole` overrides it.
@@ -4825,6 +5191,77 @@ public extension NodeConsoleFacade {
         )
     }
 
+    func agentRegistryControl(_ request: AgentRegistryRequest) async -> AgentRegistryReport {
+        AgentRegistryReport(
+            ok: false,
+            verb: request.verb,
+            detail: "本节点未装配 Agent 管线 / the agent pipeline is not assembled",
+            agents: []
+        )
+    }
+
+    func agentGrantControl(_ request: AgentGrantRequest) async -> AgentGrantReport {
+        AgentGrantReport(
+            ok: false,
+            verb: request.verb,
+            detail: "本节点未装配 Agent 管线 / the agent pipeline is not assembled",
+            grants: []
+        )
+    }
+
+    func agentTaskCenter(_ request: AgentTaskCenterRequest) async -> AgentTaskCenterReport {
+        AgentTaskCenterReport(
+            ok: false,
+            verb: request.verb,
+            detail: "本节点未装配 Agent 管线 / the agent pipeline is not assembled",
+            tasks: []
+        )
+    }
+
+    func agentTemplateList() async -> [AgentTaskTemplate] {
+        []
+    }
+
+    func workflowControl(_ request: WorkflowControlRequest) async -> WorkflowControlReport {
+        WorkflowControlReport(
+            ok: false,
+            verb: request.verb,
+            detail: "本节点未装配工作流协调器 / the workflow coordinator is not assembled"
+        )
+    }
+
+    func knowledgeControl(_ request: KnowledgeControlRequest) async -> KnowledgeControlReport {
+        KnowledgeControlReport.unavailable(verb: request.verb)
+    }
+
+    func knowledgeUpload(collectionID: String, filename: String, data: Data) async -> KnowledgeControlReport {
+        KnowledgeControlReport.unavailable(verb: "import")
+    }
+
+    func engineHistory(engine: EngineKind?, limit: Int) async -> EngineHistoryReport {
+        EngineHistoryReport.unavailable
+    }
+
+    func notificationsControl(_ request: NotificationControlRequest) async -> NotificationControlReport {
+        NotificationControlReport.unavailable(verb: request.verb)
+    }
+
+    func backupControl(_ request: BackupControlRequest) async -> BackupControlReport {
+        BackupControlReport.unavailable(verb: request.verb)
+    }
+
+    func backupCreate() async -> BackupControlReport {
+        BackupControlReport.unavailable(verb: "create")
+    }
+
+    func metricsControl(_ request: MetricsControlRequest) async -> MetricsControlReport {
+        MetricsControlReport.unavailable(verb: request.verb)
+    }
+
+    func toolCatalogControl(_ request: ToolCatalogRequest) async -> ToolCatalogReport {
+        ToolCatalogReport.unavailable(verb: request.verb)
+    }
+
     /// No manager means no lease can be valid; a fake never hand-waves one through.
     func agentLeaseAuthorize(token: String, engine: EngineKind) async -> Result<AgentLeaseRow, AgentLeaseError> {
         .failure(.unknownToken)
@@ -5018,6 +5455,30 @@ public enum ConsoleRoute {
     /// (`list`, `approve`, `deny`). The receipt is stored inside the gate and
     /// redeemed by the requester on its next invoke; it never travels to the page.
     public static let agentApproval = "/api/agent/approval"
+    /// Console-only (P4-01): agent records — list, register, suspend, activate,
+    /// revoke. Registration is the operator's act; an agent has no path here.
+    public static let agentRegistry = "/api/agent/registry"
+    /// Console-only (P4-01): capability grants — list, issue, revoke. Issuing a
+    /// grant is the only way an agent becomes executable, and it is audited.
+    public static let agentGrant = "/api/agent/grant"
+    /// Console-only (P4-01): the Task Center read model over the persisted
+    /// `AgentTaskStore`; no mutation verbs exist on this route.
+    public static let agentTasks = "/api/agent/tasks"
+    /// Console-only (P4-01): the ten task templates and their tool bindings.
+    public static let agentTemplates = "/api/agent/templates"
+    /// Console-only (P4-02): automation workflows — `list`, `save`, `delete`,
+    /// `run`, `resume`, `cancel`. Steps execute as `AgentTask`s through the
+    /// same pipeline; a run parks at `awaitingIdentity` until the owner
+    /// supplies a live lease, because no token is ever persisted.
+    public static let workflowControl = "/api/workflow/control"
+    /// Console-only (P4-04): the local knowledge base — `list`, `createCollection`,
+    /// `import`, `importFolder`, `search`, `remove`, `erase`. Search is local
+    /// TF·IDF over stored chunks; there is no embedding service and no network.
+    public static let knowledgeControl = "/api/knowledge/control"
+    /// Console-only (P4-04): one file upload for a collection. The raw bytes are
+    /// the body; `?collection=` and `?filename=` name the target. Text and PDF
+    /// only, size-bounded before parsing.
+    public static let knowledgeUpload = "/api/knowledge/upload"
     /// Console-only: the one-click local-model self-check and the on-device
     /// benchmark. The run is loopback-only (`127.0.0.1:11434`).
     public static let hardwareBenchControl = "/api/hardware/bench"
@@ -5032,6 +5493,27 @@ public enum ConsoleRoute {
     /// caller supplied at invoke time. The registry is node-wide, so a fresh
     /// request can reach a run started through any handle.
     public static let engineCancel = "/api/engine/cancel"
+    /// Console-only (P4-03): the content-free execution history of direct
+    /// engine calls — identity, outcome, duration, nothing the engine said.
+    public static let engineHistory = "/api/engine/history"
+    /// Console-only (P4-07): local notification settings and inbox —
+    /// `list`, `setEnabled`, `mute`, `unmute`, `retention`, `clear`, `test`.
+    /// Delivery is `UserNotifications` on this Mac; there is no remote push.
+    public static let notificationsControl = "/api/notifications/control"
+    /// Console-only (P4-08): backup snapshots of the node's ledgers and
+    /// secret-free configuration — `list`, `verify`, `restore`, `erase`.
+    /// Restore names a file from `backups/` and reports `requiresRestart`.
+    public static let backupControl = "/api/backup/control"
+    /// Console-only (P4-08): writes one fresh snapshot and answers with its
+    /// manifest and name. A separate POST because it spends disk state.
+    public static let backupCreate = "/api/backup/create"
+    /// Console-only (P4-09): the local metrics card — `status` and `reset`.
+    /// Counters are numbers only: no ids, no paths, no message text.
+    public static let metricsControl = "/api/metrics/control"
+    /// Console-only (P4-10): developer metadata — `list` the registered tool
+    /// catalog and `verify` a candidate descriptor without registering it.
+    /// Plugin execution stays blocked (R-36); this route never executes.
+    public static let toolCatalog = "/api/dev/tools"
 
     // MARK: Mesh runtime (P3.1 / R-51)
     //
@@ -5074,7 +5556,13 @@ public enum ConsoleRoute {
         modelControl, computeControl, delistdControl,
         cctvqlControl, externalIMControl, deviceRegistryControl, resourcePolicyControl,
         agentLeaseControl, agentInvoke, agentApproval,
+        agentRegistry, agentGrant, agentTasks, agentTemplates,
+        workflowControl,
+        knowledgeControl, knowledgeUpload,
         hardwareBenchControl, configExport, configImport, engineCancel,
+        engineHistory,
+        notificationsControl, backupControl, backupCreate, metricsControl,
+        toolCatalog,
         meshStatus, meshControl, meshDispatch
     ]
 

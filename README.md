@@ -180,6 +180,10 @@ The rule at the top of the diagram is the whole point of this project: **there i
 
 Data root: `~/Library/Application Support/PopopxMacNode/`
 
+### Scheduled workflows don't run unattended
+
+A schedule trigger only **creates** a workflow run in the `awaitingIdentity` state. Nothing executes until the owner supplies a valid Agent, the device fingerprint and a lease token; the node deliberately keeps no long-lived unattended background credential. "Scheduled" means "queued for the owner", never "runs by itself overnight".
+
 ---
 
 ## The 10 Sovereign Engines

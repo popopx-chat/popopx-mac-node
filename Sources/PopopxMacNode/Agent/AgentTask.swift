@@ -125,11 +125,26 @@ public actor AgentTaskStore {
 
     private let ledger: AgentJSONLedger<LedgerState>
     private let clock: @Sendable () -> Date
+    /// P4-09: optional counter tap. Telemetry must never fail a task, so the
+    /// tap is fire-and-forget and the store works exactly the same without it.
+    private let metrics: NodeMetricsTapping?
     private var tasks: [AgentTaskRecord]
     private var writesBlocked: Bool
     private let ledgerWarning: String?
+    /// P4-08/F05: how many non-terminal tasks were closed as orphans when this
+    /// store opened. Zero in a clean boot.
+    private let reconciledCount: Int
 
-    public init(ledgerURL: URL, now: @escaping @Sendable () -> Date = { Date() }) {
+    /// `reconcileOnBoot` is opt-in. A non-terminal task in a freshly loaded
+    /// ledger belongs to a process that is gone; leaving it active would let
+    /// the Task Center show a run that can never settle. With the flag every
+    /// orphan becomes `failed` with the reason spelled out, in one persist.
+    public init(
+        ledgerURL: URL,
+        metrics: NodeMetricsTapping? = nil,
+        reconcileOnBoot: Bool = false,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
         let ledger = AgentJSONLedger<LedgerState>(
             url: ledgerURL,
             schemaVersion: 1,
@@ -137,13 +152,43 @@ public actor AgentTaskStore {
         )
         self.ledger = ledger
         self.clock = now
+        self.metrics = metrics
         let loaded = ledger.load()
-        self.tasks = loaded.state.tasks
+        var resolvedTasks = loaded.state.tasks
+        var reconciled = 0
+        if reconcileOnBoot, !loaded.readOnly {
+            let now = clock()
+            for index in resolvedTasks.indices where !resolvedTasks[index].state.isTerminal {
+                resolvedTasks[index].state = .failed
+                resolvedTasks[index].updatedAt = now
+                resolvedTasks[index].finishedAt = now
+                resolvedTasks[index].failureReason =
+                    "进程重启：任务在结算前失去执行进程 / the process restarted before the task settled"
+                resolvedTasks[index].progress.append(AgentTaskProgressEvent(
+                    at: now, state: .failed, note: "reconciled on boot"))
+                if resolvedTasks[index].progress.count > Self.progressLimit {
+                    resolvedTasks[index].progress.removeFirst(
+                        resolvedTasks[index].progress.count - Self.progressLimit)
+                }
+                reconciled += 1
+            }
+            if reconciled > 0, (try? ledger.save(LedgerState(tasks: resolvedTasks))) == nil {
+                resolvedTasks = loaded.state.tasks
+                reconciled = 0
+            }
+        }
+        self.tasks = resolvedTasks
         self.writesBlocked = loaded.readOnly
         self.ledgerWarning = loaded.warning
+        self.reconciledCount = reconciled
+        if reconciled > 0 {
+            for _ in 0..<reconciled { metrics?.recordTaskFailed() }
+        }
     }
 
     public func warning() -> String? { ledgerWarning }
+
+    public func reconciledOnBootCount() -> Int { reconciledCount }
 
     // MARK: Reads
 
@@ -163,6 +208,19 @@ public actor AgentTaskStore {
 
     public func recent(limit: Int = 50) -> [AgentTaskRecord] {
         Array(tasks.suffix(max(0, limit)))
+    }
+
+    /// The `runsInLastHour` input for capability evaluation: tasks for this
+    /// agent created within the rolling 3600 s window. The caller's own task is
+    /// excluded — an approval retry resumes one run and must not consume the
+    /// budget twice. Persisted records are the source, so the budget survives
+    /// a restart. Retention caps the count at `taskLimit`, which is far above
+    /// any sane `maxRunsPerHour`.
+    public func runsInLastHour(agentID: String, excludingRequestID: String? = nil, now: Date? = nil) -> Int {
+        let cutoff = (now ?? clock()).addingTimeInterval(-3600)
+        return tasks.filter {
+            $0.agentID == agentID && $0.createdAt > cutoff && $0.requestID != excludingRequestID
+        }.count
     }
 
     // MARK: Creation and transitions
@@ -214,6 +272,7 @@ public actor AgentTaskStore {
             next.removeAll { evictIDs.contains($0.id) }
         }
         try persist(next)
+        metrics?.recordTaskCreated()
         return record
     }
 
@@ -255,6 +314,11 @@ public actor AgentTaskStore {
         var next = tasks
         next[index] = record
         try persist(next)
+        switch nextState {
+        case .failed, .timedOut: metrics?.recordTaskFailed()
+        case .cancelled: metrics?.recordTaskCancelled()
+        default: break
+        }
         return record
     }
 

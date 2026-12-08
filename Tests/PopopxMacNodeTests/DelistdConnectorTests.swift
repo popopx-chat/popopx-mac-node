@@ -346,7 +346,7 @@ final class DelistdConnectorTests: XCTestCase {
         XCTAssertTrue(page.contains("data-i18n=\"dlTitle\""))
         XCTAssertTrue(page.contains("data-i18n=\"dlDesc\""))
         XCTAssertTrue(page.contains("id=\"dl-switch\""))
-        XCTAssertTrue(page.contains("onclick=\"PPX.dlDetect()\""))
+        XCTAssertTrue(page.contains("data-ppx-click=\"PPX.dlDetect()\""))
         XCTAssertTrue(page.contains("delistdControl: \"/api/delistd/control\""))
         XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.delistdControl))
         XCTAssertTrue(page.contains(

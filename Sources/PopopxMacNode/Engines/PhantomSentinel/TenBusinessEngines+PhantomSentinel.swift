@@ -576,29 +576,6 @@ extension TenBusinessEngines {
             .map { Array($0.suffix(max(1, limit))) } ?? []
     }
 
-    /// Writes a concat list and re-muxes losslessly. Used by the warroom slices
-    /// and by the morning bulletin's bumper + body join.
-    func concatVideo(ffmpeg: String, parts: [URL], output: URL) async -> Bool {
-        guard parts.count > 1 else { return false }
-        let listFile = prepared(AppPaths.quarantine)
-            .appendingPathComponent("concat-\(ENGFiles.stamp()).txt")
-        let text = parts
-            .map { "file '\($0.path.replacingOccurrences(of: "'", with: "'\\''"))'" }
-            .joined(separator: "\n")
-        guard ENGFiles.write(text, to: listFile) else { return false }
-        let merged = await ENGFFmpeg.concat(ffmpeg: ffmpeg, listFile: listFile, output: output, timeout: 300)
-        return merged.succeeded && ENGFiles.size(output) > 0
-    }
-
-    /// Measures this machine's sequential SHA-256 rate once per process; the
-    /// chrono_ark round count is meaningless without it.
-    func hashRate() async -> ENGHashChain.Rate {
-        if let chainRate { return chainRate }
-        let rate = await ENGHashChain.calibrate()
-        chainRate = rate
-        return rate
-    }
-
     /// Rebuilds an `AES.GCM.SealedBox` from the `combined` container written to
     /// disk. `combined` is nonce ‖ ciphertext ‖ tag, so the split is fixed-length
     /// and needs no framing of its own.

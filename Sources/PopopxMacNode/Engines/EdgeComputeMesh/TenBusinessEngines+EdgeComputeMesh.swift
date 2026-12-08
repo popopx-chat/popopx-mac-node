@@ -671,22 +671,6 @@ extension TenBusinessEngines {
         return (combined, keyMaterial, Data(box.nonce.withUnsafeBytes { Array($0) }))
     }
 
-    /// The node secret used as an HKDF salt. If the pairing bridge has not
-    /// minted one yet, this creates it — mesh returns must stay decryptable
-    /// across a restart, so the file is durable, not per-run.
-    static func nodeSalt() -> Data {
-        if let existing = try? Data(contentsOf: AppPaths.nodeKeyFile), existing.count >= 16 {
-            return Data(existing.prefix(64))
-        }
-        let generated = ENGFiles.randomBytes(32)
-        try? AppPaths.fileManager.createDirectory(at: AppPaths.nodeKeyFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        // Same class as the pairing key writer: this file is read on the next
-        // launch, so Complete would strand it while the session is locked.
-        try? generated.write(to: AppPaths.nodeKeyFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        return generated
-    }
-
-    /// Reads the job ledger.
     func meshLedger() -> [MeshJob] {
         if let stored = ENGFiles.readJSON([MeshJob].self, at: AppPaths.meshLedgerFile) {
             return stored

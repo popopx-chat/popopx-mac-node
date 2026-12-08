@@ -363,6 +363,10 @@ public actor AgentExecutionPipeline {
             engine: engineKind,
             toolID: request.toolID,
             payloadBytes: payloadBytes,
+            runsInLastHour: await tasks.runsInLastHour(
+                agentID: request.agentID,
+                excludingRequestID: request.requestID
+            ),
             requiresApproval: descriptor.risk.requiresOwnerApproval
         ))
         let capabilityApprovalRequired: Bool
@@ -507,6 +511,7 @@ public actor AgentExecutionPipeline {
                 case .unknownRequest:
                     try await proposeApproval(
                         id: approvalRequestID,
+                        taskID: taskID,
                         request: request,
                         context: context,
                         risk: descriptor.risk,
@@ -821,6 +826,7 @@ public actor AgentExecutionPipeline {
 
     private func proposeApproval(
         id: String,
+        taskID: String,
         request: AgentInvocationRequest,
         context: AgentApprovalContext,
         risk: ToolRiskLevel,
@@ -829,6 +835,7 @@ public actor AgentExecutionPipeline {
         let now = clock()
         let approval = AgentApprovalRequest(
             id: id,
+            taskID: taskID,
             agentID: request.agentID,
             deviceFingerprint: request.deviceFingerprint,
             leaseID: context.leaseID,

@@ -51,6 +51,8 @@ live	Conectado
 retryState	Reconectando
 offline	Desconectado
 offlineBanner	O canal ao vivo com o nó caiu. Esta página mostra o último snapshot lido com sucesso.
+secAlert	O log de auditoria de segurança está falhando
+secAlertHint	as gravações da auditoria de segurança do console falharam — verifique disco e permissões (logs/console-security.jsonl)
 retry	Reconectar agora
 langGroup	Idioma do console
 langFallback	Ainda não há catálogo revisado, então a página permanece em inglês (os resumos e scripts continuam usando o idioma escolhido)
@@ -127,6 +129,152 @@ deployStarted	Implantação solicitada
 deployFailed	Não foi possível iniciar a implantação
 deployCancel	Cancelamento solicitado
 deployCancelFailed	Falha no cancelamento
+deployIdle	A implantação não está em execução
+bkTitle	Backup e diagnóstico da configuração
+bkDesc	Exporte a configuração atual (sem segredos) ou restaure a partir de um arquivo exportado antes.
+bkExport	Exportar configuração
+bkImport	Restaurar de arquivo
+bkExported	Configuração exportada
+bkExportFailed	Falha na exportação
+bkImported	Configuração restaurada
+bkImportRefused	Configuração recusada; nada foi importado
+bkImportFailed	Falha na restauração
+bkKeptSecrets	Segredos locais preservados
+bkWarnings	Avisos de importação
+bkTooLarge	O arquivo excede o limite de 8 MiB; nada foi enviado
+bkReadFailed	Não foi possível ler o arquivo selecionado
+bkGateNote	A importação grava apenas campos permitidos: segredos e tokens de longa duração nunca viajam no arquivo e não podem ser sobrescritos por ele.
+bkSnapshotsTitle	Instantâneos locais (livros-razão e configuração)
+bkCreate	Criar instantâneo agora
+bkSnapRefresh	Atualizar instantâneos
+bkVerify	Verificar
+bkConfirmVerify	Clique de novo para verificar
+bkRestore	Restaurar
+bkConfirmRestore	Confirmar restauração (sobrescreve)
+bkErase	Excluir
+bkConfirmErase	Confirmar exclusão do instantâneo
+bkRestart	A restauração passa a valer após reiniciar o nó
+bkEmpty	Ainda não há instantâneos
+bkSnapshotCreated	Instantâneo criado
+bkVerified	Verificação aprovada
+bkRestored	Restaurado
+bkErased	Instantâneo excluído
+bkError	A ação de backup falhou
+bkColName	Instantâneo
+bkColItems	Itens
+bkColBytes	Tamanho
+bkColCreated	Criado em
+bkColActions	Ações
+bkExcludedNote	Os instantâneos excluem as chaves de emparelhamento, a lista de revogação de dispositivos, o token do console, o banco do assistente, os arquivos dos motores e as chaves de malha; uma restauração nunca pode desfazer uma revogação.
+mtTitle	Métricas de execução (contadores somente leitura)
+mtDesc	Contagens cumulativas reais de tarefas, fluxos de trabalho e recibos dos motores, mais uma amostra de aprovações e profundidade de fila a cada 60 segundos; os números ficam neste Mac.
+mtRefresh	Atualizar métricas
+mtCopy	Copiar relatório
+mtReset	Zerar contadores
+mtResetArmed	Clique de novo para zerar (não pode ser desfeito)
+mtResetDone	Contadores zerados
+mtResetNote	Zerar apaga todos os contadores e amostras no disco; não pode ser desfeito.
+mtReadOnly	O livro-razão de métricas é somente leitura; o reset será recusado
+mtError	A solicitação de métricas falhou
+mtSamplesTitle	Amostras (aprovações / fila do agendador)
+mtEmptySamples	Ainda sem amostras; o ciclo de fluxos grava uma a cada 60 segundos
+mtTaskTotal	Tarefas criadas
+mtTaskFailed	Tarefas com falha
+mtTaskCancelled	Tarefas canceladas
+mtWorkflows	Execuções de fluxo
+mtEngines	Invocações de motor
+mtApproval	Aguardando aprovação
+mtQueue	Fila do agendador
+ntTitle	Notificações locais
+ntDesc	Eventos do console entram na caixa local por nível e uma notificação do macOS é tentada; os registros guardam apenas categoria, nível e mensagem — nunca o conteúdo do evento. Permissão negada aparece como estado, sem fingir que um banner surgiu.
+ntRefresh	Atualizar caixa
+ntTest	Enviar notificação de teste
+ntTestSent	Notificação de teste registrada
+ntClear	Limpar caixa
+ntClearArmed	Clique de novo para limpar a caixa
+ntCleared	Caixa limpa
+ntEnabled	Interruptor geral das notificações locais
+ntEnabledSaved	Interruptor de notificações salvo
+ntRetention	Dias de retenção (1–30)
+ntApply	Aplicar
+ntRetentionRange	A retenção deve ficar entre 1 e 30 dias
+ntRetentionSaved	Retenção aplicada
+ntMuteTitle	Silenciar por categoria (desligado = silenciado)
+ntMutedNow	Categoria silenciada
+ntUnmutedNow	Categoria reativada
+ntRecordsTitle	Caixa de entrada
+ntEmpty	A caixa está vazia
+ntColTime	Hora
+ntColCategory	Categoria
+ntColLevel	Nível
+ntColMessage	Mensagem
+ntColDelivery	Entrega
+ntDelivered	Entregue
+ntMuted	Silenciada (apenas registrada)
+ntPermissionDenied	Permissão negada
+ntUnavailable	Não entregue: sem entregador do sistema
+ntFailed	Falha na entrega
+ntReadOnly	O livro-razão de notificações é somente leitura; as mudanças serão recusadas
+ntError	A solicitação de notificação falhou
+ntDelivery	Estado da entrega
+knTitle	Base de conhecimento
+knDesc	Tudo fica neste Mac: nenhum serviço de embeddings, nenhuma chamada de rede, nenhum modelo. A busca é por palavras-chave (CJK em unigramas e bigramas) e cada resultado é marcado como dado não confiável.
+knRefresh	Atualizar a base
+knCollections	Coleções
+knNewCollection	Nova coleção
+knCollectionID	ID da coleção (letras minúsculas, números, ponto, hífen, sublinhado)
+knCollectionName	Nome da coleção
+knCollectionSummary	Resumo da coleção (opcional)
+knCreate	Salvar coleção
+knImport	Importar
+knTargetCollection	Coleção de destino
+knDocTitle	Título do documento (opcional; usa o nome do arquivo ou o rótulo de origem)
+knDocText	Texto do documento
+knImportText	Importar texto
+knImportFile	Importar arquivo
+knFolderPath	Pasta local (apenas arquivos do primeiro nível; links simbólicos não são seguidos)
+knImportFolder	Importar pasta
+knDocHint	Tipos de arquivo: txt, md, markdown, json, csv, log, pdf; um arquivo ≤ 8 MiB.
+knQuery	Consulta
+knSearch	Buscar
+knEraseAll	Apagar tudo
+knEraseNote	O apagamento é irreversível; excluir uma coleção remove os documentos dela junto.
+knDocs	Documentos
+knError	A consulta à base de conhecimento falhou
+knUnavailable	A base de conhecimento não está disponível
+knReadOnly	O registro da base está somente leitura; gravações serão recusadas
+knEmptyCollections	Ainda não há coleções
+knEmptyDocs	Ainda não há documentos
+knEmptyHits	Nenhum resultado
+knColHit	Trecho encontrado
+knColScore	Pontuação
+knColTrust	Confiança
+knTrust	Conteúdo não confiável
+knColCollection	Coleção
+knColDocs	Documentos
+knColActions	Ações
+knConfirm	Clique de novo para confirmar
+knEraseCollection	Excluir coleção
+knColDoc	Documento
+knColSource	Origem
+knColChars	Caracteres
+knColChunks	Blocos
+knColImported	Importado
+knRemove	Excluir
+knNeedID	Informe um ID de coleção primeiro
+knNeedCollection	Selecione uma coleção primeiro
+knNeedText	Informe o texto do documento primeiro
+knNeedFolder	Informe o caminho da pasta primeiro
+knNeedQuery	Informe uma consulta primeiro
+knFileTooLarge	O arquivo excede o limite de 8 MiB; nada foi enviado
+knFileRead	Não foi possível ler o arquivo selecionado
+knSaved	Coleção salva
+knImported	Importação concluída
+knUploaded	Arquivo importado
+knSearchDone	Busca concluída
+knRemoved	Documento excluído
+knErased	Apagado
+knConfirmEraseAll	Clique de novo para apagar toda a base de conhecimento
 installDone	Os motores locais estão prontos
 installFailedWhy	A última implantação falhou
 planTitle	Escada de modelos recomendada
@@ -207,6 +355,7 @@ devices	Dispositivos emparelhados
 devicesEmpty	Nenhum dispositivo concluiu o handshake do QR ainda.
 revoke	Revogar
 revokeDone	Dispositivo revogado
+revokeMissing	Nenhum dispositivo ativo foi revogado; nada mudou
 revokeFailed	Falha ao revogar
 revokedRow	revogado
 deviceModel	Modelo
@@ -251,6 +400,57 @@ idleNow	ocioso
 requires	requer
 needsModels	requer modelos locais
 deterministicFlag	determinístico · sem modelo
+ehTitle	Recibos de execução
+ehDesc	Cada chamada direta a um motor (console, telefone pareado, agente, agendador) deixa um recibo sem conteúdo, persistido no livro-razão do nó.
+ehRefresh	Atualizar recibos
+ehEmpty	Ainda não há recibos de execução.
+ehUnavailable	O histórico de execução dos motores não está conectado neste nó.
+ehError	Falha ao ler os recibos de execução
+ehReadOnly	O livro-razão de histórico está somente leitura (esquema mais novo); apenas os recibos em memória são exibidos.
+ehTime	Hora
+ehEngine	Motor
+ehAction	Ação
+ehSource	Origem
+ehCaller	Chamador
+ehResult	Resultado
+ehDuration	Duração
+ehOk	Sucesso
+ehFailed	Falhou
+ehSrcConsole	Console local
+ehSrcPhone	Telefone pareado
+ehSrcAgent	Agente
+ehSrcScheduler	Agendador
+wfTitle	Fluxos de trabalho
+wfDesc	As definições são mantidas por agentes ou pela API; este painel lista definições e execuções recentes. Uma execução manual fica em aguardando identidade até um executor com concessão assumi-la — esta página nunca carrega uma concessão.
+wfRefresh	Atualizar fluxos
+wfDefsEmpty	Ainda não há definições de fluxo.
+wfRunsTitle	Execuções recentes
+wfRunsEmpty	Ainda não há execuções.
+wfError	Falha ao ler os fluxos de trabalho
+wfUnavailable	O motor de fluxos de trabalho não está conectado neste nó.
+wfRun	Executar
+wfCancel	Cancelar
+wfResume	Retomar
+wfGoApprove	Ir aprovar
+wfApprovalGone	Essa aprovação não está mais pendente
+wfFailure	Falha
+wfSteps	etapas
+wfManual	Sob demanda
+wfSchedule	Agenda
+wfColWorkflow	Fluxo
+wfColTrigger	Gatilho
+wfColState	Estado
+wfColProgress	Progresso
+wfColUpdated	Atualizado
+wfStateAwaitingIdentity	Aguardando identidade
+wfStateRunning	Em execução
+wfStateWaitingApproval	Aguardando aprovação
+wfStateInterrupted	Interrompido
+wfStateSucceeded	Sucesso
+wfStateFailed	Falhou
+wfStateCancelled	Cancelado
+wfTriggerSchedule	Agendado
+wfTriggerMissed	Recuperação
 toggleOn	Ativado
 toggleOff	Desativado
 toggleFailed	Falha na solicitação de alteração
@@ -938,6 +1138,84 @@ alUsed	usado
 alLabelRequired	dê um rótulo à licença
 alEngineRequired	escolha ao menos um motor permitido
 alFailed	a ação de licença falhou
+wsTitle	Área de trabalho do agente · registro, concessões, aprovações e tarefas
+wsDesc	Um único lugar do registro e das concessões até a execução e os recibos: cada ação passa pelo pipeline e pelos registros reais, e a página nunca guarda um recibo nem um token.
+wsRefresh	Atualizar a área de trabalho
+wsIdentityNote	Identidade de execução: as execuções de modelo usam o agente, a impressão digital do dispositivo e o token de licença acima; o token é mostrado só uma vez, na emissão.
+wsExecAgentField	Agente de execução
+wsFingerprintField	Impressão digital do dispositivo
+wsLeaseTokenField	Token de licença
+wsAgentTitle	Registro e ciclo de vida
+wsAgentIdField	ID do agente
+wsAgentNameField	Nome de exibição
+wsRegister	Registrar agente
+wsRegisterNote	O registro é apenas um lançamento no livro: a executabilidade vem de uma concessão, e o pipeline continua verificando cada porta.
+wsAgentsTitle	Agentes
+wsAgentsEmpty	Nenhum agente registrado ainda
+wsApprovalsTitle	Caixa de aprovações
+wsApprovalsEmpty	Nada aguardando uma decisão
+wsApprovalsNote	Aprovar registra apenas um recibo do lado do servidor; o solicitante precisa reenviar o mesmo requestId para o pipeline resgatá-lo e continuar.
+wsGrantIssueTitle	Emitir uma concessão de capacidade
+wsGrantAgentField	Agente de destino
+wsGrantFingerprintField	Impressão digital vinculada do dispositivo
+wsGrantLeaseField	ID da licença vinculada
+wsGrantRunsField	Execuções por hora
+wsEnginesField	Motores permitidos
+wsToolsField	Ferramentas permitidas (a partir dos modelos disponíveis)
+wsGrantIssue	Emitir concessão
+wsGrantNote	Ferramentas de risco forçam uma aprovação do proprietário; a versão da concessão avança a cada emissão ou revogação, então recibos antigos morrem na hora.
+wsGrantsTitle	Concessões
+wsGrantsEmpty	Nenhuma concessão emitida ainda
+wsGrantsNote	A revogação é imediata: a próxima avaliação de capacidade recusa.
+wsTasksTitle	Central de tarefas
+wsTasksEmpty	Nenhum registro de tarefa ainda
+wsTasksNote	Uma projeção somente de leitura; tarefas não terminais deixadas por um processo anterior são sinalizadas para uma decisão explícita do operador.
+wsTemplatesTitle	Modelos de tarefa
+wsTemplatesEmpty	Nenhum modelo disponível
+wsTemplatesNote	Um modelo só preenche um formulário; a execução ainda passa por licença, capacidade, aprovação e recibo.
+wsLoaded	área de trabalho atualizada
+wsFailed	a ação da área de trabalho falhou
+wsBadgePending	aguardando
+wsBadgeReady	área de trabalho pronta
+wsStatAgents	Agentes
+wsStatAgentsNote	registros do livro de registro
+wsStatGrants	Concessões vivas
+wsStatGrantsNote	concessões não revogadas
+wsStatPending	Aguardando
+wsStatPendingNote	esperando o proprietário
+wsStatTasks	Tarefas abertas
+wsStatTasksNote	inclui sinalizações de atenção necessária
+wsStatusActive	ativa
+wsStatusSuspended	suspensa
+wsStatusRevoked	revogada
+wsSuspend	Suspender
+wsActivate	Reativar
+wsRevoke	Revogar
+wsGrantsCount	concessões
+wsRegisterRequired	o id e o nome do agente são obrigatórios
+wsGrantIdentityRequired	o agente, a impressão digital e o id da licença são obrigatórios
+wsGrantScopeRequired	escolha ao menos um motor ou ferramenta
+wsRun	Executar
+wsArgRequired	este argumento é obrigatório
+wsExecIdentityRequired	preencha primeiro o agente de execução e a impressão digital
+wsNoLeaseToken	emita uma licença e cole o token dela na identidade de execução primeiro
+wsApprovalNeeded	na fila para aprovação do proprietário
+wsExecDone	execução concluída
+wsDeduplicated	reprodução idempotente: recibo original devolvido, nada reexecutou
+wsStateQueued	na fila
+wsStateWaiting	aguardando aprovação
+wsStateRunning	em execução
+wsStateSucceeded	concluída
+wsStateFailed	falhou
+wsStateCancelled	cancelada
+wsStateTimedOut	expirou
+wsNeedsAttention	precisa de atenção
+wsRiskSensitive	de risco
+wsRiskReadOnly	somente leitura
+wsApprove	Aprovar
+wsTaskLink	Tarefa vinculada
+wsDeny	Recusar
+wsExpiresTag	expira
 hbTitle	Verificação de hardware e benchmark no dispositivo
 hbDesc	Um clique sonda o Ollama em 127.0.0.1:11434 e o modelo local configurado, e registra o chip real, a memória unificada e a latência medida em um relatório marcado measured_on_device.
 hbSelfcheck	Autoverificação do modelo
@@ -1101,6 +1379,8 @@ live	연결됨
 retryState	다시 연결 중
 offline	오프라인
 offlineBanner	노드와의 실시간 채널이 끊어졌습니다. 이 페이지는 마지막으로 성공적으로 읽은 스냅샷을 표시합니다.
+secAlert	보안 감사 로그 쓰기 실패
+secAlertHint	콘솔 보안 감사 기록에 실패했습니다 — 디스크와 권한을 확인하세요 (logs/console-security.jsonl)
 retry	지금 다시 연결
 langGroup	콘솔 언어
 langFallback	아직 교정된 카탈로그가 없어 페이지가 영어로 유지됩니다 (브리핑과 스크립트는 선택한 언어를 계속 사용합니다)
@@ -1177,6 +1457,152 @@ deployStarted	배포를 요청했습니다
 deployFailed	배포를 시작하지 못했습니다
 deployCancel	취소를 요청했습니다
 deployCancelFailed	취소하지 못했습니다
+deployIdle	배포가 실행 중이 아닙니다
+bkTitle	구성 백업 및 진단
+bkDesc	현재 구성을 내보내거나(비밀 없음) 이전에 내보낸 파일에서 복원합니다.
+bkExport	구성 내보내기
+bkImport	파일에서 복원
+bkExported	구성을 내보냈습니다
+bkExportFailed	내보내기 실패
+bkImported	구성을 복원했습니다
+bkImportRefused	구성이 거부되어 가져오지 않았습니다
+bkImportFailed	복원 실패
+bkKeptSecrets	로컬 비밀 유지됨
+bkWarnings	가져오기 경고
+bkTooLarge	파일이 8 MiB 한도를 초과해 업로드하지 않았습니다
+bkReadFailed	선택한 파일을 읽을 수 없습니다
+bkGateNote	가져오기는 허용된 필드만 기록합니다: 비밀과 장기 토큰은 파일에 포함되지 않으며 파일로 덮어쓸 수 없습니다.
+bkSnapshotsTitle	로컬 스냅샷(원장 및 설정)
+bkCreate	지금 스냅샷 만들기
+bkSnapRefresh	스냅샷 새로 고치기
+bkVerify	검증
+bkConfirmVerify	다시 클릭하여 검증
+bkRestore	복원
+bkConfirmRestore	복원 확인(덮어씀)
+bkErase	삭제
+bkConfirmErase	스냅샷 삭제 확인
+bkRestart	복원은 노드를 다시 시작한 뒤 적용됩니다
+bkEmpty	아직 스냅샷이 없습니다
+bkSnapshotCreated	스냅샷이 생성되었습니다
+bkVerified	검증 통과
+bkRestored	복원되었습니다
+bkErased	스냅샷이 삭제되었습니다
+bkError	백업 작업이 실패했습니다
+bkColName	스냅샷
+bkColItems	항목
+bkColBytes	크기
+bkColCreated	생성 시각
+bkColActions	작업
+bkExcludedNote	스냅샷에는 페어링 키, 장치 철회 목록, 콘솔 토큰, 어시스턴트 데이터베이스, 엔진 파일, 메시 키가 포함되지 않습니다. 복원으로 장치 철회를 되돌릴 수는 없습니다.
+mtTitle	실행 지표(읽기 전용 카운터)
+mtDesc	작업, 워크플로, 엔진 영수증의 실제 누적 카운터와 60초마다 기록되는 승인 및 스케줄러 대기열 샘플입니다. 숫자는 이 Mac에만 남습니다.
+mtRefresh	지표 새로 고치기
+mtCopy	보고서 복사
+mtReset	카운터 초기화
+mtResetArmed	다시 클릭하여 0으로 초기화(되돌릴 수 없음)
+mtResetDone	카운터를 초기화했습니다
+mtResetNote	초기화하면 디스크의 모든 카운터와 샘플이 0이 됩니다. 되돌릴 수 없습니다.
+mtReadOnly	지표 원장이 읽기 전용이라 초기화가 거부됩니다
+mtError	지표 요청이 실패했습니다
+mtSamplesTitle	샘플(승인 / 스케줄러 대기열)
+mtEmptySamples	아직 샘플이 없습니다. 워크플로 주기가 60초마다 하나를 기록합니다
+mtTaskTotal	생성된 작업
+mtTaskFailed	실패한 작업
+mtTaskCancelled	취소된 작업
+mtWorkflows	워크플로 실행
+mtEngines	엔진 호출
+mtApproval	승인 대기
+mtQueue	스케줄러 대기열
+ntTitle	로컬 알림
+ntDesc	콘솔 이벤트가 수준에 따라 로컬 받은 편지함에 들어가고 macOS 알림 하나를 시도합니다. 기록에는 범주, 수준, 메시지만 담기며 이벤트 페이로드는 절대 담기지 않습니다. 권한이 거부되면 배너가 표시된 척하지 않고 상태로 보여 줍니다.
+ntRefresh	받은 편지함 새로 고치기
+ntTest	테스트 알림 보내기
+ntTestSent	테스트 알림이 기록되었습니다
+ntClear	받은 편지함 비우기
+ntClearArmed	다시 클릭하여 받은 편지함 비우기
+ntCleared	받은 편지함을 비웠습니다
+ntEnabled	로컬 알림 마스터 스위치
+ntEnabledSaved	알림 스위치가 저장되었습니다
+ntRetention	보존 일수(1–30)
+ntApply	적용
+ntRetentionRange	보존 기간은 1–30일 사이여야 합니다
+ntRetentionSaved	보존 기간이 적용되었습니다
+ntMuteTitle	범주별 음소거(스위치 끔 = 음소거)
+ntMutedNow	해당 범주를 음소거했습니다
+ntUnmutedNow	해당 범주를 복원했습니다
+ntRecordsTitle	받은 편지함
+ntEmpty	받은 편지함이 비어 있습니다
+ntColTime	시간
+ntColCategory	범주
+ntColLevel	수준
+ntColMessage	메시지
+ntColDelivery	전달
+ntDelivered	전달됨
+ntMuted	음소거됨(기록만)
+ntPermissionDenied	권한 거부됨
+ntUnavailable	전달 안 됨: 시스템 전달자 없음
+ntFailed	전달 실패
+ntReadOnly	알림 원장이 읽기 전용이라 변경이 거부됩니다
+ntError	알림 요청이 실패했습니다
+ntDelivery	전달 상태
+knTitle	지식 베이스
+knDesc	모든 내용은 이 Mac에만 저장됩니다: 임베딩 서비스, 네트워크 호출, 모델이 없습니다. 검색은 키워드 방식(중국어는 단일 글자와 두 글자로 분할)이며 모든 결과는 신뢰할 수 없는 데이터로 표시됩니다.
+knRefresh	지식 베이스 새로고침
+knCollections	컬렉션
+knNewCollection	새 컬렉션
+knCollectionID	컬렉션 ID (소문자, 숫자, 점, 하이픈, 밑줄)
+knCollectionName	컬렉션 이름
+knCollectionSummary	컬렉션 설명 (선택)
+knCreate	컬렉션 저장
+knImport	가져오기
+knTargetCollection	대상 컬렉션
+knDocTitle	문서 제목 (선택; 파일 이름이나 출처 라벨을 기본값으로 사용)
+knDocText	문서 텍스트
+knImportText	텍스트 가져오기
+knImportFile	파일 가져오기
+knFolderPath	로컬 폴더 (첫 계층 파일만; 심볼릭 링크는 따라가지 않음)
+knImportFolder	폴더 가져오기
+knDocHint	파일 형식: txt, md, markdown, json, csv, log, pdf; 파일 하나 ≤ 8 MiB.
+knQuery	검색어
+knSearch	검색
+knEraseAll	지식 베이스 비우기
+knEraseNote	삭제는 되돌릴 수 없으며, 컬렉션을 삭제하면 그 문서들도 함께 제거됩니다.
+knDocs	문서
+knError	지식 베이스 요청 실패
+knUnavailable	지식 베이스를 사용할 수 없습니다
+knReadOnly	지식 원장이 읽기 전용이라 쓰기가 거부됩니다
+knEmptyCollections	아직 컬렉션이 없습니다
+knEmptyDocs	아직 문서가 없습니다
+knEmptyHits	일치하는 항목 없음
+knColHit	일치 구간
+knColScore	점수
+knColTrust	신뢰
+knTrust	신뢰할 수 없는 내용
+knColCollection	컬렉션
+knColDocs	문서 수
+knColActions	작업
+knConfirm	한 번 더 클릭해 확인
+knEraseCollection	컬렉션 삭제
+knColDoc	문서
+knColSource	출처
+knColChars	문자 수
+knColChunks	블록 수
+knColImported	가져온 시각
+knRemove	삭제
+knNeedID	먼저 컬렉션 ID를 입력하세요
+knNeedCollection	먼저 컬렉션을 선택하세요
+knNeedText	먼저 문서 텍스트를 입력하세요
+knNeedFolder	먼저 폴더 경로를 입력하세요
+knNeedQuery	먼저 검색어를 입력하세요
+knFileTooLarge	파일이 8 MiB 한도를 초과해 업로드하지 않았습니다
+knFileRead	선택한 파일을 읽을 수 없습니다
+knSaved	컬렉션 저장됨
+knImported	가져오기 완료
+knUploaded	파일 가져옴
+knSearchDone	검색 완료
+knRemoved	문서 삭제됨
+knErased	삭제됨
+knConfirmEraseAll	한 번 더 클릭하면 지식 베이스 전체가 지워집니다
 installDone	로컬 엔진이 준비되었습니다
 installFailedWhy	마지막 배포 실패
 planTitle	권장 모델 래더
@@ -1257,6 +1683,7 @@ devices	페어링된 기기
 devicesEmpty	아직 QR 핸드셰이크를 완료한 기기가 없습니다.
 revoke	해지
 revokeDone	기기를 해지했습니다
+revokeMissing	해지할 활성 기기가 없어 변경 없음
 revokeFailed	해지에 실패했습니다
 revokedRow	해지됨
 deviceModel	모델
@@ -1301,6 +1728,57 @@ idleNow	유휴
 requires	필요
 needsModels	로컬 모델 필요
 deterministicFlag	결정적 · 모델 없음
+ehTitle	실행 영수증
+ehDesc	직접 엔진 호출(콘솔, 페어링된 휴대폰, 에이전트, 스케줄러)은 내용 없는 영수증을 하나씩 남기며 노드 원장에 영구 저장됩니다.
+ehRefresh	영수증 새로고침
+ehEmpty	아직 실행 영수증이 없습니다.
+ehUnavailable	이 노드에는 엔진 실행 기록이 연결되어 있지 않습니다.
+ehError	실행 영수증을 읽지 못했습니다
+ehReadOnly	기록 원장이 읽기 전용(더 새로운 스키마)이라 메모리에 있는 영수증만 표시됩니다.
+ehTime	시간
+ehEngine	엔진
+ehAction	동작
+ehSource	출처
+ehCaller	호출자
+ehResult	결과
+ehDuration	소요 시간
+ehOk	성공
+ehFailed	실패
+ehSrcConsole	콘솔
+ehSrcPhone	페어링된 휴대폰
+ehSrcAgent	에이전트
+ehSrcScheduler	스케줄러
+wfTitle	워크플로
+wfDesc	정의는 에이전트나 API가 관리합니다. 이 패널은 정의와 최근 실행을 보여줍니다. 수동 실행은 임대를 가진 실행자가 인계할 때까지 실행 ID 대기 상태로 멈추며, 이 페이지는 임대를 전달하지 않습니다.
+wfRefresh	워크플로 새로고침
+wfDefsEmpty	아직 워크플로 정의가 없습니다.
+wfRunsTitle	최근 실행
+wfRunsEmpty	아직 실행 기록이 없습니다.
+wfError	워크플로를 읽지 못했습니다
+wfUnavailable	이 노드에는 워크플로 엔진이 연결되어 있지 않습니다.
+wfRun	실행
+wfCancel	취소
+wfResume	재개
+wfGoApprove	승인하러 가기
+wfApprovalGone	해당 승인은 더 이상 대기 중이 아닙니다
+wfFailure	실패 원인
+wfSteps	단계
+wfManual	수동
+wfSchedule	일정
+wfColWorkflow	워크플로
+wfColTrigger	트리거
+wfColState	상태
+wfColProgress	진행
+wfColUpdated	업데이트
+wfStateAwaitingIdentity	실행 ID 대기
+wfStateRunning	실행 중
+wfStateWaitingApproval	승인 대기
+wfStateInterrupted	중단됨
+wfStateSucceeded	성공
+wfStateFailed	실패
+wfStateCancelled	취소됨
+wfTriggerSchedule	예약
+wfTriggerMissed	지연 보충
 toggleOn	켜짐
 toggleOff	꺼짐
 toggleFailed	스위치 요청이 실패했습니다
@@ -1988,6 +2466,84 @@ alUsed	사용
 alLabelRequired	리스에 라벨을 붙여 주세요
 alEngineRequired	허용 엔진을 하나 이상 선택하세요
 alFailed	리스 작업이 실패했습니다
+wsTitle	에이전트 워크스페이스 · 등록, 권한 부여, 승인 및 작업
+wsDesc	등록과 권한 부여에서 실행과 영수증까지 한곳에서: 모든 동작은 실제 파이프라인과 원장을 거치며, 페이지는 영수증이나 토큰을 저장하지 않습니다.
+wsRefresh	워크스페이스 새로 고침
+wsIdentityNote	실행 신원: 템플릿 실행은 위의 에이전트, 기기 지문, 리스 토큰을 사용합니다. 토큰은 발급 시 한 번만 표시됩니다.
+wsExecAgentField	실행 에이전트
+wsFingerprintField	기기 지문
+wsLeaseTokenField	리스 토큰
+wsAgentTitle	등록과 수명 주기
+wsAgentIdField	에이전트 ID
+wsAgentNameField	표시 이름
+wsRegister	에이전트 등록
+wsRegisterNote	등록은 원장 기록일 뿐입니다. 실행 가능성은 권한 부여에서 오며, 파이프라인은 여전히 모든 관문을 확인합니다.
+wsAgentsTitle	에이전트
+wsAgentsEmpty	아직 등록된 에이전트가 없습니다
+wsApprovalsTitle	승인 수신함
+wsApprovalsEmpty	결정을 기다리는 항목이 없습니다
+wsApprovalsNote	승인은 서버 측 영수증만 등록합니다. 요청자는 동일한 requestId를 다시 제출해야 파이프라인이 영수증을 상환하고 계속합니다.
+wsGrantIssueTitle	기능 권한 부여 발급
+wsGrantAgentField	대상 에이전트
+wsGrantFingerprintField	바인딩된 기기 지문
+wsGrantLeaseField	바인딩된 리스 ID
+wsGrantRunsField	시간당 실행 수
+wsEnginesField	허용된 엔진
+wsToolsField	허용된 도구 (사용 가능한 템플릿 기준)
+wsGrantIssue	권한 부여 발급
+wsGrantNote	위험한 도구는 소유자 승인을 강제합니다. 권한 버전은 발급 또는 취소 때마다 올라가므로 오래된 영수증은 즉시 무효가 됩니다.
+wsGrantsTitle	권한 부여
+wsGrantsEmpty	아직 발급된 권한이 없습니다
+wsGrantsNote	취소는 즉시 적용됩니다. 다음 기능 평가가 거부합니다.
+wsTasksTitle	작업 센터
+wsTasksEmpty	아직 작업 기록이 없습니다
+wsTasksNote	읽기 전용 투영입니다. 이전 프로세스가 남긴 비종료 작업은 운영자의 명시적 결정이 필요하다고 표시됩니다.
+wsTemplatesTitle	작업 템플릿
+wsTemplatesEmpty	사용 가능한 템플릿이 없습니다
+wsTemplatesNote	템플릿은 양식만 채웁니다. 실행은 여전히 리스, 기능, 승인, 영수증을 거칩니다.
+wsLoaded	워크스페이스가 새로 고쳐졌습니다
+wsFailed	워크스페이스 동작이 실패했습니다
+wsBadgePending	대기 중
+wsBadgeReady	워크스페이스 준비됨
+wsStatAgents	에이전트
+wsStatAgentsNote	원장에 등록된 기록
+wsStatGrants	유효한 권한
+wsStatGrantsNote	취소되지 않은 권한
+wsStatPending	대기
+wsStatPendingNote	소유자의 결정을 기다림
+wsStatTasks	열린 작업
+wsStatTasksNote	주의 필요 표시 포함
+wsStatusActive	활성
+wsStatusSuspended	일시 중지됨
+wsStatusRevoked	취소됨
+wsSuspend	일시 중지
+wsActivate	다시 활성화
+wsRevoke	취소
+wsGrantsCount	권한
+wsRegisterRequired	에이전트 ID와 이름이 필요합니다
+wsGrantIdentityRequired	에이전트, 지문, 리스 ID가 필요합니다
+wsGrantScopeRequired	엔진이나 도구를 하나 이상 선택하세요
+wsRun	실행
+wsArgRequired	이 인수는 필수입니다
+wsExecIdentityRequired	먼저 실행 에이전트와 지문을 입력하세요
+wsNoLeaseToken	먼저 리스를 발급하고 토큰을 실행 신원에 붙여 넣으세요
+wsApprovalNeeded	소유자 승인 대기열에 들어갔습니다
+wsExecDone	실행이 완료되었습니다
+wsDeduplicated	멱등 재생: 원래 영수증이 반환되었고 다시 실행되지 않았습니다
+wsStateQueued	대기열에 있음
+wsStateWaiting	승인 대기 중
+wsStateRunning	실행 중
+wsStateSucceeded	성공
+wsStateFailed	실패
+wsStateCancelled	취소됨
+wsStateTimedOut	시간 초과
+wsNeedsAttention	주의 필요
+wsRiskSensitive	위험
+wsRiskReadOnly	읽기 전용
+wsApprove	승인
+wsTaskLink	연결된 작업
+wsDeny	거부
+wsExpiresTag	만료
 hbTitle	기기 하드웨어 자가 점검과 실측 벤치마크
 hbDesc	한 번의 클릭으로 127.0.0.1:11434 의 Ollama 와 설정된 로컬 모델을 확인하고, 실제 칩과 통합 메모리, 측정된 지연을 measured_on_device 로 표시된 보고서에 기록합니다.
 hbSelfcheck	모델 자가 점검
@@ -2151,6 +2707,8 @@ live	متصل
 retryState	إعادة الاتصال
 offline	غير متصل
 offlineBanner	انقطع الاتصال الحي بالعقدة. تعرض هذه الصفحة آخر لقطة قرئت بنجاح.
+secAlert	فشل كتابة سجل التدقيق الأمني
+secAlertHint	فشلت كتابة تدقيق أمان الطرفية — تحقق من القرص والأذونات (logs/console-security.jsonl)
 retry	إعادة الاتصال الآن
 langGroup	لغة لوحة التحكم
 langFallback	لا توجد بعد قائمة لغوية مدققة، لذا تبقى الصفحة بالإنجليزية (تظل الموجزات والنصوص البرمجية باللغة المختارة)
@@ -2227,6 +2785,152 @@ deployStarted	تم طلب النشر
 deployFailed	تعذر بدء النشر
 deployCancel	تم طلب الإلغاء
 deployCancelFailed	فشل الإلغاء
+deployIdle	النشر غير قيد التشغيل
+bkTitle	نسخ الإعدادات الاحتياطي والتشخيص
+bkDesc	صدّر الإعدادات الحالية (بلا أسرار) أو استعد من ملف صدّرته سابقًا.
+bkExport	تصدير الإعدادات
+bkImport	استعادة من ملف
+bkExported	تم تصدير الإعدادات
+bkExportFailed	فشل التصدير
+bkImported	تمت استعادة الإعدادات
+bkImportRefused	رُفضت الإعدادات؛ لم يُستورد شيء
+bkImportFailed	فشلت الاستعادة
+bkKeptSecrets	أُبقيت الأسرار المحلية
+bkWarnings	تحذيرات الاستيراد
+bkTooLarge	يتجاوز الملف حد 8 MiB؛ لم يُرفع شيء
+bkReadFailed	تعذر قراءة الملف المحدد
+bkGateNote	الاستيراد يكتب الحقول المسموح بها فقط: الأسرار والرموز طويلة الأمد لا ترد في الملف ولا يمكن للملف تجاوزها.
+bkSnapshotsTitle	لقطات محلية (السجلات والإعدادات)
+bkCreate	إنشاء لقطة الآن
+bkSnapRefresh	تحديث اللقطات
+bkVerify	تحقق
+bkConfirmVerify	انقر مجددًا للتحقق
+bkRestore	استعادة
+bkConfirmRestore	تأكيد الاستعادة (تستبدل الحالي)
+bkErase	حذف
+bkConfirmErase	تأكيد حذف اللقطة
+bkRestart	تسري الاستعادة بعد إعادة تشغيل العقدة
+bkEmpty	لا توجد لقطات بعد
+bkSnapshotCreated	أُنشئت اللقطة
+bkVerified	نجح التحقق
+bkRestored	تمت الاستعادة
+bkErased	حُذفت اللقطة
+bkError	فشلت عملية النسخ الاحتياطي
+bkColName	اللقطة
+bkColItems	العناصر
+bkColBytes	الحجم
+bkColCreated	أُنشئت في
+bkColActions	الإجراءات
+bkExcludedNote	لا تتضمن اللقطات مفاتيح الاقتران وقائمة إلغاء الأجهزة ورمز وحدة التحكم وقاعدة بيانات المساعد وملفات المحركات ومفاتيح الشبكة؛ ولا يمكن للاستعادة أن تلغي إلغاء جهاز أبدًا.
+mtTitle	مقاييس التشغيل (عدادات للقراءة فقط)
+mtDesc	عدادات تراكمية حقيقية للمهام وسير العمل وإيصالات المحركات، مع عينة واحدة كل 60 ثانية لطلبات الموافقة وعمق قائمة الجدولة؛ تبقى الأرقام على هذا الجهاز.
+mtRefresh	تحديث المقاييس
+mtCopy	نسخ التقرير
+mtReset	تصفير العدادات
+mtResetArmed	انقر مجددًا للتصفير (لا يمكن التراجع)
+mtResetDone	صُفّرت العدادات
+mtResetNote	التصفير يمحو كل العدادات والعينات على القرص ولا يمكن التراجع عنه.
+mtReadOnly	سجل المقاييس للقراءة فقط؛ سيُرفض التصفير
+mtError	فشل طلب المقاييس
+mtSamplesTitle	العينات (الموافقات / قائمة الجدولة)
+mtEmptySamples	لا عينات بعد؛ يكتب دَور سير العمل واحدة كل 60 ثانية
+mtTaskTotal	المهام المنشأة
+mtTaskFailed	المهام الفاشلة
+mtTaskCancelled	المهام الملغاة
+mtWorkflows	تنفيذات سير العمل
+mtEngines	استدعاءات المحركات
+mtApproval	بانتظار الموافقة
+mtQueue	قائمة الجدولة
+ntTitle	الإشعارات المحلية
+ntDesc	تدخل أحداث وحدة التحكم صندوق الوارد المحلي حسب المستوى وتُحاول إشعار macOS واحد؛ لا تحمل السجلات سوى الفئة والمستوى والرسالة، ولا تحمل محتوى الحدث أبدًا. رفض الإذن يظهر كحالة بدل الادعاء بأن لافتة ظهرت.
+ntRefresh	تحديث صندوق الوارد
+ntTest	إرسال إشعار تجريبي
+ntTestSent	سُجّل الإشعار التجريبي
+ntClear	تفريغ صندوق الوارد
+ntClearArmed	انقر مجددًا لتفريغ صندوق الوارد
+ntCleared	فُرّغ صندوق الوارد
+ntEnabled	المفتاح الرئيسي للإشعارات المحلية
+ntEnabledSaved	حُفظ مفتاح الإشعارات
+ntRetention	أيام الاحتفاظ (1–30)
+ntApply	تطبيق
+ntRetentionRange	يجب أن يكون الاحتفاظ بين 1 و30 يومًا
+ntRetentionSaved	طُبّق الاحتفاظ
+ntMuteTitle	كتم حسب الفئة (إيقاف المفتاح = كتم)
+ntMutedNow	كُتمت هذه الفئة
+ntUnmutedNow	أُعيدت هذه الفئة
+ntRecordsTitle	صندوق الوارد
+ntEmpty	صندوق الوارد فارغ
+ntColTime	الوقت
+ntColCategory	الفئة
+ntColLevel	المستوى
+ntColMessage	الرسالة
+ntColDelivery	التسليم
+ntDelivered	سُلّم
+ntMuted	مكتوم (مسجّل فقط)
+ntPermissionDenied	الإذن مرفوض
+ntUnavailable	لم يُسلَّم: لا يوجد مُسلِّم للنظام
+ntFailed	فشل التسليم
+ntReadOnly	سجل الإشعارات للقراءة فقط؛ ستُرفض التغييرات
+ntError	فشل طلب الإشعارات
+ntDelivery	حالة التسليم
+knTitle	قاعدة المعرفة
+knDesc	يبقى كل شيء على هذا الـ Mac: لا خدمة تضمين، ولا اتصال شبكة، ولا نموذج. البحث بالكلمات المفتاحية (الصينية تُقسَّم إلى أحرف مفردة وثنائيات) وكل نتيجة تُوسم بأنها بيانات غير موثوقة.
+knRefresh	تحديث قاعدة المعرفة
+knCollections	المجموعات
+knNewCollection	مجموعة جديدة
+knCollectionID	معرّف المجموعة (حروف لاتينية صغيرة وأرقام ونقطة وشرطة وشرطة سفلية)
+knCollectionName	اسم المجموعة
+knCollectionSummary	وصف المجموعة (اختياري)
+knCreate	حفظ المجموعة
+knImport	استيراد
+knTargetCollection	المجموعة الهدف
+knDocTitle	عنوان المستند (اختياري؛ يُستخدم اسم الملف أو وسم المصدر افتراضيًا)
+knDocText	نص المستند
+knImportText	استيراد نص
+knImportFile	استيراد ملف
+knFolderPath	مجلد محلي (ملفات المستوى الأول فقط؛ لا تُتبَّع الروابط الرمزية)
+knImportFolder	استيراد مجلد
+knDocHint	أنواع الملفات: txt وmd وmarkdown وjson وcsv وlog وpdf؛ حجم الملف الواحد ≤ 8 MiB.
+knQuery	عبارة البحث
+knSearch	بحث
+knEraseAll	محو قاعدة المعرفة
+knEraseNote	المحو لا رجعة فيه؛ وحذف مجموعة يزيل مستنداتها معها.
+knDocs	المستندات
+knError	فشل طلب قاعدة المعرفة
+knUnavailable	قاعدة المعرفة غير متاحة
+knReadOnly	سجل قاعدة المعرفة للقراءة فقط؛ ستُرفض الكتابة
+knEmptyCollections	لا توجد مجموعات بعد
+knEmptyDocs	لا توجد مستندات بعد
+knEmptyHits	لا نتائج
+knColHit	المقتطف المطابق
+knColScore	الدرجة
+knColTrust	الثقة
+knTrust	محتوى غير موثوق
+knColCollection	المجموعة
+knColDocs	عدد المستندات
+knColActions	إجراءات
+knConfirm	انقر مرة أخرى للتأكيد
+knEraseCollection	حذف المجموعة
+knColDoc	المستند
+knColSource	المصدر
+knColChars	الأحرف
+knColChunks	الكتل
+knColImported	وقت الاستيراد
+knRemove	حذف
+knNeedID	أدخل معرّف المجموعة أولًا
+knNeedCollection	اختر مجموعة أولًا
+knNeedText	أدخل نص المستند أولًا
+knNeedFolder	أدخل مسار المجلد أولًا
+knNeedQuery	أدخل عبارة البحث أولًا
+knFileTooLarge	يتجاوز الملف حد 8 MiB؛ لم يُرفع شيء
+knFileRead	تعذّرت قراءة الملف المحدد
+knSaved	حُفظت المجموعة
+knImported	اكتمل الاستيراد
+knUploaded	استُورد الملف
+knSearchDone	اكتمل البحث
+knRemoved	حُذف المستند
+knErased	تم المحو
+knConfirmEraseAll	انقر مرة أخرى لمحو قاعدة المعرفة بالكامل
 installDone	المحركات المحلية جاهزة
 installFailedWhy	فشل آخر نشر
 planTitle	سلم النماذج الموصى به
@@ -2307,6 +3011,7 @@ devices	الأجهزة المقترنة
 devicesEmpty	لم يكمل أي جهاز مصافحة QR بعد.
 revoke	إبطال
 revokeDone	أبطل الجهاز
+revokeMissing	لا يوجد جهاز نشط لإبطاله؛ لم يتغير شيء
 revokeFailed	فشل الإبطال
 revokedRow	مبطل
 deviceModel	الطراز
@@ -2351,6 +3056,57 @@ idleNow	خامل
 requires	يحتاج
 needsModels	يحتاج نماذج محلية
 deterministicFlag	حتمي · بلا نموذج
+ehTitle	إيصالات التنفيذ
+ehDesc	كل استدعاء مباشر لمحرك (من وحدة التحكم أو الهاتف المقترن أو الوكيل أو المجدول) يترك إيصالاً بلا محتوى يُحفظ في سجل العقدة.
+ehRefresh	تحديث الإيصالات
+ehEmpty	لا توجد إيصالات تنفيذ بعد.
+ehUnavailable	سجل تنفيذ المحركات غير موصول على هذه العقدة.
+ehError	تعذّرت قراءة إيصالات التنفيذ
+ehReadOnly	سجل التنفيذ للقراءة فقط (مخطط أحدث)؛ تُعرض الإيصالات الموجودة في الذاكرة فقط.
+ehTime	الوقت
+ehEngine	المحرك
+ehAction	الإجراء
+ehSource	المصدر
+ehCaller	المستدعي
+ehResult	النتيجة
+ehDuration	المدة
+ehOk	نجح
+ehFailed	فشل
+ehSrcConsole	وحدة التحكم
+ehSrcPhone	هاتف مقترن
+ehSrcAgent	الوكيل
+ehSrcScheduler	المجدول
+wfTitle	سير العمل
+wfDesc	تُدار التعريفات بواسطة الوكلاء أو واجهة البرمجة؛ تعرض هذه اللوحة التعريفات وأحدث التشغيلات. التشغيل اليدوي يبقى بانتظار هوية التنفيذ حتى يتولاه منفّذ يحمل تصريحاً — وهذه الصفحة لا تحمل أي تصريح.
+wfRefresh	تحديث سير العمل
+wfDefsEmpty	لا توجد تعريفات سير عمل بعد.
+wfRunsTitle	أحدث التشغيلات
+wfRunsEmpty	لا توجد تشغيلات بعد.
+wfError	تعذّرت قراءة سير العمل
+wfUnavailable	محرك سير العمل غير موصول على هذه العقدة.
+wfRun	تشغيل
+wfCancel	إلغاء
+wfResume	استئناف
+wfGoApprove	الانتقال إلى الموافقة
+wfApprovalGone	لم يعد طلب الموافقة هذا بانتظار القرار
+wfFailure	سبب الفشل
+wfSteps	خطوات
+wfManual	يدوي
+wfSchedule	الجدولة
+wfColWorkflow	سير العمل
+wfColTrigger	المحفّز
+wfColState	الحالة
+wfColProgress	التقدم
+wfColUpdated	آخر تحديث
+wfStateAwaitingIdentity	بانتظار هوية التنفيذ
+wfStateRunning	قيد التشغيل
+wfStateWaitingApproval	بانتظار الموافقة
+wfStateInterrupted	متوقف مؤقتاً
+wfStateSucceeded	نجح
+wfStateFailed	فشل
+wfStateCancelled	أُلغي
+wfTriggerSchedule	مجدول
+wfTriggerMissed	تعويض فائت
 toggleOn	تم التشغيل
 toggleOff	تم الإيقاف
 toggleFailed	فشل طلب التبديل
@@ -3038,6 +3794,84 @@ alUsed	استُخدم
 alLabelRequired	أعطِ التصريح تسمية
 alEngineRequired	اختر محركًا مسموحًا واحدًا على الأقل
 alFailed	فشلت عملية التصريح
+wsTitle	مساحة عمل الوكيل · التسجيل والتصاريح والموافقات والمهام
+wsDesc	مكان واحد من التسجيل والتصاريح حتى التنفيذ والإيصالات: كل إجراء يمر عبر المسار والسجلات الحقيقية، ولا تحفظ الصفحة أي إيصال أو رمز.
+wsRefresh	تحديث مساحة العمل
+wsIdentityNote	هوية التنفيذ: تستخدم عمليات القالب الوكيل وبصمة الجهاز ورمز الإيجار أعلاه؛ ويُعرض الرمز مرة واحدة فقط عند الإصدار.
+wsExecAgentField	الوكيل المنفذ
+wsFingerprintField	بصمة الجهاز
+wsLeaseTokenField	رمز الإيجار
+wsAgentTitle	التسجيل ودورة الحياة
+wsAgentIdField	معرّف الوكيل
+wsAgentNameField	اسم العرض
+wsRegister	تسجيل الوكيل
+wsRegisterNote	التسجيل مجرد قيد في السجل: القدرة على التنفيذ تأتي من التصريح، ولا يزال المسار يفحص كل بوابة.
+wsAgentsTitle	الوكلاء
+wsAgentsEmpty	لا يوجد وكلاء مسجلون بعد
+wsApprovalsTitle	صندوق الموافقات
+wsApprovalsEmpty	لا شيء ينتظر قرارًا
+wsApprovalsNote	الموافقة تسجل إيصالًا على الخادم فقط؛ وعلى الطالب إعادة إرسال نفس requestId كي يسترد المسار الإيصال ويواصل.
+wsGrantIssueTitle	إصدار تصريح قدرة
+wsGrantAgentField	الوكيل المستهدف
+wsGrantFingerprintField	بصمة الجهاز المرتبطة
+wsGrantLeaseField	معرّف الإيجار المرتبط
+wsGrantRunsField	عمليات التشغيل في الساعة
+wsEnginesField	المحركات المسموح بها
+wsToolsField	الأدوات المسموح بها (من القوالب المتاحة)
+wsGrantIssue	إصدار التصريح
+wsGrantNote	الأدوات الخطرة تفرض موافقة المالك؛ وترتفع نسخة التصريح عند كل إصدار أو إلغاء، فتموت الإيصالات القديمة فورًا.
+wsGrantsTitle	التصاريح
+wsGrantsEmpty	لم يصدر أي تصريح بعد
+wsGrantsNote	الإلغاء فوري: يرفض تقييم القدرة التالي.
+wsTasksTitle	مركز المهام
+wsTasksEmpty	لا توجد سجلات مهام بعد
+wsTasksNote	عرض للقراءة فقط؛ المهام غير المنتهية التي تركها تشغيل سابق تُعلَّم لقرار صريح من المشغّل.
+wsTemplatesTitle	قوالب المهام
+wsTemplatesEmpty	لا قوالب متاحة
+wsTemplatesNote	القالب يملأ نموذجًا فقط؛ ولا يزال التنفيذ يمر عبر الإيجار والقدرة والموافقة والإيصال.
+wsLoaded	تم تحديث مساحة العمل
+wsFailed	فشل إجراء مساحة العمل
+wsBadgePending	قيد الانتظار
+wsBadgeReady	مساحة العمل جاهزة
+wsStatAgents	الوكلاء
+wsStatAgentsNote	سجلات مسجلة في السجل
+wsStatGrants	تصاريح سارية
+wsStatGrantsNote	تصاريح غير ملغاة
+wsStatPending	قيد الانتظار
+wsStatPendingNote	بانتظار المالك
+wsStatTasks	مهام مفتوحة
+wsStatTasksNote	تتضمن علامات الحاجة إلى انتباه
+wsStatusActive	نشط
+wsStatusSuspended	معلّق
+wsStatusRevoked	ملغى
+wsSuspend	تعليق
+wsActivate	إعادة تنشيط
+wsRevoke	إلغاء
+wsGrantsCount	تصاريح
+wsRegisterRequired	معرّف الوكيل والاسم مطلوبان
+wsGrantIdentityRequired	الوكيل والبصمة ومعرّف الإيجار مطلوبة
+wsGrantScopeRequired	اختر محركًا أو أداة واحدة على الأقل
+wsRun	تشغيل
+wsArgRequired	هذه الوسيطة مطلوبة
+wsExecIdentityRequired	املأ الوكيل المنفذ والبصمة أولًا
+wsNoLeaseToken	أصدر إيجارًا والصق رمزه في هوية التنفيذ أولًا
+wsApprovalNeeded	في قائمة انتظار موافقة المالك
+wsExecDone	اكتمل التشغيل
+wsDeduplicated	إعادة تشغيل لا متكررة: أُعيد الإيصال الأصلي ولم يُعد التنفيذ
+wsStateQueued	في قائمة الانتظار
+wsStateWaiting	بانتظار الموافقة
+wsStateRunning	قيد التشغيل
+wsStateSucceeded	نجح
+wsStateFailed	فشل
+wsStateCancelled	أُلغي
+wsStateTimedOut	انتهت المهلة
+wsNeedsAttention	يحتاج إلى انتباه
+wsRiskSensitive	محفوف بالمخاطر
+wsRiskReadOnly	للقراءة فقط
+wsApprove	موافقة
+wsTaskLink	المهمة المرتبطة
+wsDeny	رفض
+wsExpiresTag	ينتهي
 hbTitle	فحص عتاد الجهاز والقياس الفعلي للأداء
 hbDesc	نقرة واحدة تفحص Ollama على 127.0.0.1:11434 والنموذج المحلي المضبوط، وتسجل الشريحة الحقيقية والذاكرة الموحدة والكمون المقاس في تقرير يحمل measured_on_device.
 hbSelfcheck	فحص النموذج الذاتي

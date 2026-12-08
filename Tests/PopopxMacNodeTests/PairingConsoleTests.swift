@@ -242,8 +242,8 @@ final class PairingConsoleTests: XCTestCase {
     func testServedPageCarriesTheGenerateCardAndDeviceColumns() {
         let page = WEBConsoleHTML.document
         XCTAssertTrue(page.contains("pairingGenerate: \"/api/pairing/generate\""))
-        XCTAssertTrue(page.contains("onclick=\"PPX.generatePairing()\""))
-        XCTAssertTrue(page.contains("onclick=\"PPX.copyPairLink()\""))
+        XCTAssertTrue(page.contains("data-ppx-click=\"PPX.generatePairing()\""))
+        XCTAssertTrue(page.contains("data-ppx-click=\"PPX.copyPairLink()\""))
         XCTAssertTrue(page.contains("generatePairing: doGenerate"))
         XCTAssertTrue(page.contains("copyPairLink: doCopyPairLink"))
         XCTAssertTrue(page.contains("id=\"pair-generate\""))

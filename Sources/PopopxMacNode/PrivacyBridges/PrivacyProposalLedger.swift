@@ -759,8 +759,11 @@ public actor PrivacyProposalLedger {
             return
         }
         do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: fileURL, options: .atomic)
+            // P4-F10: the same discipline as the hardened ledgers — 0600 temp
+            // file, fsync, renameat inside an owned 0700 directory, directory
+            // fsync, serialised by an O_EXLOCK sibling. The document format is
+            // unchanged, so existing files stay readable.
+            try HardenedFileWrite.write(data, to: fileURL)
         } catch {
             persistFailures += 1
             lastPersistError = String(describing: error)

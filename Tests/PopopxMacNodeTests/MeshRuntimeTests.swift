@@ -591,7 +591,7 @@ final class MeshRuntimeTests: XCTestCase {
         func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {}
         func rotatePairing() async -> PairingOffer? { nil }
         func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
-        func revokePairing(publicKey: String) async {}
+        func revokePairing(publicKey: String) async -> Bool { false }
         func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
         func submitWireCommand(_ text: String) async -> CommandResult { fatalError("the mesh routes do not run commands") }
         func invokeEngine(_ kind: EngineKind, action: String, payload: [String: JSONValue]) async -> CommandResult { fatalError("the mesh routes do not run engines") }
@@ -630,7 +630,7 @@ final class MeshRuntimeTests: XCTestCase {
         func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {}
         func rotatePairing() async -> PairingOffer? { nil }
         func pairingQR(pixelSize: Int) async -> QRAsset? { nil }
-        func revokePairing(publicKey: String) async {}
+        func revokePairing(publicKey: String) async -> Bool { false }
         func updateSettings(_ settings: NodeSettings) async -> NodeSettings { settings }
         func submitWireCommand(_ text: String) async -> CommandResult { fatalError("not consulted") }
         func invokeEngine(_ kind: EngineKind, action: String, payload: [String: JSONValue]) async -> CommandResult { fatalError("not consulted") }

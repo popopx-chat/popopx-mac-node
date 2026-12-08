@@ -56,9 +56,19 @@ request id answers from it), while a successful redemption marks it used.
 - Parameter substitution: the digest is recomputed at redeem; changed arguments are
   refused, not silently re-approved.
 - Queue pressure: the gate bounds pending requests (`queueFull` → refused).
-- Read-only ledger: not applicable — the gate is intentionally **in-memory**. A
-  pending approval must not survive a restart and be replayed against a fresh
-  process; the requester sees the approval vanish and must propose again.
+- Durable ledger with boot invalidation (ROUND_P4_1/R3): the gate mirrors every
+  request, receipt and audit event into `ledger/agent-approvals.sqlite3`
+  (0600 file / 0700 directory, symlink refused, future `user_version` is
+  read-only). On boot, one transaction marks every leftover `pending` request
+  `invalidated` and every unconsumed receipt `invalidated` (audited as
+  `bootInvalidate`); a process therefore **never** resumes an old approval or
+  redeems an old receipt. A re-proposal with the same request id across a
+  restart is refused as `duplicateRequest`; a fresh proposal mints a fresh
+  record and receipt. When the ledger is unsafe (symlink, foreign owner) or the
+  schema is newer than this build, propose/decide fail closed with
+  `ledgerReadOnly`. Persistence is used to *invalidate*, never to restore —
+  `AgentApprovalPersistenceTests` locks the non-reuse direction across two gate
+  instances over the same store.
 
 ## Live re-check at execution
 

@@ -222,6 +222,42 @@ public actor NodeConsole: NodeConsoleFacade {
     /// `list` / `approve` / `deny` route. Approvals are in-memory by design: an
     /// undecided request must not survive a restart.
     private var agentApprovals: AgentApprovalGate?
+    /// P4-01: the registry, task store and tool registry the pipeline was built
+    /// with, wrapped in the library's `AgentWorkspaceService` so the console
+    /// routes and the tests exercise the same logic. No second instance is
+    /// ever created.
+    private var agentWorkspace: AgentWorkspaceService?
+    /// P4-02: local automation workflows over the same pipeline and stores.
+    /// The coordinator owns scheduling and checkpoints; the ticker task only
+    /// calls `tick()` — no workflow executes without an owner-supplied lease.
+    private var workflowCoordinator: WorkflowCoordinator?
+    private var workflowTicker: Task<Void, Never>?
+    /// P4-04: the local knowledge base — one hardened ledger, keyword-only
+    /// search, no network. Built once at `start()`; the console is the only
+    /// writer.
+    private var knowledgeStore: KnowledgeStore?
+    private var knowledgeControl: KnowledgeControlHandler?
+    /// P4-06: the paired phone's operational surface (tasks / approvals /
+    /// engines / workflows) over `NODE_CMD::control::…`. Built once at
+    /// `start()`, delegating to the same services the console facade uses.
+    private var phoneControl: PhoneControlHandler?
+    /// P4-07: local notifications. The hub tap renders each event into a
+    /// sanitized inbox row and hands it to `UserNotifications`; the payload
+    /// never reaches the store.
+    private var notificationCenter: NodeNotificationCenter?
+    private var notificationObserver: Task<Void, Never>?
+    /// P4-08: snapshot / verify / restore / erase over `backups/`.
+    private var backupService: NodeBackupService?
+    /// P4-09: the counters and gauge samples the Task Center, workflows and
+    /// engine receipts feed. Built once at `start()`.
+    private var metricsCenter: NodeMetricsCenter?
+    /// The pipeline's own scheduler (P4-F14): the persisted terminal history
+    /// and the diagnostics row that were missing before this phase.
+    private var agentScheduler: EngineScheduler?
+    /// P4-10: the boot-built tool registry, kept so the developer surface can
+    /// list it and dry-run candidate descriptors. Registration itself stays
+    /// in-process; no console verb writes to this catalog.
+    private var toolRegistry: ToolRegistry?
     /// In-flight engine calls admitted by a lease, so a revoke can cancel work
     /// that is already running instead of only refusing new dispatches.
     private let leaseInvocations = AgentLeaseInvocationTracker()
@@ -278,6 +314,10 @@ public actor NodeConsole: NodeConsoleFacade {
     private var consoleURLString = ""
     /// Short node fingerprint, used only inside minted call links and UIDs.
     private var nodeReference = ""
+    /// R-55: the console server owns the security-audit sink; the doctor reads
+    /// its counters through this weak bridge (the server already holds the
+    /// facade strongly, so a strong edge back would close a cycle).
+    private weak var consoleServer: LocalWebConsoleServer?
     private var recent: [CommandResult] = []
     private var routerTask: Task<Void, Never>?
     private var clockTask: Task<Void, Never>?
@@ -306,6 +346,12 @@ public actor NodeConsole: NodeConsoleFacade {
     }
 
     // MARK: Lifecycle
+
+    /// R-55: called once by the host after the server exists, so the doctor can
+    /// read the security-audit sink's write health without a strong cycle.
+    func attachConsoleServer(_ server: LocalWebConsoleServer) {
+        consoleServer = server
+    }
 
     /// Starts the command router. The web server itself is started by the host
     /// (`NodeModel`) because it owns the socket and the browser launch.
@@ -481,6 +527,21 @@ public actor NodeConsole: NodeConsoleFacade {
         // Telegram is the only pull-based platform; the call is a no-op while the
         // bridge is off, and the adapter is only constructed inside it when on.
         _ = await externalIM?.pollOnce()
+        // P4-F09: the 「按计划」 morning broadcast now has a real caller. The
+        // engine re-checks the switch, the fire window, the feed list and the
+        // same-day bookmark, so a stray minute tick can never mint a second
+        // bulletin; the run itself is announced by the engine's own events.
+        if let node = engines as? TenBusinessEngines,
+           let broadcast = await node.morningScheduledTick() {
+            await hub.publish(
+                .system,
+                broadcast.ok
+                    ? "按计划晨间电视已完成 / scheduled morning broadcast finished"
+                    : "按计划晨间电视失败 / scheduled morning broadcast failed",
+                level: broadcast.ok ? .success : .warning,
+                payload: ["ok": .bool(broadcast.ok)]
+            )
+        }
     }
 
     /// SMP-originated commands run regardless of the console being open; the
@@ -605,6 +666,37 @@ public actor NodeConsole: NodeConsoleFacade {
                 delivered ? "能力治理回执已回传 / governance reply delivered" : "能力治理回执待回传 / queued in outbox",
                 level: result.ok ? .notice : .warning,
                 payload: ["commandId": .string(command.id), "delivered": .bool(delivered)]
+            )
+            return
+        }
+        // P4-06: the paired phone's operational surface (tasks / approvals /
+        // engines / workflows). The bridge whitelist already admitted this
+        // sender; the handler still re-checks the flag, and it reuses the
+        // same services the console facade uses, so a capability cannot be
+        // reachable from one side and hidden from the other.
+        if command.serviceId == PhoneControlCommand.serviceID {
+            let result: CommandResult
+            if let phoneControl {
+                result = await phoneControl.handle(command)
+            } else {
+                result = CommandResult(
+                    commandID: command.id, engine: .shadowCos, ok: false,
+                    headline: "节点控制未装配 / node control is not assembled",
+                    cardLabel: PhoneControlCommand.cardLabel
+                )
+            }
+            record(result)
+            let delivered = await signaling.deliver(result, to: command.serviceId)
+            await hub.publish(
+                .system,
+                "节点控制回执 / control reply · \(command.action) → \(result.ok ? "ok" : "refused")"
+                    + (delivered ? " · 已回传 iOS / delivered" : " · 待回传 / queued in outbox"),
+                level: result.ok ? .notice : .warning,
+                payload: [
+                    "commandId": .string(command.id),
+                    "action": .string(command.action),
+                    "delivered": .bool(delivered)
+                ]
             )
             return
         }
@@ -1118,22 +1210,77 @@ public actor NodeConsole: NodeConsoleFacade {
     }
 
     /// P2: assembles the agent execution chain and its built-in tool catalog.
-    /// The registries persist under `ledger/`; the approval gate is in-memory,
-    /// because an undecided request must not survive a restart and be replayed
-    /// against a fresh process. Registration failures are published, never
-    /// swallowed — a tool that failed to register is a gate that cannot answer.
+    /// The registries persist under `ledger/`; the approval gate keeps its
+    /// live state in memory, because an undecided request must not survive a
+    /// restart and be replayed against a fresh process. R3 adds the durable
+    /// half: the request/decision/receipt/audit history lands in SQLite and
+    /// `boot()` invalidates every leftover pending request and unconsumed
+    /// receipt before the pipeline serves anything. Registration failures are
+    /// published, never swallowed — a tool that failed to register is a gate
+    /// that cannot answer.
     private func configureAgentPipeline(leases: AgentLeaseManager) async {
         let tools = ToolRegistry(ledgerURL: AppPaths.agentToolRegistryFile)
+        toolRegistry = tools
         let capabilities = AgentCapabilityRegistry(ledgerURL: AppPaths.agentCapabilityLedgerFile)
-        let approvals = AgentApprovalGate()
-        let dedup = DeduplicationStore(ledgerURL: AppPaths.agentIdempotencyLedgerFile)
-        let tasks = AgentTaskStore(ledgerURL: AppPaths.agentTaskLedgerFile)
+        let approvals = AgentApprovalGate(
+            store: AgentApprovalStore(url: AppPaths.agentApprovalLedgerFile))
+        let bootInvalidation = await approvals.boot()
+        let metrics = NodeMetricsCenter(url: AppPaths.metricsFile)
+        metricsCenter = metrics
+        // P4-08/F04: a persisted in-flight entry belongs to a dead process.
+        // Resolving it as "outcome unknown" is exactly the honest record the
+        // ledger was missing; without the flag it would claim "in flight"
+        // forever.
+        let dedup = DeduplicationStore(
+            ledgerURL: AppPaths.agentIdempotencyLedgerFile,
+            recoverInterruptedInFlight: true)
+        // P4-08/F05: non-terminal tasks from a previous process are closed as
+        // failed in one persist, so the Task Center never shows a run that
+        // can no longer settle.
+        let tasks = AgentTaskStore(
+            ledgerURL: AppPaths.agentTaskLedgerFile,
+            metrics: metrics,
+            reconcileOnBoot: true)
+        // P4-F14: the pipeline's scheduler keeps terminal history on disk and
+        // appears in diagnostics; before this phase it did neither.
         let scheduler = EngineScheduler(
             maximumConcurrency: 2,
             maximumCost: 16,
             defaultTimeoutSeconds: 300,
-            maximumRecords: 256
+            maximumRecords: 256,
+            historyURL: AppPaths.ledger.appendingPathComponent("agent-scheduler.json")
         )
+        agentScheduler = scheduler
+        let recoveredInFlight = await dedup.recoveredInFlightCount()
+        if recoveredInFlight > 0 {
+            await hub.publish(
+                .system,
+                "幂等账本已结算 \(recoveredInFlight) 条中断中的执行（结果未知）/ \(recoveredInFlight) in-flight execution(s) resolved as outcome-unknown on boot",
+                level: .warning,
+                payload: ["count": .int(recoveredInFlight)]
+            )
+        }
+        let reconciledTasks = await tasks.reconciledOnBootCount()
+        if reconciledTasks > 0 {
+            await hub.publish(
+                .system,
+                "任务账本已结算 \(reconciledTasks) 个跨重启失联任务 / \(reconciledTasks) orphaned task(s) reconciled on boot",
+                level: .notice,
+                payload: ["count": .int(reconciledTasks)]
+            )
+        }
+        if let invalidation = bootInvalidation,
+           invalidation.pendingInvalidated + invalidation.receiptsInvalidated > 0 {
+            await hub.publish(
+                .system,
+                "审批账本已失效 \(invalidation.pendingInvalidated) 个遗留待审批与 \(invalidation.receiptsInvalidated) 份未消费回执 / invalidated \(invalidation.pendingInvalidated) stale pending approval(s) and \(invalidation.receiptsInvalidated) unconsumed receipt(s) on boot",
+                level: .warning,
+                payload: [
+                    "pending": .int(invalidation.pendingInvalidated),
+                    "receipts": .int(invalidation.receiptsInvalidated),
+                ]
+            )
+        }
         // One tool per catalog action, so the registry cannot describe a
         // routing the engine table does not perform. Catalog actions marked
         // destructive or owner-approval are `.destructive`; status-style reads
@@ -1199,6 +1346,127 @@ public actor NodeConsole: NodeConsoleFacade {
         )
         agentApprovals = approvals
         agentPipeline = pipeline
+        agentWorkspace = AgentWorkspaceService(
+            capabilities: capabilities,
+            tools: tools,
+            tasks: tasks,
+            bootAt: Date()
+        )
+        let workflowStore = WorkflowStore(
+            definitionsURL: AppPaths.workflowDefinitionsFile,
+            runsURL: AppPaths.workflowRunsFile
+        )
+        let coordinator = WorkflowCoordinator(
+            store: workflowStore,
+            pipeline: pipeline,
+            tools: tools,
+            metrics: metrics
+        )
+        await coordinator.boot()
+        workflowCoordinator = coordinator
+        // P4-06: the phone namespace reuses these exact services. When the node
+        // is shutting down the weak self is gone and every family refuses —
+        // a control surface must never answer as if it had acted.
+        phoneControl = PhoneControlHandler(
+            tasks: { [weak self] request in
+                guard let self else {
+                    return AgentTaskCenterReport(
+                        ok: false, verb: request.verb,
+                        detail: "节点未在运行 / the node is not running", tasks: [])
+                }
+                return await self.agentTaskCenter(request)
+            },
+            approvals: { [weak self] request in
+                guard let self else {
+                    return AgentApprovalControlReport(
+                        ok: false, verb: request.verb,
+                        detail: "节点未在运行 / the node is not running", pending: [])
+                }
+                return await self.applyApprovalControl(request, by: "phone")
+            },
+            workflows: { [weak self] request in
+                guard let self else {
+                    return WorkflowControlReport(
+                        ok: false, verb: request.verb,
+                        detail: "节点未在运行 / the node is not running")
+                }
+                return await self.workflowControl(request)
+            },
+            history: { [weak self] limit in
+                guard let self else { return .unavailable }
+                return await self.engineHistory(engine: nil, limit: limit)
+            }
+        )
+        let knowledge = KnowledgeStore(url: AppPaths.knowledgeLedgerFile)
+        knowledgeStore = knowledge
+        knowledgeControl = KnowledgeControlHandler(store: knowledge)
+        if let warning = await knowledge.warning() {
+            await hub.publish(
+                .system,
+                "知识库账本以只读方式打开：\(warning) / the knowledge ledger opened read-only",
+                level: .warning,
+                payload: [:])
+        }
+        // P4-07: every console event of user-visible severity becomes one
+        // sanitized inbox row. The tap passes channel/level/message only —
+        // the event payload is not a parameter, so it cannot reach the store.
+        let notifications = NodeNotificationCenter(
+            url: AppPaths.notificationsFile,
+            deliverer: SystemNotificationDeliverer())
+        notificationCenter = notifications
+        notificationObserver = Task {
+            for await event in await ConsoleEventHub.shared.subscribe(replayBacklog: false) {
+                guard !Task.isCancelled else { return }
+                switch event.level {
+                case .notice, .success, .warning, .error:
+                    _ = await notifications.publish(
+                        category: event.channel,
+                        level: event.level,
+                        title: "POPOPX · \(event.channel.rawValue)",
+                        message: event.message)
+                case .debug, .info:
+                    continue
+                }
+            }
+        }
+        // P4-08: snapshots live in `backups/`; restore names a file, so a
+        // knowledge ledger larger than the HTTP body cap is still restorable.
+        backupService = NodeBackupService()
+        // P4-09: count receipts that reach the engine ledger.
+        if let engines = engines as? TenBusinessEngines {
+            await engines.attachMetricsTap(metrics)
+        }
+        workflowTicker = Task { [weak self] in
+            while !Task.isCancelled {
+                let created = await coordinator.tick()
+                if !created.isEmpty {
+                    await self?.hub.publish(
+                        .system,
+                        "工作流触发了 \(created.count) 个待启动运行 / \(created.count) scheduled workflow run(s) await execution identity",
+                        level: .notice,
+                        payload: ["runs": .int(created.count)]
+                    )
+                }
+                // P4-09: one gauge sample per tick, next to the workflow
+                // scheduling it already runs.
+                if let self {
+                    var pendingApprovals = 0
+                    var queueDepth = 0
+                    if let gate = await self.agentApprovals {
+                        pendingApprovals = await gate.pending().count
+                    }
+                    if let queue = await self.gatewayQueue {
+                        queueDepth = await queue.snapshot().queueDepth
+                    }
+                    if let metrics = await self.metricsCenter {
+                        metrics.sample(
+                            approvalPending: pendingApprovals,
+                            schedulerQueueDepth: queueDepth)
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+            }
+        }
     }
 
     // MARK: Mesh runtime (P3.1 / R-51)
@@ -3371,6 +3639,10 @@ public actor NodeConsole: NodeConsoleFacade {
         await environment.cancelInstall()
     }
 
+    public func installStatus() async -> InstallState {
+        await environment.installState()
+    }
+
     public func setEngineEnabled(_ kind: EngineKind, enabled: Bool) async {
         _ = await settings.mutate { document in
             document.enginesEnabled[kind.rawValue] = enabled
@@ -3417,13 +3689,15 @@ public actor NodeConsole: NodeConsoleFacade {
         await signaling.qrAsset(pixelSize: pixelSize)
     }
 
-    public func revokePairing(publicKey: String) async {
-        await signaling.revokeDevice(publicKey: publicKey)
+    public func revokePairing(publicKey: String) async -> Bool {
+        let revoked = await signaling.revokeDevice(publicKey: publicKey)
+        guard revoked else { return false }
         await hub.publish(
             .pairing,
             "已撤销设备 / device revoked: \(TextKit.truncate(publicKey, to: 16))",
             level: .warning
         )
+        return true
     }
 
     public func updateSettings(_ incoming: NodeSettings) async -> NodeSettings {
@@ -3582,7 +3856,14 @@ public actor NodeConsole: NodeConsoleFacade {
         let result: CommandResult
         if let node = engines as? TenBusinessEngines,
            let handle = await node.engineHandle(kind.rawValue) {
-            result = await handle.execute(action: action, payload: payload, executionID: executionID)
+            result = await handle.execute(
+                action: action,
+                payload: payload,
+                executionID: executionID,
+                origin: .localConsole
+            )
+        } else if let node = engines as? TenBusinessEngines {
+            result = await node.invoke(kind, action: action, payload: payload, origin: .localConsole)
         } else {
             result = await engines.invoke(kind, action: action, payload: payload)
         }
@@ -3625,6 +3906,16 @@ public actor NodeConsole: NodeConsoleFacade {
                 records: await gatewayQueue.records(limit: 100)
             )
             row.source = "command-gateway"
+            metrics.append(row)
+        }
+        // P4-F14: the agent pipeline's scheduler used to be invisible here and
+        // kept no history. It now persists terminal records and reports them.
+        if let agentScheduler {
+            var row = SchedulerMetrics.scheduler(
+                await agentScheduler.snapshot(),
+                records: await agentScheduler.records(limit: 100)
+            )
+            row.source = "agent-pipeline"
             metrics.append(row)
         }
         return metrics
@@ -4041,6 +4332,16 @@ public actor NodeConsole: NodeConsoleFacade {
     /// the gate; the requester redeems it on its next invoke with the same
     /// request id, so nothing here ever hands the page a receipt.
     public func agentApprovalControl(_ request: AgentApprovalControlRequest) async -> AgentApprovalControlReport {
+        await applyApprovalControl(request, by: "console")
+    }
+
+    /// One decision path for every surface: the console passes `"console"`,
+    /// the P4-06 phone handler passes `"phone"`, and the receipt's
+    /// `decidedBy` plus the mesh audit record which surface the owner used.
+    private func applyApprovalControl(
+        _ request: AgentApprovalControlRequest,
+        by surface: String
+    ) async -> AgentApprovalControlReport {
         let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let agentApprovals else {
             return AgentApprovalControlReport(
@@ -4068,14 +4369,14 @@ public actor NodeConsole: NodeConsoleFacade {
                 )
             }
             do {
-                let receipt = try await agentApprovals.decide(requestID: requestID, verb: verb, by: "console")
+                let receipt = try await agentApprovals.decide(requestID: requestID, verb: verb, by: surface)
                 // R-53: the owner's decision is part of the mesh audit chain
                 // (consumption is recorded by the pipeline observer).
                 if let meshRuntime {
                     _ = try? await meshRuntime.audit.append(
                         kind: receipt == nil ? .approvalDenied : .approvalGranted,
                         subject: requestID,
-                        detail: "decided by console"
+                        detail: "decided by \(surface)"
                     )
                 }
                 await hub.publish(
@@ -4114,6 +4415,194 @@ public actor NodeConsole: NodeConsoleFacade {
                 pending: await agentApprovals.pending()
             )
         }
+    }
+
+    // MARK: NodeConsoleFacade — P4-01 agent workspace
+
+    /// P4-01: the operator's agent lifecycle surface. All logic lives in the
+    /// library's `AgentWorkspaceService` (so it is testable with real stores);
+    /// this method only adds the console announcement.
+    public func agentRegistryControl(_ request: AgentRegistryRequest) async -> AgentRegistryReport {
+        let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let agentWorkspace else {
+            return AgentRegistryReport(
+                ok: false, verb: verb,
+                detail: "Agent 管线未装配 / the agent pipeline is not assembled",
+                agents: []
+            )
+        }
+        let report = await agentWorkspace.registryControl(request)
+        if report.ok, verb != "list" {
+            await hub.publish(
+                .system,
+                "Agent 台账已更新 / agent registry updated",
+                level: verb == "register" ? .notice : .warning,
+                payload: ["verb": .string(verb)]
+            )
+        }
+        return report
+    }
+
+    /// P4-01: grant issuance is the only way an agent becomes executable. The
+    /// service validates engines and tools against the live catalog/registry.
+    public func agentGrantControl(_ request: AgentGrantRequest) async -> AgentGrantReport {
+        let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let agentWorkspace else {
+            return AgentGrantReport(
+                ok: false, verb: verb,
+                detail: "Agent 管线未装配 / the agent pipeline is not assembled",
+                grants: []
+            )
+        }
+        let report = await agentWorkspace.grantControl(request)
+        if report.ok, verb != "list" {
+            await hub.publish(
+                .system,
+                "能力台账已更新 / capability ledger updated",
+                level: verb == "issue" ? .notice : .warning,
+                payload: ["verb": .string(verb), "grants": .int(report.grants.count)]
+            )
+        }
+        return report
+    }
+
+    /// P4-01: the Task Center is read-only; the service applies the
+    /// `needsAttention` rule for tasks stranded by a restart.
+    public func agentTaskCenter(_ request: AgentTaskCenterRequest) async -> AgentTaskCenterReport {
+        let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let agentWorkspace else {
+            return AgentTaskCenterReport(
+                ok: false, verb: verb,
+                detail: "Agent 管线未装配 / the agent pipeline is not assembled",
+                tasks: []
+            )
+        }
+        return await agentWorkspace.taskCenter(request)
+    }
+
+    /// P4-01: templates bound to tools that are actually registered right now.
+    public func agentTemplateList() async -> [AgentTaskTemplate] {
+        guard let agentWorkspace else { return [] }
+        return await agentWorkspace.templateList()
+    }
+
+    /// P4-02: the workflow operator surface. The coordinator runs steps through
+    /// the same pipeline as `agentInvoke`; this override only adds the console
+    /// announcement for mutations. A `list` stays silent.
+    public func workflowControl(_ request: WorkflowControlRequest) async -> WorkflowControlReport {
+        let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let workflowCoordinator else {
+            return WorkflowControlReport(
+                ok: false, verb: verb,
+                detail: "工作流协调器未装配 / the workflow coordinator is not assembled"
+            )
+        }
+        let report = await workflowCoordinator.control(request)
+        if report.ok, verb != "list" {
+            await hub.publish(
+                .system,
+                "工作流指令已执行 / workflow verb executed: \(verb)",
+                level: verb == "cancel" ? .warning : .notice,
+                payload: ["verb": .string(verb), "detail": .string(report.detail)]
+            )
+        }
+        return report
+    }
+
+    /// P4-04: the knowledge base surface. The handler maps verbs onto the
+    /// store and always answers with the fresh ledger state; this override
+    /// only adds the console announcement for mutations. Reads stay silent.
+    public func knowledgeControl(_ request: KnowledgeControlRequest) async -> KnowledgeControlReport {
+        guard let knowledgeControl else {
+            return KnowledgeControlReport.unavailable(verb: request.verb)
+        }
+        let report = await knowledgeControl.control(request)
+        let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if report.ok, verb != "list", verb != "search" {
+            await hub.publish(
+                .system,
+                "知识库指令已执行 / knowledge verb executed: \(verb)",
+                level: verb == "erase" || verb == "remove" ? .warning : .notice,
+                payload: ["verb": .string(verb), "detail": .string(report.detail)]
+            )
+        }
+        return report
+    }
+
+    public func knowledgeUpload(collectionID: String, filename: String, data: Data) async -> KnowledgeControlReport {
+        guard let knowledgeControl else {
+            return KnowledgeControlReport.unavailable(verb: "import")
+        }
+        return await knowledgeControl.upload(collectionID: collectionID, filename: filename, data: data)
+    }
+
+    /// P4-07: the notification center surface. Delivery state (including a
+    /// denied permission) is answered inside the report, so the console can
+    /// show why no banner appeared.
+    public func notificationsControl(_ request: NotificationControlRequest) async -> NotificationControlReport {
+        guard let notificationCenter else {
+            return NotificationControlReport.unavailable(verb: request.verb)
+        }
+        return await notificationCenter.control(request)
+    }
+
+    /// P4-08: backup list/verify/restore/erase. A facade without a service
+    /// refuses instead of pretending an empty archive.
+    public func backupControl(_ request: BackupControlRequest) async -> BackupControlReport {
+        guard let backupService else {
+            return BackupControlReport.unavailable(verb: request.verb)
+        }
+        return await backupService.control(request)
+    }
+
+    public func backupCreate() async -> BackupControlReport {
+        guard let backupService else {
+            return BackupControlReport.unavailable(verb: "create")
+        }
+        return await backupService.create()
+    }
+
+    /// P4-09: counters and gauge samples. The center is a lock-based final
+    /// class, so this needs no await on its side.
+    public func metricsControl(_ request: MetricsControlRequest) async -> MetricsControlReport {
+        guard let metricsCenter else {
+            return MetricsControlReport.unavailable(verb: request.verb)
+        }
+        return metricsCenter.control(request)
+    }
+
+    public func toolCatalogControl(_ request: ToolCatalogRequest) async -> ToolCatalogReport {
+        switch request.verb {
+        case "list":
+            guard let toolRegistry else {
+                return ToolCatalogReport.unavailable(verb: request.verb)
+            }
+            return DeveloperToolCatalog.listReport(
+                tools: await toolRegistry.allTools(),
+                limit: request.limit ?? DeveloperToolCatalog.defaultListLimit,
+                warning: await toolRegistry.warning(),
+                readOnly: await toolRegistry.isReadOnly())
+        case "verify":
+            return DeveloperToolCatalog.verifyReport(descriptor: request.descriptor)
+        default:
+            return ToolCatalogReport(
+                ok: false, verb: request.verb,
+                detail: "未知开发者指令 / unknown developer verb: \(request.verb)")
+        }
+    }
+
+    /// P4-03: the engines card's read-only history. The node keeps it; a
+    /// facade without one already answers `.unavailable` by default.
+    public func engineHistory(engine: EngineKind?, limit: Int) async -> EngineHistoryReport {
+        guard let node = engines as? TenBusinessEngines else { return .unavailable }
+        let status = await node.executionLedgerStatus()
+        let records = await node.recentExecutions(engine: engine, limit: limit)
+        return EngineHistoryReport(
+            ok: true,
+            records: records,
+            warning: status.warning,
+            readOnly: status.readOnly
+        )
     }
 
     /// The gate every external Agent Host request passes before an engine runs.
@@ -4550,7 +5039,11 @@ public actor NodeConsole: NodeConsoleFacade {
         let config = (await settings.current()).assistantConfig.normalised
         var probes: [DoctorProbe] = [
             LiveIntegrationDoctor.keychainProbe(assistantSecrets),
-            LiveIntegrationDoctor.signalingProbe(signaling)
+            LiveIntegrationDoctor.secretCustodyProbe(store: assistantSecrets),
+            LiveIntegrationDoctor.signalingProbe(signaling),
+            LiveIntegrationDoctor.consoleSecurityAuditProbe { [weak self] in
+                await self?.consoleServer?.securityAuditStatus()
+            }
         ]
         if let assistantInkling {
             probes.append(LiveIntegrationDoctor.localModelProbe(assistantInkling))
@@ -5046,6 +5539,7 @@ final class NodeModel: ObservableObject {
         let stack = Self.buildStack()
         console = stack.console
         server = stack.server
+        await stack.console.attachConsoleServer(stack.server)
 
         // Bind the socket before waking the bridge: the console URL is only
         // trustworthy once the listener exists, and a failed bind must not leave a
@@ -5425,7 +5919,9 @@ final class NodeModel: ObservableObject {
             settings: settings,
             hub: hub
         )
-        return (console, LocalWebConsoleServer(facade: console))
+        return (console, LocalWebConsoleServer(
+            facade: console,
+            securityAudit: RequestAuditLog(url: AppPaths.consoleSecurityAuditFile)))
     }
 
     private func installSignalHandlers() {
