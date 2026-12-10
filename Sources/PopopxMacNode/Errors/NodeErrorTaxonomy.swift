@@ -724,15 +724,16 @@ extension UpdateTransportError: NodeStructuredError {
 extension WEBConsoleError: NodeStructuredError {
     public var category: NodeErrorCategory {
         switch self {
-        case .unauthorized, .leaseRefused, .agentRefused, .meshRefused, .csrfRefused: return .permission
+        case .unauthorized, .leaseRefused, .agentRefused, .meshRefused, .papRefused, .csrfRefused: return .permission
         case .rateLimited, .listenerFailed: return .retryable
         case .foreignAuthority, .addressNotLoopback, .websocketUnsupported: return .securityViolation
         case .notFound, .portOutOfRange, .missingContentLength, .malformedHeaders, .unsupportedEncoding,
              .targetTooLong, .emptyBody, .undecodableBody, .unsupportedMethod, .noPairingOffer,
-             .unknownEngine, .badEngine, .configurationRefused, .meshInvalid: return .userInput
+             .unknownEngine, .badEngine, .configurationRefused, .meshInvalid, .papInvalid: return .userInput
         case .payloadTooLarge, .oversizedHead, .agentConflict: return .resourceExhausted
         case .notListening, .alreadyListening, .writerClosed: return .nonRetryable
-        case .sendFailed, .connectionClosed, .agentFailed, .agentUnavailable, .meshUnavailable: return .externalDependency
+        case .sendFailed, .connectionClosed, .agentFailed, .agentUnavailable, .meshUnavailable,
+             .papUnavailable: return .externalDependency
         }
     }
 }

@@ -92,6 +92,14 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
     case meshRefused(String)
     /// The mesh request itself was malformed or named something unknown. 400.
     case meshInvalid(String)
+    /// No PAP v1 worker is assembled in this build. 503.
+    case papUnavailable(String)
+    /// The PAP envelope or one of its security gates refused (bad signature,
+    /// unregistered sender, refused callback URL). 403.
+    case papRefused(String)
+    /// The PAP envelope itself was malformed, replayed, or named a capability
+    /// this node does not execute. 400.
+    case papInvalid(String)
     /// No WebSocket endpoint exists on this server. Any `Upgrade` request is
     /// refused before a route runs; always 400 after admission and recorded in
     /// the console security audit log.
@@ -125,6 +133,9 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
         case .meshUnavailable: return 503
         case .meshRefused: return 403
         case .meshInvalid: return 400
+        case .papUnavailable: return 503
+        case .papRefused: return 403
+        case .papInvalid: return 400
         case .addressNotLoopback, .portOutOfRange, .listenerFailed, .sendFailed,
              .connectionClosed, .writerClosed: return 500
         }
@@ -194,6 +205,12 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
             return "Mesh refused (403): \(detail)"
         case .meshInvalid(let detail):
             return "Mesh request refused (400): \(detail)"
+        case .papUnavailable(let detail):
+            return "PAP worker unavailable (503): \(detail)"
+        case .papRefused(let detail):
+            return "PAP envelope refused (403): \(detail)"
+        case .papInvalid(let detail):
+            return "PAP envelope refused (400): \(detail)"
         case .websocketUnsupported(let detail):
             return "No WebSocket endpoint on this console (400): \(detail). The node-owned channel is the SSE stream at \(ConsoleRoute.events)."
         case .sendFailed(let detail):
@@ -12093,6 +12110,63 @@ public actor LocalWebConsoleServer {
                 throw Self.meshError(error)
             }
 
+        case ConsoleRoute.papCapabilities:
+            // GET: answers from the worker's assembled capability set. The
+            // registration envelope advertises exactly these rows.
+            let snapshot = await facade.papSnapshot()
+            return try json(snapshot.capabilityReport)
+
+        case ConsoleRoute.papStatus:
+            return try json(await facade.papSnapshot())
+
+        case ConsoleRoute.papTasks:
+            // The direct dispatch channel. The console bearer token already
+            // gated the transport; the worker still runs the whole PAP
+            // validation ladder, including the Ed25519 signature.
+            let body: PAPTaskEnvelope = try decode(PAPTaskEnvelope.self, from: request)
+            switch await facade.papReceiveTask(body, channel: .local) {
+            case let .success(receipt):
+                return try json(receipt)
+            case let .failure(error):
+                throw Self.papError(error)
+            }
+
+        case ConsoleRoute.papRegistryTasks:
+            // The registry-relayed channel: the worker additionally requires
+            // the sender key's fingerprint on `config/pap_senders.json`.
+            let body: PAPTaskEnvelope = try decode(PAPTaskEnvelope.self, from: request)
+            switch await facade.papReceiveTask(body, channel: .registered) {
+            case let .success(receipt):
+                return try json(receipt)
+            case let .failure(error):
+                throw Self.papError(error)
+            }
+
+        case ConsoleRoute.papRegistration:
+            // The registry endpoint is operator-supplied; the route checks its
+            // shape so a malformed URL dies before the facade is reached. The
+            // worker re-validates (defence in depth) before dialing.
+            let body: PAPRegistrationRequest = try decode(PAPRegistrationRequest.self, from: request)
+            let registry = body.registryURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = URL(string: registry),
+                  let scheme = url.scheme?.lowercased(),
+                  let host = url.host, !host.isEmpty else {
+                throw WEBConsoleError.badEngine("registry_url 需为完整 URL / registry_url must be an absolute URL")
+            }
+            if scheme != "https" {
+                let loopback = scheme == "http"
+                    && ["127.0.0.1", "localhost", "::1"].contains(host.lowercased())
+                guard loopback else {
+                    throw WEBConsoleError.badEngine("registry_url 必须为 https（回环 http 除外）/ registry_url must be https (loopback http is allowed)")
+                }
+            }
+            switch await facade.papRegisterCapabilities(registryURL: registry) {
+            case let .success(report):
+                return try json(report)
+            case let .failure(error):
+                throw Self.papError(error)
+            }
+
         case ConsoleRoute.privacyAuthorize:
             // The one console-only privacy route: it raises the TCC dialog, which no
             // tool path may do. The reply is the state macOS settled on, plus the
@@ -13107,12 +13181,32 @@ public actor LocalWebConsoleServer {
         }
     }
 
+    /// The PAP surface follows the same taxonomy: a missing worker is 503, a
+    /// refused envelope (signature, allow-list, callback policy) 403, and a
+    /// malformed or unknown task 400.
+    static func papError(_ failure: PAPSurfaceFailure) -> WEBConsoleError {
+        switch failure {
+        case let .unavailable(detail):
+            return .papUnavailable(detail)
+        case let .refused(detail, category):
+            switch category {
+            case .permission, .securityViolation:
+                return .papRefused(detail)
+            default:
+                return .papInvalid(detail)
+            }
+        }
+    }
+
     static func allows(_ method: String, for path: String) -> Bool {
         let readable: Set<String> = [
             ConsoleRoute.index, ConsoleRoute.snapshot, ConsoleRoute.events,
             ConsoleRoute.pairingQR, ConsoleRoute.health,
             // The mesh card is a cached-status poll; every mutating verb stays POST.
             ConsoleRoute.meshStatus,
+            // The PAP capability and status cards are cached reads; task
+            // reception and registration stay POST-only.
+            ConsoleRoute.papCapabilities, ConsoleRoute.papStatus,
             // The discovery card is the one capability read a navigation could legitimately
             // want, and it costs a cached answer. `/scan` stays POST-only: it waits.
             ConsoleRoute.discoveryCapabilities
@@ -13132,6 +13226,7 @@ public actor LocalWebConsoleServer {
         let readable: Set<String> = [
             ConsoleRoute.index, ConsoleRoute.snapshot, ConsoleRoute.events,
             ConsoleRoute.pairingQR, ConsoleRoute.health, ConsoleRoute.meshStatus,
+            ConsoleRoute.papCapabilities, ConsoleRoute.papStatus,
             ConsoleRoute.discoveryCapabilities
         ]
         if path.hasPrefix(ConsoleRoute.toolPrefix) { return "POST" }

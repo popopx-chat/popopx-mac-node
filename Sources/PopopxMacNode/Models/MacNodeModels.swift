@@ -3523,6 +3523,13 @@ public enum AppPaths {
     public static var meshDispatchLedgerFile: URL { ledger.appendingPathComponent("mesh-dispatch.json") }
     public static var meshAuditFile: URL { ledger.appendingPathComponent("mesh-audit.json") }
     public static var meshRevocationsFile: URL { ledger.appendingPathComponent("mesh-revocations.json") }
+
+    // PAP v1 worker stores. Its Ed25519 seed is its own file so rotating it
+    // never touches the mesh identity; the sender allow-list names registered-
+    // channel public keys, and fingerprints are derived at load, never stored.
+    public static var pap: URL { root.appendingPathComponent("pap", isDirectory: true) }
+    public static var papKeyDirectory: URL { pap.appendingPathComponent("keys", isDirectory: true) }
+    public static var papSenderKeysFile: URL { config.appendingPathComponent("pap_senders.json") }
     /// P2 tool registry: descriptors, availability and audit events. Arguments
     /// are never persisted here — a tool record names its schema, not a call.
     public static var agentToolRegistryFile: URL { ledger.appendingPathComponent("agent-tools.json") }
@@ -4940,6 +4947,23 @@ public protocol NodeConsoleFacade: Sendable {
     func meshControl(_ request: MeshControlRequest) async -> Result<MeshControlReport, MeshSurfaceFailure>
     /// One remote dispatch through the assembled scheduler (real transport).
     func meshDispatch(_ request: MeshDispatchWireRequest) async -> Result<MeshDispatchReport, MeshSurfaceFailure>
+
+    // MARK: PAP v1 worker
+
+    /// The worker read model behind `/api/pap/v1/status` and the capability
+    /// list behind `/api/pap/v1/capabilities`. A facade without a worker
+    /// answers the honest empty snapshot, never an invented capability.
+    func papSnapshot() async -> PAPWorkerSnapshot
+    /// One signed PAP task envelope. `channel` distinguishes a direct dispatch
+    /// from one relayed by the registry; the registered channel additionally
+    /// requires the sender key's fingerprint on the allow-list.
+    func papReceiveTask(
+        _ envelope: PAPTaskEnvelope,
+        channel: PAPTaskChannel
+    ) async -> Result<PAPTaskReceipt, PAPSurfaceFailure>
+    /// Advertises this node's capabilities to the operator-supplied
+    /// `popopx-service-suite` registry endpoint.
+    func papRegisterCapabilities(registryURL: String) async -> Result<PAPRegistrationReport, PAPSurfaceFailure>
 }
 
 /// Facade-level answer when no mesh runtime is assembled or the runtime
@@ -5319,6 +5343,21 @@ public extension NodeConsoleFacade {
     func meshDispatch(_ request: MeshDispatchWireRequest) async -> Result<MeshDispatchReport, MeshSurfaceFailure> {
         .failure(.unavailable("本节点未装配 Mesh Runtime / this facade has no mesh runtime"))
     }
+
+    // MARK: PAP v1 worker
+
+    func papSnapshot() async -> PAPWorkerSnapshot { .empty }
+
+    func papReceiveTask(
+        _ envelope: PAPTaskEnvelope,
+        channel: PAPTaskChannel
+    ) async -> Result<PAPTaskReceipt, PAPSurfaceFailure> {
+        .failure(.unavailable("本节点未装配 PAP v1 Worker / this facade has no PAP worker"))
+    }
+
+    func papRegisterCapabilities(registryURL: String) async -> Result<PAPRegistrationReport, PAPSurfaceFailure> {
+        .failure(.unavailable("本节点未装配 PAP v1 Worker / this facade has no PAP worker"))
+    }
 }
 
 // MARK: - Console API paths
@@ -5525,6 +5564,20 @@ public enum ConsoleRoute {
     public static let meshControl = "/api/mesh/control"
     public static let meshDispatch = "/api/mesh/dispatch"
 
+    // MARK: PAP v1 worker (cross-product scheduler)
+    //
+    // The execution end of the PAP v1 contract. Signed task envelopes arrive
+    // either directly (`/tasks`) or through the registry relay
+    // (`/registry/tasks`); capabilities and status are GETs so a poll never
+    // spends worker state; registration is a POST because it dials the
+    // operator-supplied registry endpoint.
+
+    public static let papCapabilities = "/api/pap/v1/capabilities"
+    public static let papStatus = "/api/pap/v1/status"
+    public static let papTasks = "/api/pap/v1/tasks"
+    public static let papRegistryTasks = "/api/pap/v1/registry/tasks"
+    public static let papRegistration = "/api/pap/v1/registration"
+
     /// `/v1/tools/{domain}/proposals/{id}/{verb}` — the approval gate, addressed by
     /// proposal id.
     public static func proposalDecision(_ domain: String, id: String, verb: String) -> String {
@@ -5563,7 +5616,8 @@ public enum ConsoleRoute {
         engineHistory,
         notificationsControl, backupControl, backupCreate, metricsControl,
         toolCatalog,
-        meshStatus, meshControl, meshDispatch
+        meshStatus, meshControl, meshDispatch,
+        papCapabilities, papStatus, papTasks, papRegistryTasks, papRegistration
     ]
 
     /// The tool endpoints, kept out of `all` because `all` is the SPA surface the
