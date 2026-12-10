@@ -15,6 +15,7 @@
 //
 
 import AppKit
+import CryptoKit
 import Foundation
 import ServiceManagement
 import SwiftUI
@@ -218,6 +219,10 @@ public actor NodeConsole: NodeConsoleFacade {
     /// manager and pipeline (which it shares, never duplicates); every mesh
     /// route and the health snapshot read this same instance.
     private var meshRuntime: MeshRuntime?
+    /// PAP v1: the cross-product worker execution end. Assembled at `start()`
+    /// with its own Ed25519 seed; until then the receive routes answer 503
+    /// instead of inventing a capability set.
+    private var papWorker: PAPWorker?
     /// The same gate instance the pipeline consults, exposed to the owner's
     /// `list` / `approve` / `deny` route. Approvals are in-memory by design: an
     /// undecided request must not survive a restart.
@@ -380,6 +385,7 @@ public actor NodeConsole: NodeConsoleFacade {
         await assistant?.setLightweight(current.isLightweight)
         await configureCompute(from: current)
         await configureRuntimeGuards()
+        await configurePAP()
         await configureGovernance(from: current)
         await configureExternalIM(from: current)
         await configureWatchdog()
@@ -1542,6 +1548,70 @@ public actor NodeConsole: NodeConsoleFacade {
         let nodeID = "mesh-node-\(suffix)"
         try Data((nodeID + "\n").utf8).write(to: url, options: [.atomic])
         return nodeID
+    }
+
+    // MARK: PAP v1 worker
+
+    /// Assembles the PAP v1 worker around its own Ed25519 seed (separate from
+    /// the mesh identity) and the loopback model transport. The sender
+    /// allow-list comes from `config/pap_senders.json`; when the file is absent
+    /// the registered channel stays closed while the direct channel works.
+    private func configurePAP() async {
+        guard papWorker == nil else { return }
+        do {
+            let nodeID = try Self.loadOrCreateMeshNodeID()
+            let seed = try MeshKeyFileStore(directory: AppPaths.papKeyDirectory)
+                .loadOrCreateSeed(version: 1)
+            let key = try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
+            let senders = Self.loadPAPSenderFingerprints()
+            let worker = PAPWorker(
+                configuration: PAPWorkerConfiguration(
+                    nodeID: nodeID,
+                    registeredSenderKeys: senders
+                ),
+                privateKey: key,
+                transport: URLSessionPAPTransport(),
+                executors: [
+                    PAPLLMExecutor(transport: LoopbackComputeModel()),
+                    PAPSummarizerExecutor(),
+                    PAPMediaExecutor(),
+                ]
+            )
+            papWorker = worker
+            await hub.publish(
+                .system,
+                "PAP v1 Worker 已装配 / PAP v1 worker assembled",
+                level: .notice,
+                payload: [
+                    "nodeID": .string(nodeID),
+                    "capabilities": .int(PAPCapability.allCases.count),
+                    "registeredSenders": .int(senders.count)
+                ]
+            )
+        } catch {
+            await hub.publish(
+                .system,
+                "PAP v1 Worker 装配失败 / PAP v1 worker assembly failed",
+                level: .warning,
+                payload: ["error": .string("\(error)")]
+            )
+        }
+    }
+
+    private struct PAPSenderDocument: Decodable {
+        var senderKeys: [String]
+
+        enum CodingKeys: String, CodingKey {
+            case senderKeys = "sender_keys"
+        }
+    }
+
+    private static func loadPAPSenderFingerprints() -> Set<String> {
+        guard let data = try? Data(contentsOf: AppPaths.papSenderKeysFile),
+              let document = try? NodeJSON.decoder().decode(PAPSenderDocument.self, from: data) else {
+            return []
+        }
+        return Set(document.senderKeys.map { MeshCrypto.fingerprint(publicKeyBase64URL: $0) })
     }
 
     /// Resolved per call, because a settings save can rebuild the privacy stack
@@ -5430,6 +5500,43 @@ public actor NodeConsole: NodeConsoleFacade {
             return .success(try await meshRuntime.dispatch(request))
         } catch {
             return .failure(Self.meshSurfaceFailure(error))
+        }
+    }
+
+    // MARK: NodeConsoleFacade — PAP v1 worker
+
+    /// Every PAP answer below comes from the one `papWorker` assembled at
+    /// start(). With no worker the honest answer is `.unavailable` (503) — the
+    /// empty snapshot lists no capabilities rather than invented ones.
+    public func papSnapshot() async -> PAPWorkerSnapshot {
+        guard let papWorker else { return .empty }
+        return await papWorker.snapshot()
+    }
+
+    public func papReceiveTask(
+        _ envelope: PAPTaskEnvelope,
+        channel: PAPTaskChannel
+    ) async -> Result<PAPTaskReceipt, PAPSurfaceFailure> {
+        guard let papWorker else {
+            return .failure(.unavailable("本节点未装配 PAP v1 Worker / this node has no PAP worker assembled"))
+        }
+        switch await papWorker.receive(envelope, channel: channel) {
+        case let .success(receipt):
+            return .success(receipt)
+        case let .failure(error):
+            return .failure(.refused("\(error)", category: error.category))
+        }
+    }
+
+    public func papRegisterCapabilities(registryURL: String) async -> Result<PAPRegistrationReport, PAPSurfaceFailure> {
+        guard let papWorker else {
+            return .failure(.unavailable("本节点未装配 PAP v1 Worker / this node has no PAP worker assembled"))
+        }
+        switch await papWorker.register(registryURL: registryURL) {
+        case let .success(report):
+            return .success(report)
+        case let .failure(error):
+            return .failure(.refused("\(error)", category: error.category))
         }
     }
 

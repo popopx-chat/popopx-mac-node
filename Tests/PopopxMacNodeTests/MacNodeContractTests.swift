@@ -294,7 +294,11 @@ final class MacNodeContractTests: XCTestCase {
         // plugin execution stays blocked).
         // The tool surface under `/v1/tools/` and the discovery prefix are matched by
         // prefix, not literal, so only their literal endpoints are counted here.
-        XCTAssertEqual(routes.count, 60)
+        // The PAP v1 worker surface adds five routes: two reads
+        // (`/api/pap/v1/capabilities`, `/api/pap/v1/status`, GET-only) and three
+        // POST-only writes (`/api/pap/v1/tasks`, `/api/pap/v1/registry/tasks`,
+        // `/api/pap/v1/registration`).
+        XCTAssertEqual(routes.count, 65)
         for route in routes {
             XCTAssertTrue(route.hasPrefix("/"), route)
             XCTAssertFalse(route.contains(".."), route)
