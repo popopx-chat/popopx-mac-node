@@ -207,6 +207,14 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
             ("MeshLedgerError.ledgerReadOnly", MeshLedgerError.ledgerReadOnly("ro"), .permission),
             ("MeshCheckpointError.checkpointInvalid", MeshCheckpointError.checkpointInvalid("bad seal"), .securityViolation),
             ("MeshSchedulerError.dataPolicyRefused", MeshSchedulerError.dataPolicyRefused("secret@payload.token"), .securityViolation),
+
+            // Sprint 2 execution runtime
+            ("ExecutionTaskError.notReady", ExecutionTaskError.notReady(taskID: "exec-1", state: .awaitingIdentity), .nonRetryable),
+            ("ExecutionTaskError.gateRefused", ExecutionTaskError.gateRefused("memory"), .resourceExhausted),
+            ("ZeroTrustRefusal.policyDenied", ZeroTrustRefusal.policyDenied("no rule"), .permission),
+            ("ZeroTrustRefusal.replayed", ZeroTrustRefusal.replayed("nonce-1"), .securityViolation),
+            ("SoloPlanError.capabilityNotAllowed", SoloPlanError.capabilityNotAllowed("shell_exec"), .securityViolation),
+            ("SentinelError.ledgerUnavailable", SentinelError.ledgerUnavailable("ro"), .permission),
             ("MeshAuditError.chainBroken", MeshAuditError.chainBroken("entry 2"), .securityViolation),
             ("MeshTargetError.identityUnavailable", MeshTargetError.identityUnavailable, .permission),
             ("PairingError.proofInvalid", PairingError.proofInvalid, .securityViolation),
@@ -221,8 +229,7 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
             ("MeshRevocationValidationError.keyVersionMismatch", MeshRevocationValidationError.keyVersionMismatch(expected: 1, offered: 2), .securityViolation),
 
 
-            ("NodeFailure.unpairedSender", NodeFailure.unpairedSender("key"), .permission),
-            ("NodeFailure.storageFull", NodeFailure.storageFull(requiredBytes: 2, availableBytes: 1), .resourceExhausted),
+            ("NodeFailure.unpairedSender", NodeFailure.unpairedSender("key"), .permission),            ("NodeFailure.storageFull", NodeFailure.storageFull(requiredBytes: 2, availableBytes: 1), .resourceExhausted),
             ("NodeFailure.timedOut", NodeFailure.timedOut("launch"), .retryable),
             ("NodeFailure.subprocessFailed", NodeFailure.subprocessFailed(executable: "ffmpeg", exitCode: 1, stderr: ""), .nonRetryable),
             ("NodeFailure.networkUnavailable", NodeFailure.networkUnavailable("127.0.0.1"), .externalDependency),
@@ -325,6 +332,9 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
         "Sources/PopopxMacNode/Errors/NodeErrorTaxonomy.swift::SchedulerError",
         "Sources/PopopxMacNode/Errors/NodeErrorTaxonomy.swift::ApprovalError",
         "Sources/PopopxMacNode/Errors/NodeErrorTaxonomy.swift::ConfigurationError",
+        "Sources/PopopxMacNode/Execution/ExecutionTaskRuntime.swift::ExecutionTaskError",
+        "Sources/PopopxMacNode/Execution/SentinelEventCollector.swift::SentinelError",
+        "Sources/PopopxMacNode/Execution/SoloAutopilotPlanner.swift::SoloPlanError",
         "Sources/PopopxMacNode/GodsEyeView/GodsEyeViewManager.swift::GodsEyeRuntimeError",
         "Sources/PopopxMacNode/HubBridges/AgentLeaseLedger.swift::AgentLeasePersistenceError",
         "Sources/PopopxMacNode/HubBridges/AgentLeaseManager.swift::AgentLeaseError",
@@ -365,6 +375,7 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
         "Sources/PopopxMacNode/PAP/PAPWorker.swift::PAPTransportError",
         "Sources/PopopxMacNode/Pairing/OpaquePairingCodec.swift::OpaquePairingError",
         "Sources/PopopxMacNode/Pairing/PairingDeviceLedger.swift::PairingDeviceLedgerError",
+        "Sources/PopopxMacNode/Policy/ZeroTrustDecisionPoint.swift::ZeroTrustRefusal",
         "Sources/PopopxMacNode/PrivacyBridges/WorkspaceSandbox.swift::WorkspaceError",
         "Sources/PopopxMacNode/Scheduler/SchedulerRecordLedger.swift::SchedulerRecordLedgerError",
         "Sources/PopopxMacNode/Updates/UpdateModels.swift::Failure",

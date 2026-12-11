@@ -326,6 +326,7 @@ public actor NodeConsole: NodeConsoleFacade {
     private var recent: [CommandResult] = []
     private var routerTask: Task<Void, Never>?
     private var clockTask: Task<Void, Never>?
+    private var papOutboxTask: Task<Void, Never>?
     private var stopped = false
     /// Set by the router loop's final await; `stop()` polls it so an in-flight
     /// command can finish before the subsystems it uses are torn down.
@@ -464,6 +465,8 @@ public actor NodeConsole: NodeConsoleFacade {
         routerTask = nil
         clockTask?.cancel()
         clockTask = nil
+        papOutboxTask?.cancel()
+        papOutboxTask = nil
         await modelPull.cancel()
         await assistant?.stop()
         await compute?.shutdown()
@@ -1575,9 +1578,22 @@ public actor NodeConsole: NodeConsoleFacade {
                     PAPLLMExecutor(transport: LoopbackComputeModel()),
                     PAPSummarizerExecutor(),
                     PAPMediaExecutor(),
-                ]
+                ],
+                ledgerDirectory: AppPaths.ledger
             )
             papWorker = worker
+            // Restart recovery: deliver callbacks the previous process had to
+            // leave behind. Then keep draining while this process runs; each
+            // entry carries its own next-attempt time, so a wake-up that finds
+            // nothing due is one file read.
+            _ = await worker.drainOutbox(now: Date())
+            papOutboxTask?.cancel()
+            papOutboxTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 30 * 1_000_000_000)
+                    await self?.drainPAPOutbox()
+                }
+            }
             await hub.publish(
                 .system,
                 "PAP v1 Worker 已装配 / PAP v1 worker assembled",
@@ -1596,6 +1612,13 @@ public actor NodeConsole: NodeConsoleFacade {
                 payload: ["error": .string("\(error)")]
             )
         }
+    }
+
+    /// The periodic retry pass for undelivered PAP callbacks. One actor hop so
+    /// the timer task never touches actor-isolated state directly.
+    private func drainPAPOutbox() async {
+        guard let worker = papWorker else { return }
+        _ = await worker.drainOutbox(now: Date())
     }
 
     private struct PAPSenderDocument: Decodable {
@@ -5524,6 +5547,11 @@ public actor NodeConsole: NodeConsoleFacade {
         case let .success(receipt):
             return .success(receipt)
         case let .failure(error):
+            // A durable-state refusal is this node's problem, not the
+            // dispatcher's: answer 503 so a retry may succeed later.
+            if error.category == .externalDependency {
+                return .failure(.unavailable("\(error)"))
+            }
             return .failure(.refused("\(error)", category: error.category))
         }
     }

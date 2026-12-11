@@ -369,7 +369,7 @@ extension TenBusinessEngines {
             }
         }
         for raw in document.studio.ingestDirectories {
-            guard let url = AppPaths.resolve(userPath: raw), ENGFiles.isDirectory(url) else { continue }
+            guard let url = resolveInput(raw), ENGFiles.isDirectory(url) else { continue }
             inputs.append(contentsOf: ENGFiles.mediaFiles(in: url, limit: 24))
         }
         var seen = Set<String>()
@@ -538,7 +538,14 @@ extension TenBusinessEngines {
     }
 
     /// The secure destroy: random overwrite of every allocated block, sync, then
-    /// unlink.
+    /// unlink of the inode that was just overwritten.
+    ///
+    /// The file is opened with `O_NOFOLLOW` (plus `O_NONBLOCK` so a FIFO cannot
+    /// hang the actor), and `fstat` must report a regular file — a symbolic
+    /// link is refused instead of overwriting its target. After the overwrite
+    /// the path is `lstat`ed again and the unlink runs only when it still names
+    /// the same device and inode, so a swap between check and unlink can lose
+    /// the race but can never redirect it at a different file.
     ///
     /// Disclosed honestly in every result that uses it: APFS writes new blocks
     /// for a modified file (copy-on-write) and SSD controllers remap logical
@@ -548,38 +555,61 @@ extension TenBusinessEngines {
     /// `SecItem`-level hardware erase. The chunk buffer is reused across files
     /// so a 4K video costs one allocation, not one per block.
     func shredSecurely(_ url: URL) async -> Bool {
-        guard ENGFiles.exists(url) else { return false }
-        let bytes = ENGFiles.size(url)
-        if bytes > 0 {
-            let chunkSize = 1 << 20
-            var chunk = ENGFiles.randomBytes(chunkSize)
-            do {
-                let handle = try FileHandle(forWritingTo: url)
-                defer { try? handle.close() }
-                try handle.seek(toOffset: UInt64(0))
-                var remaining = bytes
-                while remaining > 0 {
-                    let take = Int(min(Int64(chunkSize), remaining))
-                    if take == chunk.count {
-                        try handle.write(contentsOf: chunk)
-                    } else {
-                        chunk = Data(chunk.prefix(take))
-                        try handle.write(contentsOf: chunk)
-                    }
-                    remaining -= Int64(take)
-                    if remaining > 0 { await Task.yield() }
-                }
-                try handle.synchronize()
-            } catch {
-                return false
-            }
-        }
-        do {
-            try AppPaths.fileManager.removeItem(at: url)
-            return true
-        } catch {
+        let path = url.path
+        let fd = path.withCString { open($0, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) }
+        guard fd >= 0 else { return false }
+        var status = stat()
+        guard fstat(fd, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG else {
+            close(fd)
             return false
         }
+        let inode = status.st_ino
+        let device = status.st_dev
+        let bytes = Int64(status.st_size)
+        let chunkSize = 1 << 20
+        let chunk = ENGFiles.randomBytes(chunkSize)
+        var offset: Int64 = 0
+        while offset < bytes {
+            let take = Int(min(Int64(chunkSize), bytes - offset))
+            let payload = take == chunk.count ? chunk : Data(chunk.prefix(take))
+            let written = payload.withUnsafeBytes { raw -> Int in
+                var total = 0
+                while total < raw.count {
+                    let count = pwrite(
+                        fd,
+                        raw.baseAddress?.advanced(by: total),
+                        raw.count - total,
+                        off_t(offset) + off_t(total)
+                    )
+                    if count < 0 {
+                        if errno == EINTR { continue }
+                        return -1
+                    }
+                    if count == 0 { return -1 }
+                    total += count
+                }
+                return total
+            }
+            guard written == take else {
+                close(fd)
+                return false
+            }
+            offset += Int64(take)
+            if offset < bytes { await Task.yield() }
+        }
+        guard fsync(fd) == 0 else {
+            close(fd)
+            return false
+        }
+        close(fd)
+        var after = stat()
+        guard path.withCString({ lstat($0, &after) }) == 0,
+              after.st_ino == inode,
+              after.st_dev == device,
+              (after.st_mode & S_IFMT) == S_IFREG else {
+            return false
+        }
+        return path.withCString { unlink($0) } == 0
     }
 
 }

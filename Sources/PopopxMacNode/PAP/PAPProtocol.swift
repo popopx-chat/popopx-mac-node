@@ -690,6 +690,16 @@ public struct PAPWorkerSnapshot: Codable, Sendable, Equatable {
     public var counters: PAPWorkerCounters
     public var recent: [PAPExecutionRecord]
     public var lastRegistration: PAPRegistrationReport?
+    /// IDs the durable message ledger still remembers. Non-zero after a
+    /// restart proves the deduplication state survived.
+    public var dedupEntries: Int
+    /// Callbacks waiting for a retry right now.
+    public var outboxPending: Int
+    /// Callbacks dropped after exhausting the retry budget, cumulative.
+    public var outboxAbandoned: Int
+    /// A load-time warning from either ledger (corrupt quarantine, newer
+    /// schema, unwritable). Nil means both documents loaded cleanly.
+    public var persistenceWarning: String?
 
     public init(
         papVersion: String = PAPProtocol.version,
@@ -699,7 +709,11 @@ public struct PAPWorkerSnapshot: Codable, Sendable, Equatable {
         capabilities: [PAPCapabilityStatus],
         counters: PAPWorkerCounters,
         recent: [PAPExecutionRecord],
-        lastRegistration: PAPRegistrationReport?
+        lastRegistration: PAPRegistrationReport?,
+        dedupEntries: Int = 0,
+        outboxPending: Int = 0,
+        outboxAbandoned: Int = 0,
+        persistenceWarning: String? = nil
     ) {
         self.papVersion = papVersion
         self.nodeID = nodeID
@@ -709,6 +723,10 @@ public struct PAPWorkerSnapshot: Codable, Sendable, Equatable {
         self.counters = counters
         self.recent = recent
         self.lastRegistration = lastRegistration
+        self.dedupEntries = dedupEntries
+        self.outboxPending = outboxPending
+        self.outboxAbandoned = outboxAbandoned
+        self.persistenceWarning = persistenceWarning
     }
 
     /// Served by `GET /api/pap/v1/capabilities`; the same numbers the
@@ -736,6 +754,10 @@ public struct PAPWorkerSnapshot: Codable, Sendable, Equatable {
         case counters
         case recent
         case lastRegistration = "last_registration"
+        case dedupEntries = "dedup_entries"
+        case outboxPending = "outbox_pending"
+        case outboxAbandoned = "outbox_abandoned"
+        case persistenceWarning = "persistence_warning"
     }
 }
 
@@ -754,6 +776,10 @@ public enum PAPValidationError: Error, Equatable, Sendable, NodeStructuredError,
     case duplicateMessage(String)
     case callbackRefused(String)
     case invalidRegistryURL(String)
+    /// The worker's own durable state (the `message_id` ledger) cannot honor a
+    /// once-only guarantee. Refusing to run is the fail-closed answer: running
+    /// without restart-safe deduplication could execute the task twice.
+    case stateUnavailable(String)
 
     public var code: String {
         switch self {
@@ -769,6 +795,7 @@ public enum PAPValidationError: Error, Equatable, Sendable, NodeStructuredError,
         case .duplicateMessage: return "duplicate_message"
         case .callbackRefused: return "callback_refused"
         case .invalidRegistryURL: return "invalid_registry_url"
+        case .stateUnavailable: return "state_unavailable"
         }
     }
 
@@ -781,6 +808,8 @@ public enum PAPValidationError: Error, Equatable, Sendable, NodeStructuredError,
             return .nonRetryable
         case .digestMismatch, .badSignature, .unregisteredSender, .callbackRefused:
             return .securityViolation
+        case .stateUnavailable:
+            return .externalDependency
         }
     }
 
@@ -810,6 +839,8 @@ public enum PAPValidationError: Error, Equatable, Sendable, NodeStructuredError,
             return "callback_refused: \(detail)"
         case let .invalidRegistryURL(value):
             return "invalid_registry_url: \(value)"
+        case let .stateUnavailable(detail):
+            return "state_unavailable: \(detail)"
         }
     }
 }

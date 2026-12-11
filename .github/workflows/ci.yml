@@ -79,9 +79,9 @@ jobs:
           swift test 2>&1 | tee "$LOG"
           TOTAL=$(sed -nE 's/.*Executed ([0-9]+) tests, with .*/\1/p' "$LOG" | sort -nr | head -1)
           BAD=$(sed -nE 's/.*Executed [0-9]+ tests, with .* ([0-9]+) failures.*/\1/p' "$LOG" | sort -nr | head -1)
-          echo "executed=${TOTAL:-0} failures=${BAD:-0} (floor: 1301)"
-          if [[ "${TOTAL:-0}" -lt 1301 ]]; then
-            echo "::error::the suite executed only ${TOTAL:-0} tests; the floor is 1301"
+          echo "executed=${TOTAL:-0} failures=${BAD:-0} (floor: 1353)"
+          if [[ "${TOTAL:-0}" -lt 1353 ]]; then
+            echo "::error::the suite executed only ${TOTAL:-0} tests; the floor is 1353"
             exit 1
           fi
           if [[ "${BAD:-0}" -gt 0 ]]; then

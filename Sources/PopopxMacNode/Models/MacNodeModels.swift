@@ -3530,6 +3530,12 @@ public enum AppPaths {
     public static var pap: URL { root.appendingPathComponent("pap", isDirectory: true) }
     public static var papKeyDirectory: URL { pap.appendingPathComponent("keys", isDirectory: true) }
     public static var papSenderKeysFile: URL { config.appendingPathComponent("pap_senders.json") }
+    /// Restart-safe `message_id` ledger: any ID in this document is refused,
+    /// even by a freshly launched process.
+    public static var papMessageLedgerFile: URL { ledger.appendingPathComponent(PAPMessageLedger.fileName) }
+    /// Undelivered PAP callbacks, each re-signed on every retry; the task they
+    /// describe is never re-executed from here.
+    public static var papCallbackOutboxFile: URL { ledger.appendingPathComponent(PAPCallbackOutbox.fileName) }
     /// P2 tool registry: descriptors, availability and audit events. Arguments
     /// are never persisted here — a tool record names its schema, not a call.
     public static var agentToolRegistryFile: URL { ledger.appendingPathComponent("agent-tools.json") }
@@ -3644,13 +3650,24 @@ public enum AppPaths {
         return root.appendingPathComponent(trimmed, isDirectory: trimmed.hasSuffix("/")).standardizedFileURL
     }
 
-    /// `true` when `url` is the node root or below it, after `..` and symlink-free
-    /// normalisation. Every path that arrives from the phone or from the browser
-    /// goes through this before it reaches `Process`, `NSWorkspace` or a file write.
+    /// `true` when `url` is the node root or below it after lexical `..`
+    /// normalisation. This is deliberately **not** a symlink-safe answer: a
+    /// path whose final or intermediate component is a symbolic link still
+    /// passes. Use `isContainedAfterResolvingSymlinks(_:)` before a filesystem
+    /// write or a subprocess argument.
     public static func isContained(_ url: URL) -> Bool {
         let standardised = url.standardizedFileURL.path
         let prefix = resolvedRoot.path
         return standardised == prefix || standardised.hasPrefix(prefix + "/")
+    }
+
+    /// `true` when `url`, after every existing symlink component is resolved,
+    /// is the node root or below it. Mirrors `isContained(_:)` for callers that
+    /// must not follow a link out of (or into) a protected subtree.
+    public static func isContainedAfterResolvingSymlinks(_ url: URL) -> Bool {
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let prefix = resolvedRoot.resolvingSymlinksInPath().standardizedFileURL.path
+        return resolved == prefix || resolved.hasPrefix(prefix + "/")
     }
 
     /// Like `resolve(userPath:)` but refuses anything that escapes the node root.
