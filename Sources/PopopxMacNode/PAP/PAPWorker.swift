@@ -131,12 +131,34 @@ public actor PAPWorker {
     private var counters = PAPWorkerCounters()
     private var lastRegistration: PAPRegistrationReport?
 
+    // Durable state. Nil ledgers mean "process-local only" — the mode every
+    // unit test that does not opt in uses, and the mode a caller gets by not
+    // passing `ledgerDirectory`.
+    private var dedupLedger: AgentJSONLedger<PAPMessageLedgerDocument>?
+    private var outboxLedger: AgentJSONLedger<PAPCallbackOutboxDocument>?
+    private var persistenceLoaded = false
+    private var dedupRecords: [PAPMessageRecord] = []
+    private var dedupIndex: Set<String> = []
+    private var dedupReadOnly = false
+    private var outbox = PAPCallbackOutboxDocument()
+    private var outboxReadOnly = false
+    private var persistenceWarning: String?
+    private let dedupRetention: TimeInterval
+    private let dedupCapacity: Int
+    private let outboxCapacity: Int
+    private let backoff: PAPCallbackBackoff
+
     public init(
         configuration: PAPWorkerConfiguration,
         privateKey: Curve25519.Signing.PrivateKey,
         transport: any PAPHTTPTransport,
         executors: [any PAPCapabilityExecuting],
-        clock: @escaping @Sendable () -> Date = { Date() }
+        clock: @escaping @Sendable () -> Date = { Date() },
+        ledgerDirectory: URL? = nil,
+        dedupRetentionSeconds: TimeInterval = PAPMessageLedger.defaultRetentionSeconds,
+        dedupCapacity: Int = PAPMessageLedger.defaultCapacity,
+        outboxCapacity: Int = PAPCallbackOutbox.defaultCapacity,
+        backoff: PAPCallbackBackoff = .standard
     ) {
         self.configuration = configuration
         self.privateKey = privateKey
@@ -149,19 +171,40 @@ public actor PAPWorker {
         }
         self.executors = registry
         self.clock = clock
+        if let ledgerDirectory {
+            self.dedupLedger = AgentJSONLedger(
+                url: ledgerDirectory.appendingPathComponent(PAPMessageLedger.fileName),
+                schemaVersion: 1,
+                makeEmpty: { .empty }
+            )
+            self.outboxLedger = AgentJSONLedger(
+                url: ledgerDirectory.appendingPathComponent(PAPCallbackOutbox.fileName),
+                schemaVersion: 1,
+                makeEmpty: { .empty }
+            )
+        }
+        self.dedupRetention = max(dedupRetentionSeconds, configuration.replayWindowSeconds * 2)
+        self.dedupCapacity = max(1, dedupCapacity)
+        self.outboxCapacity = max(1, outboxCapacity)
+        self.backoff = backoff
     }
 
     // MARK: Reads
 
     public func snapshot() -> PAPWorkerSnapshot {
-        PAPWorkerSnapshot(
+        ensurePersistenceLoaded(now: clock())
+        return PAPWorkerSnapshot(
             nodeID: configuration.nodeID,
             nodeKey: publicKey,
             keyFingerprint: MeshCrypto.fingerprint(publicKeyBase64URL: publicKey),
             capabilities: capabilityStatuses(),
             counters: counters,
             recent: recent,
-            lastRegistration: lastRegistration
+            lastRegistration: lastRegistration,
+            dedupEntries: dedupIndex.count,
+            outboxPending: outbox.entries.count,
+            outboxAbandoned: outbox.abandoned,
+            persistenceWarning: persistenceWarning
         )
     }
 
@@ -172,6 +215,13 @@ public actor PAPWorker {
         channel: PAPTaskChannel
     ) async -> Result<PAPTaskReceipt, PAPValidationError> {
         let receivedAt = clock()
+        ensurePersistenceLoaded(now: receivedAt)
+        if dedupReadOnly {
+            counters.rejected += 1
+            return .failure(.stateUnavailable(
+                "the message ledger is read-only; refusing to run without restart-safe deduplication"
+            ))
+        }
         let callbackURL: URL?
         do {
             callbackURL = try validate(envelope, channel: channel, now: receivedAt)
@@ -187,6 +237,12 @@ public actor PAPWorker {
               let executor = executors[capability] else {
             counters.rejected += 1
             return .failure(.unknownCapability(envelope.capability))
+        }
+        // Durable write-ahead: the ID is on disk before the executor runs, so a
+        // crash cannot turn a completed task into a runnable replay.
+        if let refusal = recordMessageDurably(envelope.messageID, now: receivedAt) {
+            counters.rejected += 1
+            return .failure(refusal)
         }
         counters.received += 1
         remember(envelope.messageID)
@@ -377,7 +433,8 @@ public actor PAPWorker {
         guard PAPCapability(rawValue: envelope.capability) != nil else {
             throw PAPValidationError.unknownCapability(envelope.capability)
         }
-        guard !processedSet.contains(envelope.messageID) else {
+        guard !processedSet.contains(envelope.messageID),
+              !dedupIndex.contains(envelope.messageID) else {
             throw PAPValidationError.duplicateMessage(envelope.messageID)
         }
         return try Self.validatedCallbackURL(envelope.callbackURL)
@@ -436,17 +493,128 @@ public actor PAPWorker {
                 detail: "信封未携带 callback_url / no callback_url in the envelope"
             )
         }
-        var callback = PAPCallbackEnvelope(
+        ensurePersistenceLoaded(now: now)
+        var record = PAPOutboxRecord(
             messageID: envelope.messageID,
             taskID: envelope.taskID,
             capability: capability.rawValue,
             status: status,
-            senderNode: configuration.nodeID,
-            senderKey: publicKey,
             result: result,
             errorCode: errorCode,
-            issuedAt: PAPProtocol.timestamp(now),
+            callbackURL: url.absoluteString,
             metrics: metrics,
+            createdAt: now,
+            attempts: 0,
+            nextAttemptAt: now,
+            lastDetail: nil
+        )
+        // Write-ahead: the callback is on disk before the first POST, so a
+        // crash can lose the answer but never the knowledge that it is owed.
+        enqueueOutbox(record)
+        let outcome = await postCallback(record, to: url, issuedAt: now)
+        if outcome.delivered {
+            counters.callbacksDelivered += 1
+            removeOutbox(record.messageID)
+            return PAPCallbackReport(
+                attempted: true,
+                delivered: true,
+                statusCode: outcome.statusCode,
+                detail: "回调已送达 / callback delivered"
+            )
+        }
+        counters.callbacksFailed += 1
+        if backoff.maximumAttempts <= 1 {
+            abandonOutbox(record.messageID)
+            return PAPCallbackReport(
+                attempted: true,
+                delivered: false,
+                statusCode: outcome.statusCode,
+                detail: "回调投递失败，重试预算为零 / callback failed; the retry budget is zero"
+            )
+        }
+        record.attempts = 1
+        record.lastDetail = outcome.detail
+        record.nextAttemptAt = now.addingTimeInterval(backoff.delay(afterAttempt: 1))
+        replaceOutbox(record)
+        return PAPCallbackReport(
+            attempted: true,
+            delivered: false,
+            statusCode: outcome.statusCode,
+            detail: "回调投递失败，已进入重试队列（1/\(backoff.maximumAttempts)）/ callback failed; queued for retry (1/\(backoff.maximumAttempts))"
+        )
+    }
+
+    /// Retries every callback whose backoff has elapsed. Each retry re-signs
+    /// the callback with a fresh `issued_at`; the executor is never called
+    /// again. The composition root drives this on a timer, and tests call it
+    /// with an explicit `now`.
+    @discardableResult
+    public func drainOutbox(now: Date? = nil) async -> PAPOutboxDrainReport {
+        let instant = now ?? clock()
+        ensurePersistenceLoaded(now: instant)
+        var attempted = 0
+        var delivered = 0
+        var abandonedNow = 0
+        let due = outbox.entries.filter { $0.nextAttemptAt <= instant }
+        for record in due {
+            guard let url = try? Self.validatedCallbackURL(record.callbackURL) else {
+                // The stored URL no longer passes policy: drop it loudly
+                // instead of spending the retry budget on an impossible POST.
+                attempted += 1
+                abandonOutbox(record.messageID)
+                abandonedNow += 1
+                continue
+            }
+            attempted += 1
+            let outcome = await postCallback(record, to: url, issuedAt: instant)
+            if outcome.delivered {
+                delivered += 1
+                counters.callbacksDelivered += 1
+                removeOutbox(record.messageID)
+                continue
+            }
+            counters.callbacksFailed += 1
+            var failed = record
+            failed.attempts += 1
+            failed.lastDetail = outcome.detail
+            if failed.attempts >= backoff.maximumAttempts {
+                abandonOutbox(record.messageID)
+                abandonedNow += 1
+            } else {
+                failed.nextAttemptAt = instant.addingTimeInterval(backoff.delay(afterAttempt: failed.attempts))
+                replaceOutbox(failed)
+            }
+        }
+        return PAPOutboxDrainReport(
+            attempted: attempted,
+            delivered: delivered,
+            abandoned: abandonedNow,
+            stillPending: outbox.entries.count
+        )
+    }
+
+    private struct CallbackPostOutcome {
+        var delivered: Bool
+        var statusCode: Int?
+        var detail: String
+    }
+
+    private func postCallback(
+        _ record: PAPOutboxRecord,
+        to url: URL,
+        issuedAt: Date
+    ) async -> CallbackPostOutcome {
+        var callback = PAPCallbackEnvelope(
+            messageID: record.messageID,
+            taskID: record.taskID,
+            capability: record.capability,
+            status: record.status,
+            senderNode: configuration.nodeID,
+            senderKey: publicKey,
+            result: record.result,
+            errorCode: record.errorCode,
+            issuedAt: PAPProtocol.timestamp(issuedAt),
+            metrics: record.metrics,
             signature: ""
         )
         do {
@@ -463,13 +631,7 @@ public actor PAPWorker {
                 timeout: PAPProtocol.callbackTimeoutSeconds
             ))
             let delivered = (200..<300).contains(response.statusCode)
-            if delivered {
-                counters.callbacksDelivered += 1
-            } else {
-                counters.callbacksFailed += 1
-            }
-            return PAPCallbackReport(
-                attempted: true,
+            return CallbackPostOutcome(
                 delivered: delivered,
                 statusCode: response.statusCode,
                 detail: delivered
@@ -477,13 +639,124 @@ public actor PAPWorker {
                     : "回调端点应答 \(response.statusCode) / callback endpoint answered \(response.statusCode)"
             )
         } catch {
-            counters.callbacksFailed += 1
-            return PAPCallbackReport(
-                attempted: true,
+            return CallbackPostOutcome(
                 delivered: false,
                 statusCode: nil,
                 detail: "回调传输失败 / callback transport failed"
             )
+        }
+    }
+
+    // MARK: Durable state
+
+    /// First actor-isolated call loads both ledgers. Load never throws; a
+    /// warning (corrupt quarantine, newer schema, unreadable file) is kept for
+    /// `snapshot()` and the console.
+    private func ensurePersistenceLoaded(now: Date) {
+        guard !persistenceLoaded else { return }
+        persistenceLoaded = true
+        guard let dedupLedger, let outboxLedger else { return }
+        let loadedDedup = dedupLedger.load()
+        let loadedOutbox = outboxLedger.load()
+        dedupReadOnly = loadedDedup.readOnly
+        outboxReadOnly = loadedOutbox.readOnly
+        let warnings = [loadedDedup.warning, loadedOutbox.warning].compactMap { $0 }
+        if !warnings.isEmpty {
+            persistenceWarning = warnings.joined(separator: " · ")
+        }
+
+        let survivors = loadedDedup.state.entries.filter { $0.expiresAt > now }
+        dedupRecords = survivors.sorted { $0.firstSeen < $1.firstSeen }
+        // Deliberately no trim to `dedupCapacity`: dropping an unexpired ID
+        // would reopen a replay slot. `recordMessageDurably` refuses new work
+        // at the cap instead.
+        dedupIndex = Set(dedupRecords.map(\.messageID))
+
+        outbox = loadedOutbox.state
+        if outbox.entries.count > outboxCapacity {
+            let dropped = outbox.entries.count - outboxCapacity
+            outbox.entries = Array(outbox.entries.suffix(outboxCapacity))
+            outbox.abandoned += dropped
+            persistOutbox()
+        }
+    }
+
+    /// Persists `messageID` before the executor runs. A refusal means the node
+    /// cannot prove once-only execution and must not run the task.
+    private func recordMessageDurably(_ messageID: String, now: Date) -> PAPValidationError? {
+        guard let dedupLedger else { return nil }
+        pruneExpiredMessages(now: now)
+        guard dedupRecords.count < dedupCapacity else {
+            return .stateUnavailable(
+                "the message ledger holds \(dedupRecords.count) unexpired IDs (cap \(dedupCapacity)); refusing to evict a replay guard"
+            )
+        }
+        let record = PAPMessageRecord(
+            messageID: messageID,
+            firstSeen: now,
+            expiresAt: now.addingTimeInterval(dedupRetention)
+        )
+        dedupRecords.append(record)
+        dedupIndex.insert(messageID)
+        do {
+            try dedupLedger.save(PAPMessageLedgerDocument(entries: dedupRecords))
+            return nil
+        } catch {
+            return .stateUnavailable("the message ledger could not be written: \(error)")
+        }
+    }
+
+    private func pruneExpiredMessages(now: Date) {
+        guard !dedupRecords.isEmpty else { return }
+        let survivors = dedupRecords.filter { $0.expiresAt > now }
+        guard survivors.count != dedupRecords.count else { return }
+        dedupRecords = survivors
+        dedupIndex = Set(survivors.map(\.messageID))
+    }
+
+    private func enqueueOutbox(_ record: PAPOutboxRecord) {
+        if outbox.entries.count >= outboxCapacity {
+            let dropped = outbox.entries.removeFirst()
+            outbox.abandoned += 1
+            persistenceWarning = "callback outbox at capacity; dropped \(dropped.messageID)"
+        }
+        outbox.entries.append(record)
+        persistOutbox()
+    }
+
+    private func replaceOutbox(_ record: PAPOutboxRecord) {
+        guard let index = outbox.entries.firstIndex(where: { $0.messageID == record.messageID }) else {
+            enqueueOutbox(record)
+            return
+        }
+        outbox.entries[index] = record
+        persistOutbox()
+    }
+
+    private func removeOutbox(_ messageID: String) {
+        guard outbox.entries.contains(where: { $0.messageID == messageID }) else { return }
+        outbox.entries.removeAll { $0.messageID == messageID }
+        persistOutbox()
+    }
+
+    private func abandonOutbox(_ messageID: String) {
+        if outbox.entries.contains(where: { $0.messageID == messageID }) {
+            outbox.entries.removeAll { $0.messageID == messageID }
+            outbox.abandoned += 1
+        }
+        persistOutbox()
+    }
+
+    private func persistOutbox() {
+        guard let outboxLedger else { return }
+        if outboxReadOnly {
+            persistenceWarning = "the callback outbox is read-only; retries live in memory only"
+            return
+        }
+        do {
+            try outboxLedger.save(outbox)
+        } catch {
+            persistenceWarning = "the callback outbox could not be written: \(error)"
         }
     }
 

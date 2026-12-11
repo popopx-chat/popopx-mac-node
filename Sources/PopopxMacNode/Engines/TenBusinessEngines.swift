@@ -989,13 +989,33 @@ public actor TenBusinessEngines: NodeEngines {
     /// Resolves a user-supplied path and refuses anything that lives inside the
     /// node's own protected store: an iOS command must not be able to point the
     /// shredder at the sealed vault.
+    ///
+    /// The lexical prefix check is not enough — a symlink anywhere along the
+    /// path can land inside a protected tree — so the final URL is the fully
+    /// resolved one, and the check runs on that. The returned URL is resolved
+    /// as well, so the caller's later `open`/`Process` argument names the same
+    /// inode the check approved (a swap between check and use remains a
+    /// best-effort window; the shredder additionally opens with `O_NOFOLLOW`).
     func resolveInput(_ text: String) -> URL? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         guard let url = AppPaths.resolve(userPath: trimmed) else { return nil }
-        let protected = [AppPaths.sealed.path, AppPaths.vault.path, AppPaths.sandboxes.path, AppPaths.pairing.path]
-        if protected.contains(where: { url.path.hasPrefix($0 + "/") || url.path == $0 }) { return nil }
-        return ENGFiles.exists(url) ? url : nil
+        guard ENGFiles.exists(url) else { return nil }
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        guard !Self.isProtectedInput(resolved) else { return nil }
+        return resolved
+    }
+
+    /// True when `url` (after resolving every symlink) is at or below one of
+    /// the protected roots. `protectedRoots` exists so tests can exercise the
+    /// mechanism without touching the real vault.
+    nonisolated static func isProtectedInput(_ url: URL, protectedRoots: [URL]? = nil) -> Bool {
+        let roots = protectedRoots ?? [AppPaths.sealed, AppPaths.vault, AppPaths.sandboxes, AppPaths.pairing]
+        let target = url.resolvingSymlinksInPath().standardizedFileURL.path
+        return roots.contains { root in
+            let prefix = root.resolvingSymlinksInPath().standardizedFileURL.path
+            return target == prefix || target.hasPrefix(prefix + "/")
+        }
     }
 
     func prepared(_ directory: URL) -> URL {
