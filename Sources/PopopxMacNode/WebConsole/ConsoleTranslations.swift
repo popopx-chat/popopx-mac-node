@@ -387,7 +387,7 @@ wsOn	WebSocket ativo
 wsOff	WebSocket inativo
 daemonPath	Caminho do daemon
 bridgeErr	Último erro
-daemonInstall	O popopx-chat não está instalado —— baixe, verifique e então execute: curl -o- https://raw.githubusercontent.com/popopx-chat/popopx-chat/master/install.sh > popopx-install.sh; shasum -a 256 popopx-install.sh (o digest deve ser igual ao da seção de instalação do README — se não for, não execute o script); bash popopx-install.sh instala o executável como ~/.local/bin/popopx-chat
+daemonInstall	O popopx-chat não está instalado —— baixe da etiqueta de versão fixa v1.2.0, verifique e então execute: curl -fLo popopx-install.sh https://raw.githubusercontent.com/popopx-chat/popopx-chat/v1.2.0/install.sh; echo '5a8d7c4572efed20fc545ea4ce256fd61cd5becee7cb82d0e86be9973d7d07f1  popopx-install.sh' > SHA256SUMS.txt; shasum -a 256 -c SHA256SUMS.txt (se não bater, não execute o script); bash popopx-install.sh v1.2.0. O instalador não usa sudo e coloca o executável em ~/.local/bin/popopx-chat
 enginesTitle	Dez motores de negócio
 enginesBadge	ativos
 enginesLoading	Aguardando os descritores dos motores…
@@ -1817,7 +1817,7 @@ wsOn	WebSocket 연결됨
 wsOff	WebSocket 끊김
 daemonPath	데몬 경로
 bridgeErr	마지막 오류
-daemonInstall	popopx-chat이 설치되어 있지 않습니다 —— 내려받고 검증한 뒤 실행하십시오: curl -o- https://raw.githubusercontent.com/popopx-chat/popopx-chat/master/install.sh > popopx-install.sh; shasum -a 256 popopx-install.sh (다이제스트는 README 설치 절에 있는 값과 같아야 하며, 다르면 스크립트를 실행하지 마십시오); bash popopx-install.sh는 실행 파일을 ~/.local/bin/popopx-chat로 설치합니다
+daemonInstall	popopx-chat이 설치되어 있지 않습니다 —— 고정 릴리스 태그 v1.2.0에서 내려받아 검증한 뒤 실행하십시오: curl -fLo popopx-install.sh https://raw.githubusercontent.com/popopx-chat/popopx-chat/v1.2.0/install.sh; echo '5a8d7c4572efed20fc545ea4ce256fd61cd5becee7cb82d0e86be9973d7d07f1  popopx-install.sh' > SHA256SUMS.txt; shasum -a 256 -c SHA256SUMS.txt (값이 다르면 스크립트를 실행하지 마십시오); bash popopx-install.sh v1.2.0. 설치 스크립트는 sudo를 쓰지 않으며 실행 파일은 ~/.local/bin/popopx-chat에 설치됩니다
 enginesTitle	열 개의 비즈니스 엔진
 enginesBadge	사용 중
 enginesLoading	엔진 설명자를 기다리는 중…
@@ -3247,7 +3247,7 @@ wsOn	WebSocket متصل
 wsOff	WebSocket منقطع
 daemonPath	مسار الخادم
 bridgeErr	آخر خطأ
-daemonInstall	popopx-chat غير مثبت —— نزله، ثم تحقق منه، ثم شغله: curl -o- https://raw.githubusercontent.com/popopx-chat/popopx-chat/master/install.sh > popopx-install.sh; shasum -a 256 popopx-install.sh (يجب أن تطابق البصمة القيمة الواردة في قسم التثبيت في README — وإن لم تطابق، فلا تشغل السكربت); bash popopx-install.sh يثبت الملف التنفيذي في ~/.local/bin/popopx-chat
+daemonInstall	popopx-chat غير مثبت —— نزّله من وسم الإصدار الثابت v1.2.0، وتحقق منه ثم شغّله: curl -fLo popopx-install.sh https://raw.githubusercontent.com/popopx-chat/popopx-chat/v1.2.0/install.sh; echo '5a8d7c4572efed20fc545ea4ce256fd61cd5becee7cb82d0e86be9973d7d07f1  popopx-install.sh' > SHA256SUMS.txt; shasum -a 256 -c SHA256SUMS.txt (إن لم تطابق، فلا تشغّل السكربت); bash popopx-install.sh v1.2.0. لا يستخدم المثبّت sudo ويضع الملف التنفيذي في ~/.local/bin/popopx-chat
 enginesTitle	عشرة محركات أعمال
 enginesBadge	نشط
 enginesLoading	بانتظار أوصاف المحركات…

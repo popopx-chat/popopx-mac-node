@@ -72,21 +72,26 @@ Commands for the 10 Discover businesses arrive from the iOS client over **your o
 
 Wizard step 2 and the SMP bridge need the chat daemon on `PATH`; the ten engines themselves do not. The
 node probes one executable, `popopx-chat`, and has no fallback: an upstream build would answer a version
-line here and then fail every command afterwards, so it is not probed at all. Install it yourself, and
-check the download before you run it:
+line here and then fail every command afterwards, so it is not probed at all. Install it yourself from
+the **pinned release tag `v1.2.0`** (not the mutable `master` branch), and check the download before you
+run it:
 
 ```sh
-curl -o- https://raw.githubusercontent.com/popopx-chat/popopx-chat/master/install.sh > popopx-install.sh
-echo "5a8d7c4572efed20fc545ea4ce256fd61cd5becee7cb82d0e86be9973d7d07f1  popopx-install.sh" | shasum -a 256 -c
+(cd "$(mktemp -d)" && \
+curl -fLo popopx-install.sh https://raw.githubusercontent.com/popopx-chat/popopx-chat/v1.2.0/install.sh && \
+echo '5a8d7c4572efed20fc545ea4ce256fd61cd5becee7cb82d0e86be9973d7d07f1  popopx-install.sh' > SHA256SUMS.txt && \
+shasum -a 256 -c SHA256SUMS.txt && \
+bash popopx-install.sh v1.2.0)
 # expected: popopx-install.sh: OK
-bash popopx-install.sh
 ```
 
-The digest is the one this repository measured for `master/install.sh` on 2026-11-21. `master` is a
-mutable branch, so a mismatch means upstream edited the script: take it again from a release you can
-attribute, or compile it from source, instead of running the difference. The installer uses no sudo and
-writes `~/.local/bin/popopx-chat`; if that directory is not on your `PATH`, wizard step 1 keeps reporting
-the daemon as missing.
+The digest is the one this repository measured for the `v1.2.0` tag on 2026-12-12. Upstream's release
+page ships binaries only, so `SHA256SUMS.txt` above is generated from that measurement; the installer
+receives `v1.2.0` explicitly, so it fetches the tagged binary rather than whatever `latest` points at.
+A tag never moves, so a mismatch means the download is not the script this repository reviewed: stop,
+fetch it again from the same tag, or build from source — do not run the difference. The installer uses
+no sudo and writes `~/.local/bin/popopx-chat`; if that directory is not on your `PATH`, the wizard keeps
+reporting the daemon as missing and offers this same command one click away.
 
 ### Build from source
 
@@ -225,23 +230,27 @@ Three boundaries worth calling out separately:
 
 ## Apple Silicon memory tier ladder
 
-On launch, `HardwareProfilerAndInstaller` reads `sysctl` (chip model, CPU core count, physical unified memory, free SSD) and picks a tier **automatically**. Move the app to another Mac and the tier moves with the memory — nothing to reconfigure.
+On launch, `NodeHardwareProfiler` reads the chip, unified memory and free SSD and sorts the Mac into one of **three bands**. The wizard, the console and this page all use the same three bands; moving the app to another Mac moves the band with the memory, nothing to reconfigure.
 
-| Unified memory | Typical SoC (M1–M5 Max) | Text model | Video model | Time to first token* | Generation rate* | Resident peak* | Mode |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `< 48 GB` | lower M1/M2 Max and Pro-class parts | smaller Qwen3.8 tier | not rendered locally, routed to Edge Compute Mesh | ~0.6–1.5 s | 25–45 tok/s | ~10–18 GB | lightweight inference |
-| `48 GB` | M1 Max / M2 Max 64-core-GPU configs | Qwen3.8-27B **Q4_K_M** | LTX-2.5 MLX **8-bit** | ~1.5–3 s | 18–26 tok/s | ~20–26 GB | balanced (48–64 GB) |
-| `64 GB` | M3 Max / M4 Max 64 GB configs | Qwen3.8-27B **Q4_K_M** | LTX-2.5 MLX **8-bit** | ~1.2–2.5 s | 20–28 tok/s | ~24–30 GB | balanced (48–64 GB) |
-| `96 GB` | M2 Ultra / M3 Max 96–128 GB configs | Qwen3.8-27B **Q8_0** | **LTX-2.5 original BF16, full weights** | ~2.5–5 s | 12–18 tok/s | ~40–52 GB | full strength |
-| `128 GB` | M3 Max / M4 Max / M5 Max 128 GB configs | Qwen3.8-27B **Q8_0** (room for a second concurrent session) | **LTX-2.5 original BF16, full weights** | ~2–4 s | 12–20 tok/s | ~52–68 GB | full strength |
+| Unified memory | Suggested local text model | Available with zero downloads | Heavy video / model packs |
+| --- | --- | --- | --- |
+| `≤ 16 GB` | 3B-class, 4-bit | the five zero-download capabilities below | packs install only after you confirm; heavy renders are surfaced and routed to the Edge Compute Mesh |
+| `17–31 GB` | 7–8B-class, 4-bit | the same five | short clips render locally; heavier jobs are admitted per task by the console |
+| `≥ 32 GB` | 13–14B-class, 6/8-bit | the same five | still admitted per task; a 27B full-strength pack needs more free memory than the band alone guarantees |
 
-\* **Every number in those three columns is an estimate, not a lab measurement.** They are back-of-the-envelope figures derived from memory-bandwidth-bound decode of a dense 27B model plus a quantisation-ratio reading of the LTX-2.5 weight footprint. Sustained thermals, chip generation, background load, clip length and the number of concurrent jobs can move real numbers by 2–3×. Treat them as tier-selection intuition, not as a performance promise.
+**No throughput numbers are published here.** Throughput moves with chip generation, thermals, background load and concurrent jobs, so an estimate ages into a false promise. Where the console samples a real value it shows it; where it does not, it says so instead of guessing.
 
-The rules verbatim, as they appear in the product spec:
+**Zero downloads vs. on-demand packs.** Five capabilities work the moment the app launches, with no model download at all; three model/tool packs are optional and install only after the owner confirms:
 
-- `>= 96 GB` → **LTX-2.5 original BF16 full weights + Qwen3.8-27B (Q8_0)**
-- `48 GB – 64 GB` → **LTX-2.5 MLX 8-bit quantised + Qwen3.8-27B (Q4_K_M)**
-- `< 48 GB` → **lightweight inference mode**, heavy video jobs are surfaced and routed to the Edge Compute Mesh
+| Available immediately · zero downloads (5) | Install on demand after confirmation (3) |
+| --- | --- |
+| Document text extraction (system frameworks) | Local LLM pack (pulled by Ollama; quantisation follows the memory band) |
+| Image format and size processing | LTX video render weights |
+| Native OCR (Vision) | Media toolchain (ffmpeg and friends) |
+| Speech transcription | — |
+| Safe Solo actions (auditable runtime) | — |
+
+The bands are onboarding guidance, not an admission guarantee: a specific model pack (a 27B Q4_K_M, for example) is still admitted per task by the console's per-model memory check, which keeps its own internal bands. The `Inkling-2-Mini` table below is the per-model form of the same rule.
 
 ### Optional model: Inkling-2-Mini
 
@@ -440,7 +449,7 @@ shasum -a 256 LICENSE ../popopxmq/LICENSE ../popopx-chat/LICENSE
 | the officially hosted relay network and its bandwidth, the official release/update channel, enterprise support with an SLA | **service terms — not code** | [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md) |
 | `POPOPX`, `POPOPX Chat`, the wordmark, the logo and the icons derived from it, `popopx.chat` | **not licensed at all** — a trade mark sits outside any copyright grant | [TRADEMARK-POPOPX.md](https://github.com/popopx-chat/popopx-chat/blob/master/TRADEMARK-POPOPX.md): fork it, ship it, keep our drawings — then rename and re-logo |
 
-In one line: **every byte of code on this chain is AGPL-3.0 and self-hostable; the commercial track buys operation and endorsement, never source.**
+In one line: **every byte of code on this chain is AGPL-3.0 and self-hostable; the commercial track ([`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md)) buys operation and endorsement, never source.**
 
 - Full AGPL-3.0 text: [`LICENSE`](LICENSE)
 - The bilingual boundary, the §13 explainer, the support tiers — and the 2026-11-21 correction that stopped describing the relay servers, the blind signature and the watermarking as closed products: [`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md)

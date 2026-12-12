@@ -1,7 +1,7 @@
 # FEATURE_MATURITY — 功能成熟度矩阵（Sprint 0 基线）
 
 - 日期：2026-12-12
-- 基线：`main` @ `bdcdfd8`（tag `v1.0.3` 冻结）；本轮工作分支 `feat/out-of-the-box-onboarding`，测试计数以交付报告的全量运行为准
+- 基线：`main` @ `6b1551e`（tag `v1.0.3` 冻结）；本轮工作分支 `feat/p0-p3-release-interop-hardening`，测试计数以交付报告的全量运行为准
 - 证据标签：**源码确认** / **测试确认** / **仅文档**
 - 成熟度分级（本文档统一口径）：
   - **L4 真实外部联调**：有真实外部组件（真机/真守护进程/真模型/真媒体工具）参与的成功记录。
@@ -42,7 +42,7 @@
 | --- | --- | --- | --- |
 | Web Console（18920） | **L3** | Token/CSRF/Host/Origin/节流/CSP nonce；SSE 事件流；`ConsoleCSPNonceTests` 等 | **源码确认 + 测试确认** |
 | 手机配对与命令桥（SMP/5225） | **L3** | 白名单设备准入；一次性 15 分钟邀请；`PPXNODE1-…` 签名 | **源码确认 + 测试确认**；真机配对 **仅文档** |
-| PAP v1 Worker | **L3** | 签名/摘要/时间窗/注册 allowlist/内容无关回调；`message_id` 去重与回调 outbox **已持久化**（`AgentJSONLedger`，fail-closed），回调重投不重跑任务 | **源码确认 + 测试确认**（`PAPWorkerTests` + `PAPDurabilityTests` 7 项）；回调语义为 at-least-once，**非 exactly-once** |
+| PAP v1 Worker | **L3** | 签名/摘要/时间窗/注册 allowlist/内容无关回调；`message_id` 去重与回调 outbox **已持久化**（`AgentJSONLedger`，fail-closed），回调重投不重跑任务；独立验收脚本 `Scripts/verify_pap_interop.sh`（`--self-check` + `--mode local` / `--mode registered`，回环真实回调）覆盖信封/摘要/回调验签/明文缺席/篡改/去重/未钉扎发送方；跨产品互通仍 **BLOCKED**，解除须逐条满足 `docs/PAP_WORKER.md` §9 | **源码确认 + 测试确认**（`PAPWorkerTests` + `PAPDurabilityTests` 7 项）；脚本自证已跑，真实对端 **未见证**；回调语义为 at-least-once，**非 exactly-once** |
 | Agent Task 生命周期 | **L3** | `AgentTaskStore` 10 态 + `AgentApprovalGate` + `EngineScheduler`；自本轮起 `agentInvoke` 先经统一运行时 submit 再包住 P2 pipeline（单向镜像），`AgentTaskStore` 保留为 P2 内部记录 | **源码确认 + 测试确认** |
 | 统一引擎任务状态机 | **L3（生产已接线）** | `ExecutionTaskRuntime` 12 态状态机；本轮起 `NodeExecutionCoordinator` 为唯一漏斗，手机 `NODE_CMD`、Console invoke/抽屉、HTTP Console、Agent、PAP、Solo 全部经它执行，统一运行时为权威。真机手机 / 真 Mac 对端联调仍**未见证**，不标 L4 | **源码确认 + 测试确认**（`ExecutionTaskRuntimeTests` 12 项 + `NodeExecutionCoordinatorTests`） |
 | 零信任策略决策点（节点级） | **L3（生产已接线）** | `ZeroTrustDecisionPoint`：默认拒绝策略、一次性 HMAC 凭证（task+device+operation+resource+expiry+nonce 绑定）、nonce/吊销持久化跨重启、只读账本 fail-closed；本轮由 `NodeExecutionCoordinator` 在每次引擎执行前调用；`zero_trust_warroom` 水印引擎语义不变 | **源码确认 + 测试确认**（`ZeroTrustDecisionPointTests` 13 项） |
@@ -53,7 +53,7 @@
 | 取消语义（四相 + 硬升级） | **L3** | `Shell` SIGTERM → 宽限 → SIGKILL，退出状态分相；运行时四相 `cancellation_requested / execution_stopping / execution_terminated / cancellation_failed`；Ollama/MLX 进程内推理不可物理中断时 `engineMayKeepRunning = true` 如实上报 | **源码确认 + 测试确认**（`EngineCancellationTests`） |
 | 控制台运行时状态视图 | **L3** | 「统一执行运行时」卡：taskID、engine·action、可信 deviceID、origin、state、审批计数、取消真实相位、运行槽位与审计计数；数据全部来自 `/api/runtime/status`，逐任务 CPU/内存未采样时如实声明不显示 | **源码确认 + 测试确认**（`RuntimeConsolePanelTests` + `ExecutionRuntimeRoutesTests`） |
 | 签名在线自动更新（Sparkle 2 + Runtime Drain Guard） | **L3（框架已接入；线上发布更新未验证）** | Sparkle 2.10.1 仅链接 App 可执行目标；`SUFeedURL`/`SUPublicEDKey` 构建期注入 Info.plist，Ed25519 验签是唯一更新路径（http、无签名、未配置/不匹配公钥一律拒绝）；`UpdateDrainGuard` 在存在非终态执行任务时强制延迟安装（强制安装需机主显式确认且先写审计，审计不可写则不放行）；检查/下载/验签拒绝/延迟安装事件写入 `SentinelEventCollector`；三档策略 `manual`（默认）/`security_only`/`auto` 持久化于 updates 文档；发布 CI 生成签名 `appcast.xml` + `SHA256SUMS`（私钥缺失时安全跳过并告警）。**真实签名公证发布包的线上更新尚未验证** | **源码确认 + 测试确认**（`SparkleUpdatePolicyTests` + `UpdateDrainGuardTests` + `SparkleUpdateRoutesTests` + `SparkleConsolePanelTests`）；真实远端更新 **仅框架级**，未见证 |
-| 开箱即用首次引导（零命令行） | **L3（本机已实现；干净 Mac 首启未见证）** | `FirstRunBootstrap` 首启即把 Ed25519 节点种子写入 macOS Keychain（未打包运行降级为 `pairing/node.key` 并在状态载荷里如实告警）；`ConsolePortSelector` 以真实回环 bind 探测，首选端口被占时在 preferred…+19 内回退，全部失败如实报占用；`NodeHardwareProfiler` 读取芯片/内存/磁盘并按 ≤16 / 17–31 / ≥32 GB 给出三档建议；5 项零下载能力与 3 个可选模型包分列，模型包只有机主确认后才下载；原生三步 SwiftUI 引导可跳过、可从菜单栏重开；配对 URI `popopx://node/<id>?fp=…` 严格解析并渲染原生 QR；Web 控制台首卡与原生窗口共用同一状态载荷；身份种子与网格 HKDF 盐拆分为两个文件，身份迁移不再改写历史回程密文的盐。**打包 `.dmg` 在干净 Mac 上的真实首次启动未在本轮见证** | **源码确认 + 测试确认**（`OutOfTheBoxOnboardingTests` 39 项：身份托管/端口回退/三档矩阵/URI 与 QR/引导持久化/两条只读路由）；干净 Mac 首启 **未见证** |
+| 开箱即用首次引导（零命令行） | **L3（本机已实现；干净 Mac 首启未见证）** | `FirstRunBootstrap` 首启即把 Ed25519 节点种子写入 macOS Keychain（未打包运行降级为 `pairing/node.key` 并在状态载荷里如实告警）；`ConsolePortSelector` 以真实回环 bind 探测，首选端口被占时在 preferred…+19 内回退，全部失败如实报占用；`NodeHardwareProfiler` 读取芯片/内存/磁盘并按 ≤16 / 17–31 / ≥32 GB 给出三档建议；5 项零下载能力与 3 个可选模型包分列，模型包只有机主确认后才下载；原生三步 SwiftUI 引导可跳过、可从菜单栏重开；配对 URI `popopx://node/<id>?fp=…` 严格解析并渲染原生 QR；Web 控制台首卡与原生窗口共用同一状态载荷；身份种子与网格 HKDF 盐拆分为两个文件，身份迁移不再改写历史回程密文的盐。守护进程步骤由 `DaemonInstallGuide` 单一事实源驱动：未安装时一键复制「固定 tag v1.2.0 + SHA-256 校验」安装命令或打开安装指引，已安装未运行时展示真实路径与「重新检测」。**打包 `.dmg` 在干净 Mac 上的真实首次启动未在本轮见证** | **源码确认 + 测试确认**（`OutOfTheBoxOnboardingTests` 39 项：身份托管/端口回退/三档矩阵/URI 与 QR/引导持久化/两条只读路由；`DaemonInstallGuideTests` 5 项 + `MacNodeContractTests` 跨 README/控制台/TSV 锁步）；干净 Mac 首启 **未见证** |
 
 ## 4. 成熟度变更记录
 
@@ -73,3 +73,5 @@
 | 2026-12-12 | 控制台运行时视图 | 无 → **L3** | `RuntimeConsolePanelTests`；数据来自 `/api/runtime/status`，无 mock |
 | 2026-12-12 | 签名在线自动更新（Sparkle 2 + Drain Guard） | 无 → **L3（框架已接入；线上发布更新未验证）** | `SparkleUpdatePolicyTests` + `UpdateDrainGuardTests` + `SparkleUpdateRoutesTests` + `SparkleConsolePanelTests`；发布 CI 缺私钥安全跳过；真实签名公证包线上更新未验证 |
 | 2026-12-12 | 开箱即用首次引导（零命令行） | 无 → **L3（本机已实现；干净 Mac 首启未见证）** | `OutOfTheBoxOnboardingTests` 39 项；路由 pin 72→74；Keychain 身份 + 端口回退 + 三档硬件建议 + 配对 URI/QR + 引导持久化 |
+| 2026-12-12 | 守护进程安装排障 | 纯文案提示 → **`DaemonInstallGuide` 单一事实源 + 一键复制/打开指引** | `DaemonInstallGuideTests` 5 项手写常量锁 + `MacNodeContractTests` 校验 README×2/控制台内联/3 份 TSV 同源同摘要；上游 v1.2.0 无 `SHA256SUMS.txt` 资产，文档按钉扎 tag 原始脚本 + 本机实测摘要生成校验行 |
+| 2026-12-12 | PAP 独立联调验收 | 无 → **`Scripts/verify_pap_interop.sh`（自证已跑；真实对端未见证）** | 脚本内 Swift/CryptoKit 助手为签名与 canonical JSON 的 oracle；`--self-check` 钉 canonical 摘要与 RFC 8032 公钥/验签（CryptoKit Ed25519 签名为随机化，不能钉签名字节）；`--mode local/registered` 需真实控制台，不纳入默认 CI |

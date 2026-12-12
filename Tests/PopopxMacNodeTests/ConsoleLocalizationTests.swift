@@ -127,10 +127,14 @@ final class ConsoleLocalizationTests: XCTestCase {
             XCTAssertTrue(claim.hasPrefix("Connect Everything."),
                           "\(catalog.name).brandClaim must keep the untranslated brand mark")
             let install = values["daemonInstall"] ?? ""
-            XCTAssertTrue(install.contains("https://raw.githubusercontent.com/popopx-chat/popopx-chat/master/install.sh"),
-                          "\(catalog.name).daemonInstall must keep the reviewed install URL")
-            XCTAssertTrue(install.contains("shasum -a 256 popopx-install.sh"),
-                          "\(catalog.name).daemonInstall must keep the digest check")
+            XCTAssertTrue(install.contains(DaemonInstallGuide.installScriptURLString),
+                          "\(catalog.name).daemonInstall must keep the pinned-tag install URL")
+            XCTAssertTrue(install.contains(DaemonInstallGuide.installScriptSHA256),
+                          "\(catalog.name).daemonInstall must keep the measured digest")
+            XCTAssertTrue(install.contains("shasum -a 256 -c SHA256SUMS.txt"),
+                          "\(catalog.name).daemonInstall must verify before running")
+            XCTAssertTrue(install.contains("bash popopx-install.sh \(DaemonInstallGuide.releaseTag)"),
+                          "\(catalog.name).daemonInstall must pass the pinned tag explicitly")
             XCTAssertTrue(install.contains("~/.local/bin/popopx-chat"),
                           "\(catalog.name).daemonInstall must name the installed path")
         }
