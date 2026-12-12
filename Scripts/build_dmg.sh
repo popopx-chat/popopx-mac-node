@@ -38,6 +38,18 @@ DEFAULT_VERSION="1.0.3"
 DEFAULT_BUILD="5"                            # CFBundleVersion 的仓库默认值；发新版本时与 DEFAULT_VERSION 一起递增
 CONSOLE_URL="http://127.0.0.1:18920"
 
+# Signed auto-update (Sparkle 2). The feed URL defaults to this repository's
+# GitHub Releases appcast; the Ed25519 public key and the build SHA come from
+# the build environment. The public key is NOT a secret (Sparkle verifies with
+# it); the private key never exists outside the release workflow's secret. An
+# empty key is tolerated with an explicit warning: the app then reports
+# missingPublicKey and refuses to start the updater instead of shipping an
+# unverifiable update path.
+OFFICIAL_SU_FEED_URL="https://github.com/popopx-chat/popopx-mac-node/releases/latest/download/appcast.xml"
+SU_FEED_URL="${POPOPX_SU_FEED_URL:-${OFFICIAL_SU_FEED_URL}}"
+SU_PUBLIC_ED_KEY="${POPOPX_SU_PUBLIC_ED_KEY:-}"
+BUILD_SHA="${POPOPX_BUILD_SHA:-}"
+
 # ---------------------------------------------------------------------------
 # 命令行状态 / CLI state
 # ---------------------------------------------------------------------------
@@ -115,6 +127,12 @@ ${SCRIPT_NAME} — 构建 POPOPX Mac Node 通用拖拽安装包 / build the Univ
 输出 / Outputs (written into --output):
     ${UNIVERSAL_DMG_BASENAME}.dmg            Universal 镜像（单架构构建时命名为 POPOPX-Mac-Node-<arch>.dmg）
     ${UNIVERSAL_DMG_BASENAME}.dmg.sha256     '<64hex>  <相对文件名>' 格式校验文件
+
+签名自动更新环境变量 / Signed auto-update environment:
+    POPOPX_SU_FEED_URL        appcast 地址（默认官方 GitHub Releases；必须 https）
+    POPOPX_SU_PUBLIC_ED_KEY   Ed25519 公钥，写入 SUPublicEDKey；缺省时明确告警，更新器拒绝启动
+    POPOPX_BUILD_SHA          写入 PopopxBuildSHA 的构建 SHA（默认取 git HEAD 短 SHA）
+    Sparkle.framework 会从 .build 制品嵌入 Contents/Frameworks；二进制链接了它却找不到副本时硬失败。
 
 实现要点 / Implementation notes:
     * 全程在 \$(mktemp -d) 临时目录内组装，退出时由 trap 清理，只留下 --output 中的产物。
@@ -236,12 +254,30 @@ normalize_and_validate() {
     if [[ ! -f "${PACKAGE_ROOT}/Package.swift" ]]; then
         die "未找到 SwiftPM 清单 (Package.swift missing): ${PACKAGE_ROOT}/Package.swift"
     fi
+
+    # The feed is pinned to https in the library too (UpdateURLPolicy); catch a
+    # mistyped environment value here, before it is baked into Info.plist.
+    case "$SU_FEED_URL" in
+        https://*) : ;;
+        *) die "POPOPX_SU_FEED_URL 必须是 https 地址 (must be https): '${SU_FEED_URL}'" ;;
+    esac
+    if [[ -n "$SU_PUBLIC_ED_KEY" ]]; then
+        if [[ ! "$SU_PUBLIC_ED_KEY" =~ ^[A-Za-z0-9+/=_-]+$ ]]; then
+            die "POPOPX_SU_PUBLIC_ED_KEY 不是合法的 base64 Ed25519 公钥 (invalid base64 key material)"
+        fi
+    fi
+    if [[ -z "$BUILD_SHA" ]] && command -v git >/dev/null 2>&1 && [[ -d "${PACKAGE_ROOT}/.git" ]]; then
+        BUILD_SHA=$(git -C "$PACKAGE_ROOT" rev-parse --short=12 HEAD 2>/dev/null || true)
+    fi
+    if [[ -n "$BUILD_SHA" && ! "$BUILD_SHA" =~ ^[0-9A-Za-z._-]+$ ]]; then
+        die "POPOPX_BUILD_SHA 含非法字符 (unexpected characters in the build SHA): '${BUILD_SHA}'"
+    fi
     return 0
 }
 
 require_tools() {
     local t missing=""
-    for t in swift lipo plutil codesign hdiutil shasum ditto find grep; do
+    for t in swift lipo plutil codesign hdiutil shasum ditto find grep otool install_name_tool; do
         if ! command -v "$t" >/dev/null 2>&1; then missing="${missing} ${t}"; fi
     done
     if [[ -n "$missing" ]]; then
@@ -489,6 +525,89 @@ icon_step() {
 }
 
 # ---------------------------------------------------------------------------
+# Sparkle.framework 嵌入 / embed the framework the app links
+# SwiftPM links Sparkle from a binary artifact; the prebuilt framework is not
+# copied into the bundle automatically. dyld resolves it through the
+# @executable_path/../Frameworks rpath Package.swift adds, so the bundle has to
+# carry the exact framework the binary linked — a silently missing copy would
+# crash on first launch on a clean machine.
+# ---------------------------------------------------------------------------
+embed_sparkle_framework() {  # $1 = Contents dir
+    local contents="$1"
+    local exec="${contents}/MacOS/${EXEC_NAME}"
+    local -a candidates=(
+        "${PACKAGE_ROOT}/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+        "${PACKAGE_ROOT}/.build/out/Products/Release/Sparkle.framework"
+        "${PACKAGE_ROOT}/.build/out/Products/Debug/Sparkle.framework"
+    )
+
+    if ! otool -L "$exec" 2>/dev/null | grep -q 'Sparkle.framework'; then
+        warn "二进制未链接 Sparkle.framework（旧产物？）：本 bundle 内没有签名自动更新 (the executable does not link Sparkle)"
+        return 0
+    fi
+
+    local fw="" c
+    for c in "${candidates[@]}"; do
+        if [[ -d "$c" ]]; then fw="$c"; break; fi
+    done
+    if [[ -z "$fw" ]]; then
+        die "二进制链接了 Sparkle.framework，但 .build 下找不到可嵌入的框架副本；拒绝产出启动即崩的 bundle (framework missing)"
+    fi
+
+    mkdir -p "${contents}/Frameworks" || die "无法创建 Contents/Frameworks"
+    # ditto 保留 Versions/Current 符号链接与框架内签名资源的结构
+    ditto "$fw" "${contents}/Frameworks/Sparkle.framework" \
+        || die "拷贝 Sparkle.framework 失败 (ditto failed): ${fw}"
+    if [[ ! -f "${contents}/Frameworks/Sparkle.framework/Versions/B/Sparkle" ]]; then
+        die "嵌入后的 Sparkle.framework 结构不完整 (Versions/B/Sparkle missing)"
+    fi
+    info "已嵌入 Sparkle.framework $(plutil -extract CFBundleShortVersionString raw "${contents}/Frameworks/Sparkle.framework/Resources/Info.plist" 2>/dev/null || echo '?') ← ${fw#"$PACKAGE_ROOT"/}"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# 清除构建树 rpath / prune build-tree rpaths
+# SwiftPM writes the build directory into LC_RPATH (e.g.
+# …/.build/out/Products/Release/PackageFrameworks). A shipped app cannot use
+# that path, and the packer's privacy gate hard-fails on any $HOME prefix — so
+# delete those entries before signing. System and @-relative rpaths stay.
+# ---------------------------------------------------------------------------
+rpaths_of() {  # $1 = mach-o; prints one LC_RPATH path per line
+    otool -l "$1" 2>/dev/null | awk '
+        /cmd LC_RPATH/ { want = 1; next }
+        want && /path / { sub(/.*path /, ""); sub(/ \(offset.*/, ""); print; want = 0 }
+    '
+}
+
+prune_build_tree_rpaths() {  # $1 = mach-o inside the bundle
+    local bin="$1" rp removed=0
+    while IFS= read -r rp; do
+        [[ -n "$rp" ]] || continue
+        case "$rp" in
+            "${PACKAGE_ROOT%/}/"*|"${HOME%/}/"*)
+                install_name_tool -delete_rpath "$rp" "$bin" \
+                    || die "删除构建树 rpath 失败 (install_name_tool failed): $rp"
+                info "已删除构建机绝对 rpath (pruned): ${rp}"
+                removed=$((removed + 1)) ;;
+        esac
+    done < <(rpaths_of "$bin")
+    if [[ "$removed" -gt 0 ]]; then
+        # Prove the prune reached the load commands, not just the log line.
+        while IFS= read -r rp; do
+            [[ -n "$rp" ]] || continue
+            case "$rp" in
+                "${PACKAGE_ROOT%/}/"*|"${HOME%/}/"*)
+                    die "rpath 清理后仍发现构建机路径 (rpath survived the prune): $rp" ;;
+            esac
+        done < <(rpaths_of "$bin")
+    fi
+    if ! otool -L "$bin" 2>/dev/null | grep -q '@rpath/.*\.framework'; then
+        info "无 @rpath 框架依赖需要解析"
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # [4/8] 组装 Bundle / Assemble the .app by hand
 # ---------------------------------------------------------------------------
 bundle_step() {
@@ -509,9 +628,27 @@ bundle_step() {
 
     cp -f "${WORK}/${EXEC_NAME}.final" "${contents}/MacOS/${EXEC_NAME}"
     chmod 755 "${contents}/MacOS/${EXEC_NAME}"
+    embed_sparkle_framework "$contents"
+    prune_build_tree_rpaths "${contents}/MacOS/${EXEC_NAME}"
 
     # PkgInfo：'APPL????' —— 经典四字符类型 + 四字符 creator 占位
     printf 'APPL????' > "${contents}/PkgInfo"
+
+    # Sparkle reads SUFeedURL and SUPublicEDKey from this plist; the public key
+    # has to be here (runtime-only keys are refused by the app's validation
+    # because Sparkle would verify with the bundle copy anyway).
+    local su_key_block="" sha_key_block=""
+    if [[ -n "$SU_PUBLIC_ED_KEY" ]]; then
+        su_key_block="	<key>SUPublicEDKey</key>
+	<string>${SU_PUBLIC_ED_KEY}</string>"
+    else
+        warn "POPOPX_SU_PUBLIC_ED_KEY 未设置：本次产物不含更新公钥，签名自动更新会拒绝启动（状态卡片明示 missingPublicKey），其余功能不受影响"
+        warn "SUPublicEDKey is empty: this build ships no update key and the signed updater refuses to start (the console says missingPublicKey); everything else works"
+    fi
+    if [[ -n "$BUILD_SHA" ]]; then
+        sha_key_block="	<key>PopopxBuildSHA</key>
+	<string>${BUILD_SHA}</string>"
+    fi
 
     cat > "${contents}/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -553,6 +690,10 @@ ${icon_plist_key}
 	<string>语音备忘录只在本机识别，音频不会上传到任何服务器。 / Voice memos are transcribed on this Mac; audio is never uploaded to any server.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 POPOPX Chat. 源码以 GNU AGPL-3.0-only 开源发布，与 popopxmq、popopx-chat 共用同一份许可原文；官方托管中继网络、官方发行通道与 POPOPX 品牌条款见 LICENSE-COMMERCIAL.md。 / Source released under GNU AGPL-3.0-only on the same licence text as popopxmq and popopx-chat; the hosted relay network, the official release channel and the POPOPX brand are covered by LICENSE-COMMERCIAL.md.</string>
+	<key>SUFeedURL</key>
+	<string>${SU_FEED_URL}</string>
+${su_key_block}
+${sha_key_block}
 </dict>
 </plist>
 PLIST
@@ -565,6 +706,15 @@ PLIST
     dim "CFBundleVersion            = ${VERSION_BUILD}"
     dim "LSUIElement                = true（菜单栏 Agent，不占 Dock）"
     dim "最低系统 LSMinimumSystemVersion = ${MIN_MACOS}"
+    dim "SUFeedURL                  = ${SU_FEED_URL}"
+    if [[ -n "$SU_PUBLIC_ED_KEY" ]]; then
+        dim "SUPublicEDKey              = ${SU_PUBLIC_ED_KEY:0:8}…（${#SU_PUBLIC_ED_KEY} chars, Ed25519 public key）"
+    else
+        dim "SUPublicEDKey              = (absent — signed updater will refuse to start)"
+    fi
+    if [[ -n "$BUILD_SHA" ]]; then
+        dim "PopopxBuildSHA             = ${BUILD_SHA}"
+    fi
 
     APP_DIR="$app"
     BINARY_IN_BUNDLE="${contents}/MacOS/${EXEC_NAME}"
@@ -572,6 +722,9 @@ PLIST
     dim "  ${APP_BUNDLE_NAME}/Contents/Info.plist"
     dim "  ${APP_BUNDLE_NAME}/Contents/PkgInfo"
     dim "  ${APP_BUNDLE_NAME}/Contents/MacOS/${EXEC_NAME}"
+    if [[ -d "${contents}/Frameworks/Sparkle.framework" ]]; then
+        dim "  ${APP_BUNDLE_NAME}/Contents/Frameworks/Sparkle.framework"
+    fi
     if $ICON_READY; then
         dim "  ${APP_BUNDLE_NAME}/Contents/Resources/AppIcon.icns"
     fi
@@ -798,6 +951,15 @@ checksum_and_report_step() {
         printf '  %-22s %s\n' "App icon" "none (skipped, install unaffected)"
     fi
     printf '  %-22s %s\n' "Signature"           "${SIGN_STATE}"
+    if [[ -d "${APP_DIR}/Contents/Frameworks/Sparkle.framework" ]]; then
+        if [[ -n "$SU_PUBLIC_ED_KEY" ]]; then
+            printf '  %-22s %s\n' "Signed update" "Sparkle.framework embedded · Ed25519 key baked · real online release NOT verified"
+        else
+            printf '  %-22s %s\n' "Signed update" "Sparkle.framework embedded · NO update key (updater will refuse to start)"
+        fi
+    else
+        printf '  %-22s %s\n' "Signed update" "absent from this bundle"
+    fi
     printf '  %-22s %s\n' "DMG"                 "${DMG_PATH}"
     printf '  %-22s %s\n' "Checksum"            "${sha_file}"
     printf '  %-22s %s\n' "Privacy gate"        "PASS - no developer home path inside artifacts"

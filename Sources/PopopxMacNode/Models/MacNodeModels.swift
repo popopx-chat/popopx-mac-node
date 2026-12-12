@@ -5080,6 +5080,24 @@ public protocol NodeConsoleFacade: Sendable {
     /// pipeline — planning, principal/PDP gates, per-step execution over the
     /// shared runtime and the sentinel audit — and reports what actually ran.
     func executionRuntimeSolo(plan: String) async -> ExecutionRuntimeSoloReport
+
+    // MARK: Signed auto-update (Sparkle 2)
+
+    /// The signed-update card. Never dials: it reports the assembled state, the
+    /// resolved feed/key facts (host and fingerprint, never the key), the
+    /// pending drain deferral and the recent audit rows. A facade without a
+    /// Sparkle controller answers `.absent`, never an invented snapshot.
+    func sparkleUpdateStatus() async -> SparkleUpdateStatus
+    /// Starts one Sparkle update cycle. Ed25519 is enforced by Sparkle against
+    /// the bundle's SUPublicEDKey; a refused/unconfigured updater answers the
+    /// unchanged status with the refusal filled in.
+    func sparkleUpdateCheck() async -> SparkleUpdateStatus
+    /// Persists one of the three policies in settings.json and reapplies it to
+    /// the live updater. The status returned is read after the write.
+    func sparkleUpdateSetPolicy(_ policy: UpdatePolicy) async -> SparkleUpdateStatus
+    /// The owner's explicit confirmation: arms a forced install (audited first)
+    /// and releases a pending drain deferral immediately.
+    func sparkleUpdateForceInstall() async -> SparkleUpdateStatus
 }
 
 /// Facade-level answer when no mesh runtime is assembled or the runtime
@@ -5488,6 +5506,18 @@ public extension NodeConsoleFacade {
     func executionRuntimeSolo(plan: String) async -> ExecutionRuntimeSoloReport {
         .refused("本节点未装配统一执行运行时 / this facade has no unified execution runtime")
     }
+
+    // MARK: Signed auto-update (Sparkle 2)
+
+    /// No controller means no updater was ever started; every verb answers the
+    /// same honest card instead of pretending a check ran.
+    func sparkleUpdateStatus() async -> SparkleUpdateStatus { .absent }
+
+    func sparkleUpdateCheck() async -> SparkleUpdateStatus { .absent }
+
+    func sparkleUpdateSetPolicy(_ policy: UpdatePolicy) async -> SparkleUpdateStatus { .absent }
+
+    func sparkleUpdateForceInstall() async -> SparkleUpdateStatus { .absent }
 }
 
 // MARK: - Console API paths
@@ -5719,6 +5749,18 @@ public enum ConsoleRoute {
     public static let runtimeCancel = "/api/runtime/cancel"
     public static let runtimeSolo = "/api/runtime/solo"
 
+    // MARK: Signed auto-update (Sparkle 2)
+    //
+    // The status route is a GET so the console poll never starts a check; the
+    // check starts one Sparkle update cycle, the policy write persists one of
+    // the three values in settings.json, and force is the owner's explicit
+    // override of a pending drain deferral. All three are console-only POSTs.
+
+    public static let sparkleStatus = "/api/update/sparkle/status"
+    public static let sparkleCheck = "/api/update/sparkle/check"
+    public static let sparklePolicy = "/api/update/sparkle/policy"
+    public static let sparkleForce = "/api/update/sparkle/force"
+
     /// `/v1/tools/{domain}/proposals/{id}/{verb}` — the approval gate, addressed by
     /// proposal id.
     public static func proposalDecision(_ domain: String, id: String, verb: String) -> String {
@@ -5759,7 +5801,8 @@ public enum ConsoleRoute {
         toolCatalog,
         meshStatus, meshControl, meshDispatch,
         papCapabilities, papStatus, papTasks, papRegistryTasks, papRegistration,
-        runtimeStatus, runtimeCancel, runtimeSolo
+        runtimeStatus, runtimeCancel, runtimeSolo,
+        sparkleStatus, sparkleCheck, sparklePolicy, sparkleForce
     ]
 
     /// The tool endpoints, kept out of `all` because `all` is the SPA surface the

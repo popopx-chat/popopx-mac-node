@@ -299,8 +299,10 @@ final class MacNodeContractTests: XCTestCase {
         // POST-only writes (`/api/pap/v1/tasks`, `/api/pap/v1/registry/tasks`,
         // `/api/pap/v1/registration`); the unified execution runtime adds three
         // (`/api/runtime/status` GET; `/api/runtime/cancel` and
-        // `/api/runtime/solo` POST-only, console-only).
-        XCTAssertEqual(routes.count, 68)
+        // `/api/runtime/solo` POST-only, console-only), and the signed-update
+        // surface adds four (`/api/update/sparkle/status` GET; `check`,
+        // `policy` and `force` POST-only, console-only).
+        XCTAssertEqual(routes.count, 72)
         for route in routes {
             XCTAssertTrue(route.hasPrefix("/"), route)
             XCTAssertFalse(route.contains(".."), route)

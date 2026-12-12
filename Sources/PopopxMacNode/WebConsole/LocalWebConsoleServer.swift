@@ -1690,6 +1690,27 @@ input:focus,select:focus,textarea:focus{
       </section>
       <section class="panel">
         <div class="panel__head">
+          <h3 data-i18n="suTitle"></h3>
+          <span class="tag" id="su-badge">—</span>
+        </div>
+        <p class="panel__sub" data-i18n="suDesc"></p>
+        <div class="grid grid--stats" id="su-stats"></div>
+        <div class="pv" id="su-status"></div>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn btn--mini" id="su-check" data-ppx-click="PPX.suCheck()" data-i18n="suCheck"></button>
+          <button class="btn btn--mini btn--ok" id="su-force" data-ppx-click="PPX.suForce()" data-i18n="suForce" disabled></button>
+        </div>
+        <div class="btn-row" data-ppx-style="margin-top:6px" id="su-policy">
+          <button class="btn btn--tiny" id="su-policy-manual" data-ppx-click="PPX.suPolicy('manual')" data-i18n="suPolicyManual"></button>
+          <button class="btn btn--tiny" id="su-policy-security_only" data-ppx-click="PPX.suPolicy('security_only')" data-i18n="suPolicySecurity"></button>
+          <button class="btn btn--tiny" id="su-policy-auto" data-ppx-click="PPX.suPolicy('auto')" data-i18n="suPolicyAuto"></button>
+        </div>
+        <p class="field__note" data-i18n="suPolicyNote"></p>
+        <div class="list" id="su-audit"><div class="empty" data-i18n="suAuditIdle"></div></div>
+        <p class="field__note" data-i18n="suBoundary"></p>
+      </section>
+      <section class="panel">
+        <div class="panel__head">
           <h3 data-i18n="dcFeedTitle"></h3>
           <span class="tag" id="dc-feed-tag">0</span>
         </div>
@@ -2502,6 +2523,12 @@ var ROUTE = {
   // this call, so neither a tool path nor a phone command can reach them.
   updateCheck: "/api/update/check",
   updateDecision: "/api/update/decision",
+  // The Sparkle card: a cached status read plus the three owner verbs. The
+  // policy write persists to settings.json; force overrides a drain deferral.
+  sparkleStatus: "/api/update/sparkle/status",
+  sparkleCheck: "/api/update/sparkle/check",
+  sparklePolicy: "/api/update/sparkle/policy",
+  sparkleForce: "/api/update/sparkle/force",
   discoverRefresh: "/api/discover/refresh",
   // The local globe's two console-only paths: one control verb per click, and the
   // one-way credential save whose reply is a Keychain reference, never the value.
@@ -3992,7 +4019,42 @@ var I18N = {
   gvRegistryNote: { zh: "权限变更立即生效；撤销会取消该能力的所有待审批卡。", en: "Changes take effect immediately; revoking cancels every pending card for that capability." },
   gvPolicyNote: { zh: "shell 拼接、提权与系统目录删除直接拒绝，不进入审批。", en: "Shell composition, escalation and system-directory deletion are refused outright, never carded." },
   gvSaved: { zh: "已保存", en: "saved" },
-  gvFailed: { zh: "操作失败", en: "the action failed" }
+  gvFailed: { zh: "操作失败", en: "the action failed" },
+  /* Signed auto-update (Sparkle 2). The copy separates what is proven (Ed25519
+     enforced by Sparkle, signature tests green) from what is not (a real signed
+     online release has never been fetched). */
+  suTitle: { zh: "签名在线自动更新", en: "Signed auto-update" },
+  suDesc: { zh: "appcast 与更新包都由 Sparkle 对 bundle 内嵌的 Ed25519 公钥验签，更新只从 https 发布源获取；下面显示节点的真实状态。", en: "Both the appcast and the archive are verified by Sparkle against the Ed25519 key baked into the bundle, and updates come only from an https release source; what is shown is the node's live state." },
+  suCheck: { zh: "检查更新", en: "Check for updates" },
+  suForce: { zh: "强制安装", en: "Force install" },
+  suPolicyManual: { zh: "手动（默认）", en: "Manual (default)" },
+  suPolicySecurity: { zh: "仅安全补丁", en: "Security-only" },
+  suPolicyAuto: { zh: "全自动", en: "Fully automatic" },
+  suPolicyNote: { zh: "三档策略持久化在 settings.json；无论哪一档，验签失败都会拒绝安装，任务未排空都会推迟重启。", en: "The three policies persist in settings.json; under every policy a failed signature check refuses the install and undrained tasks postpone the relaunch." },
+  suAuditIdle: { zh: "还没有更新审计事件", en: "No update audit events yet" },
+  suBoundary: { zh: "诚实边界：本卡片证明框架已接入、验签单测已通过；真实签名公证发布包的线上更新尚未验证。", en: "Honest boundary: this card proves the framework is wired and the signature unit tests pass; a real signed and notarized online release has not been verified." },
+  suUnavailable: { zh: "不可用", en: "unavailable" },
+  suRefused: { zh: "已拒绝", en: "refused" },
+  suBadgeOn: { zh: "已装配", en: "assembled" },
+  suBadgeOff: { zh: "未配置", en: "not configured" },
+  suVersion: { zh: "当前版本", en: "Version" },
+  suBuild: { zh: "构建", en: "build" },
+  suPolicy: { zh: "更新策略", en: "Policy" },
+  suTasks: { zh: "活跃任务", en: "Active tasks" },
+  suRunning: { zh: "运行中", en: "running" },
+  suAwaiting: { zh: "待批准", en: "awaiting approval" },
+  suLastCheck: { zh: "上次检查", en: "Last check" },
+  suDeferred: { zh: "安装已推迟，等待任务排空", en: "install deferred until the queue drains" },
+  suIdle: { zh: "无推迟安装", en: "no install is deferred" },
+  suPending: { zh: "待安装版本", en: "Pending version" },
+  suFeed: { zh: "更新源", en: "Feed" },
+  suChecking: { zh: "检查中…", en: "Checking…" },
+  suCheckStarted: { zh: "已发起一次更新检查", en: "Started one update check" },
+  suCheckFailed: { zh: "更新检查失败", en: "the update check failed" },
+  suPolicySaved: { zh: "更新策略已保存", en: "Update policy saved" },
+  suPolicyFailed: { zh: "更新策略保存失败", en: "saving the update policy failed" },
+  suForceArmed: { zh: "已记录强制安装并放行重启", en: "Forced install recorded; relaunch released" },
+  suForceFailed: { zh: "强制安装失败", en: "the forced install failed" }
 };
 
 /* ------------------------------------------------------- locale registry */
@@ -4176,6 +4238,10 @@ var S = {
   rtError: null,
   rtPollTimer: null,
   rtCancelPhase: {},
+  suLoading: false,
+  suReport: null,
+  suError: null,
+  suPollTimer: null,
   ntLoading: false,
   ntReport: null,
   ntError: null,
@@ -9773,6 +9839,7 @@ function renderStep5() {
   renderHubProposals();
   renderUpdatePanel();
   buildUpdateControls();
+  renderSparklePanel();
   renderDiscoverPanel();
   buildDiscoverControls();
   renderDiscoverSources();
@@ -10208,6 +10275,167 @@ function buildUpdateControls() {
     function (value) { cfg.intervalMinutes = value; }, 15, 10080, null));
   fields.appendChild(numField("upSnoozeHours", function () { return cfg.snoozeHours || 24; },
     function (value) { cfg.snoozeHours = value; }, 1, 168, null));
+}
+
+/* The Sparkle card. The node started the updater only after the feed URL and the
+   Ed25519 public key passed validation; this panel never dials by itself — the
+   status route is a cached read, and the check route starts one real cycle. The
+   force button exists only while a drain deferral is pending: pressing it is the
+   owner's explicit override of "wait until running tasks finish". */
+function suSnap() { return S.suReport || null; }
+function suPolicyLabel(policy) {
+  if (policy === "auto") { return t("suPolicyAuto"); }
+  if (policy === "security_only") { return t("suPolicySecurity"); }
+  return t("suPolicyManual");
+}
+function renderSparklePanel() {
+  var su = suSnap();
+  var badge = el("su-badge");
+  if (badge) {
+    if (S.suError) { badge.textContent = t("suUnavailable"); badge.className = "tag tag--warn"; }
+    else if (!su) { badge.textContent = t("loadingShort"); badge.className = "tag tag--off"; }
+    else if (su.refusal) { badge.textContent = t("suRefused"); badge.className = "tag tag--warn"; }
+    else if (su.configured) { badge.textContent = t("suBadgeOn"); badge.className = "tag tag--ok"; }
+    else { badge.textContent = t("suBadgeOff"); badge.className = "tag tag--off"; }
+  }
+  var stats = el("su-stats");
+  if (stats) {
+    clear(stats);
+    if (S.suError) {
+      stats.appendChild(statCard("suVersion", "—", String(S.suError), true));
+    } else if (su) {
+      stats.appendChild(statCard("suVersion", String(su.currentVersion || "—"),
+        t("suBuild") + " " + String(su.buildSHA || "—"), true));
+      stats.appendChild(statCard("suPolicy", suPolicyLabel(String(su.policy || "manual")), "", true));
+      stats.appendChild(statCard("suTasks", String(su.activeTasks || 0),
+        t("suRunning") + " " + String(su.runningTasks || 0) + " · "
+          + t("suAwaiting") + " " + String(su.awaitingApprovalTasks || 0), false));
+      stats.appendChild(statCard("suLastCheck", su.lastCheckAt ? pvWhen(su.lastCheckAt) : t("never"),
+        String(su.lastOutcome || ""), true));
+    }
+  }
+  var host = el("su-status");
+  if (host) {
+    clear(host);
+    if (S.suError) { host.appendChild(h("div", { cls: "empty", text: String(S.suError) })); }
+    else if (!su) { host.appendChild(h("div", { cls: "empty", text: t("loading") })); }
+    else {
+      var lines = [];
+      if (su.refusal) { lines.push(String(su.refusal)); }
+      else {
+        lines.push(t("suPolicy") + " · " + suPolicyLabel(String(su.policy || "manual")));
+        lines.push(su.installDeferred
+          ? t("suDeferred") + " · " + String(su.activeTasks || 0)
+          : t("suIdle"));
+      }
+      if (su.pendingVersion) { lines.push(t("suPending") + " " + String(su.pendingVersion)); }
+      if (su.lastError) { lines.push(String(su.lastError)); }
+      if (su.feedHost) {
+        lines.push(t("suFeed") + " " + String(su.feedHost)
+          + (su.keyFingerprint ? " · " + String(su.keyFingerprint) : ""));
+      }
+      host.appendChild(h("div", { cls: "pv-line", text: lines.join("  ·  ") }));
+    }
+  }
+  var check = el("su-check");
+  if (check && !check.dataset.busy) {
+    check.textContent = t("suCheck");
+    check.disabled = !(su && su.configured);
+  }
+  var force = el("su-force");
+  if (force) {
+    force.textContent = t("suForce");
+    force.disabled = !(su && su.configured && su.installDeferred);
+  }
+  ["manual", "security_only", "auto"].forEach(function (policy) {
+    var button = el("su-policy-" + policy);
+    if (button) { button.classList.toggle("is-on", Boolean(su && String(su.policy || "") === policy)); }
+  });
+  var audit = el("su-audit");
+  if (audit) {
+    clear(audit);
+    var events = (su && su.auditEvents) || [];
+    if (!events.length) { audit.appendChild(h("div", { cls: "empty", text: t("suAuditIdle") })); }
+    else {
+      events.slice(-8).reverse().forEach(function (event) {
+        var severity = String(event.severity || "info");
+        audit.appendChild(h("div", { cls: "pv-card" }, [
+          h("div", { cls: "pv-top" }, [
+            h("span", { cls: "pv-title mono", text: String(event.kind || "") }),
+            pvTag(severity, severity === "critical" || severity === "warning" ? "warn" : "accent")
+          ]),
+          h("div", { cls: "pv-line", text: String(event.detail || "").slice(0, 220) }),
+          h("div", { cls: "pv-meta mono", text: String(event.at || "") })
+        ]));
+      });
+    }
+  }
+}
+function suLoad(force) {
+  if (S.suLoading) { return; }
+  if (!force && S.suReport) { renderSparklePanel(); return; }
+  S.suLoading = true;
+  renderSparklePanel();
+  api(ROUTE.sparkleStatus).then(function (report) {
+    S.suLoading = false;
+    S.suReport = report || null;
+    S.suError = null;
+    renderSparklePanel();
+  }).catch(function (error) {
+    S.suLoading = false;
+    S.suError = error && error.message ? String(error.message) : String(error);
+    renderSparklePanel();
+  });
+}
+function suStartPoll() {
+  suLoad(true);
+  if (!S.suPollTimer) {
+    S.suPollTimer = window.setInterval(function () { suLoad(true); }, 5000);
+  }
+}
+function suStopPoll() {
+  if (S.suPollTimer) { window.clearInterval(S.suPollTimer); S.suPollTimer = null; }
+}
+function suCheck() {
+  var button = el("su-check");
+  if (button) {
+    button.dataset.busy = "1";
+    button.disabled = true;
+    button.textContent = t("suChecking");
+  }
+  function done() {
+    if (!button) { return; }
+    button.dataset.busy = "";
+    button.disabled = false;
+    button.textContent = t("suCheck");
+  }
+  api(ROUTE.sparkleCheck, { method: "POST", json: {} }).then(function (report) {
+    done();
+    S.suReport = report || S.suReport;
+    renderSparklePanel();
+    if (report && report.refusal) { toast("warn", String(report.refusal)); }
+    else if (report && report.lastError) { toast("err", String(report.lastError)); }
+    else { toast("ok", t("suCheckStarted")); }
+  }).catch(function (error) { done(); fail("suCheckFailed", error); });
+}
+function suPolicy(policy) {
+  api(ROUTE.sparklePolicy, { method: "POST", json: { policy: String(policy) } }).then(function (report) {
+    S.suReport = report || S.suReport;
+    renderSparklePanel();
+    toast("ok", t("suPolicySaved") + " · " + suPolicyLabel(String(policy)));
+  }).catch(function (error) { fail("suPolicyFailed", error); });
+}
+function suForce() {
+  var button = el("su-force");
+  if (button) { button.disabled = true; }
+  api(ROUTE.sparkleForce, { method: "POST", json: {} }).then(function (report) {
+    S.suReport = report || S.suReport;
+    renderSparklePanel();
+    toast("ok", t("suForceArmed"));
+  }).catch(function (error) {
+    if (button) { button.disabled = false; }
+    fail("suForceFailed", error);
+  });
 }
 
 function renderDiscoverPanel() {
@@ -11111,6 +11339,7 @@ var PPX = {
   },
   step: function (number) {
     rtStopPoll();
+    suStopPoll();
     S.step = number;
     S.logStep = 0;
     [1, 2, 3, 4, 5].forEach(function (index) {
@@ -11120,7 +11349,7 @@ var PPX = {
     });
     renderAll();
     if (number === 3) { fetchEngineHistory(true); fetchWorkflows(true); fetchKnowledge(true); fetchMetrics(true); }
-    if (number === 5) { hvPoll(); fetchNotifications(true); fetchBackupSnapshots(true); rtStartPoll(); }
+    if (number === 5) { hvPoll(); fetchNotifications(true); fetchBackupSnapshots(true); rtStartPoll(); suStartPoll(); }
   },
   retry: function () {
     if (S.esTimer) { window.clearTimeout(S.esTimer); S.esTimer = null; }
@@ -11154,6 +11383,9 @@ var PPX = {
   metricsReset: metricsReset,
   rtRefresh: rtRefresh,
   rtCancel: rtCancel,
+  suCheck: suCheck,
+  suPolicy: suPolicy,
+  suForce: suForce,
   notificationsList: function (force) { fetchNotifications(force === true); },
   notificationsTest: notificationsTest,
   notificationsRetention: notificationsRetention,
@@ -12443,6 +12675,31 @@ public actor LocalWebConsoleServer {
             let body: WEBRuntimeSoloRequest = try decode(WEBRuntimeSoloRequest.self, from: request)
             return try json(await facade.executionRuntimeSolo(plan: body.plan))
 
+        case ConsoleRoute.sparkleStatus:
+            // GET: cached card. A node without a Sparkle controller answers
+            // `assembled: false`; nothing here starts an update cycle.
+            return try json(await facade.sparkleUpdateStatus())
+
+        case ConsoleRoute.sparkleCheck:
+            // Console-only: starts one Sparkle cycle. Sparkle verifies the
+            // appcast and archive with Ed25519 against the bundle key.
+            return try json(await facade.sparkleUpdateCheck())
+
+        case ConsoleRoute.sparklePolicy:
+            // Console-only: persists one of the three policies. The raw value
+            // is validated here so an unknown string dies before the facade.
+            let body: WEBSparklePolicyRequest = try decode(WEBSparklePolicyRequest.self, from: request)
+            let raw = body.policy.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let policy = UpdatePolicy(rawValue: raw) else {
+                throw WEBConsoleError.badEngine("policy 必须为 manual、security_only 或 auto / policy must be manual, security_only or auto")
+            }
+            return try json(await facade.sparkleUpdateSetPolicy(policy))
+
+        case ConsoleRoute.sparkleForce:
+            // Console-only: the owner's explicit override of a drain deferral.
+            // The facade audits the force before arming it.
+            return try json(await facade.sparkleUpdateForceInstall())
+
         case ConsoleRoute.privacyAuthorize:
             // The one console-only privacy route: it raises the TCC dialog, which no
             // tool path may do. The reply is the state macOS settled on, plus the
@@ -13486,6 +13743,9 @@ public actor LocalWebConsoleServer {
             // The unified runtime status card is a read; cancel and solo stay
             // POST-only because both spend runtime state.
             ConsoleRoute.runtimeStatus,
+            // The signed-update card is a cached read; check, policy and force
+            // stay POST-only because each changes updater state.
+            ConsoleRoute.sparkleStatus,
             // The discovery card is the one capability read a navigation could legitimately
             // want, and it costs a cached answer. `/scan` stays POST-only: it waits.
             ConsoleRoute.discoveryCapabilities
@@ -13507,6 +13767,7 @@ public actor LocalWebConsoleServer {
             ConsoleRoute.pairingQR, ConsoleRoute.health, ConsoleRoute.meshStatus,
             ConsoleRoute.papCapabilities, ConsoleRoute.papStatus,
             ConsoleRoute.runtimeStatus,
+            ConsoleRoute.sparkleStatus,
             ConsoleRoute.discoveryCapabilities
         ]
         if path.hasPrefix(ConsoleRoute.toolPrefix) { return "POST" }
@@ -13819,6 +14080,10 @@ public actor LocalWebConsoleServer {
     /// `POST /api/update/decision` — only the two owner verbs. `check` takes no
     /// body: there is nothing for the page to choose.
     struct WEBUpdateDecisionRequest: Codable { let verb: String }
+
+    /// `POST /api/update/sparkle/policy` — the raw policy string. The route
+    /// validates it against `UpdatePolicy` before the facade sees it.
+    struct WEBSparklePolicyRequest: Codable { let policy: String }
 
     /// `POST /api/runtime/cancel` — the runtime task id plus an optional note
     /// that is kept as the cancellation reason.

@@ -55,6 +55,11 @@ public struct UpdateConfig: Codable, Sendable, Equatable {
     public var packageHosts: [String]
     public var intervalMinutes: Int
     public var snoozeHours: Int
+    /// How the Sparkle-based signed auto-update behaves. `manual` only checks
+    /// and asks; `security_only` auto-downloads critical/security items only;
+    /// `auto` downloads in the background and queues the relaunch behind the
+    /// execution-runtime drain guard. Persisted in the same `updates` document.
+    public var policy: UpdatePolicy
 
     public init(
         enabled: Bool = false,
@@ -62,7 +67,8 @@ public struct UpdateConfig: Codable, Sendable, Equatable {
         publicKey: String = "",
         packageHosts: [String] = [],
         intervalMinutes: Int = UpdateConfig.defaultIntervalMinutes,
-        snoozeHours: Int = UpdateConfig.defaultSnoozeHours
+        snoozeHours: Int = UpdateConfig.defaultSnoozeHours,
+        policy: UpdatePolicy = .manual
     ) {
         self.enabled = enabled
         self.manifestURL = manifestURL
@@ -70,6 +76,7 @@ public struct UpdateConfig: Codable, Sendable, Equatable {
         self.packageHosts = packageHosts
         self.intervalMinutes = intervalMinutes
         self.snoozeHours = snoozeHours
+        self.policy = policy
     }
 
     public static let disabled = UpdateConfig()
@@ -134,7 +141,7 @@ public struct UpdateConfig: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, manifestURL, publicKey, packageHosts, intervalMinutes, snoozeHours
+        case enabled, manifestURL, publicKey, packageHosts, intervalMinutes, snoozeHours, policy
     }
 
     public init(from decoder: Decoder) throws {
@@ -147,6 +154,10 @@ public struct UpdateConfig: Codable, Sendable, Equatable {
             ?? Self.defaultIntervalMinutes
         self.snoozeHours = try container.decodeIfPresent(Int.self, forKey: .snoozeHours)
             ?? Self.defaultSnoozeHours
+        // A document written by an earlier build has no policy; an unknown
+        // string is treated the same way — both fall back to the strictest
+        // behaviour instead of guessing that the owner opted into automation.
+        self.policy = try container.decodeIfPresent(UpdatePolicy.self, forKey: .policy) ?? .manual
     }
 }
 

@@ -1410,6 +1410,38 @@ gvRegistryNote	As mudanças entram em vigor imediatamente; revogar cancela todos
 gvPolicyNote	Composição de shell, escalonamento de privilégios e exclusão de diretórios do sistema são recusados de imediato, sem cartão de aprovação.
 gvSaved	salvo
 gvFailed	a ação falhou
+suTitle	Atualização automática assinada
+suDesc	O appcast e o pacote são verificados pelo Sparkle com a chave Ed25519 embutida no bundle, e as atualizações vêm apenas de uma origem https; o que aparece abaixo é o estado real do nó.
+suCheck	Verificar atualizações
+suForce	Forçar instalação
+suPolicyManual	Manual (padrão)
+suPolicySecurity	Apenas correções de segurança
+suPolicyAuto	Totalmente automático
+suPolicyNote	As três políticas ficam em settings.json; em qualquer uma delas, falha de assinatura recusa a instalação e tarefas não drenadas adiam a reinicialização.
+suAuditIdle	Ainda não há eventos de auditoria de atualização
+suBoundary	Fronteira honesta: este cartão prova que a estrutura está conectada e que os testes de assinatura passam; uma versão online real, assinada e notarizada, ainda não foi verificada.
+suUnavailable	indisponível
+suRefused	recusado
+suBadgeOn	montado
+suBadgeOff	não configurado
+suVersion	Versão
+suBuild	compilação
+suPolicy	Política
+suTasks	Tarefas ativas
+suRunning	em execução
+suAwaiting	aguardando aprovação
+suLastCheck	Última verificação
+suDeferred	instalação adiada até a fila esvaziar
+suIdle	nenhuma instalação adiada
+suPending	Versão pendente
+suFeed	Origem
+suChecking	Verificando…
+suCheckStarted	Uma verificação de atualização foi iniciada
+suCheckFailed	a verificação de atualização falhou
+suPolicySaved	Política de atualização guardada
+suPolicyFailed	falha ao guardar a política de atualização
+suForceArmed	Instalação forçada registrada; reinicialização liberada
+suForceFailed	a instalação forçada falhou
 """#
 
     /// 한국어 — translated in full 2026-11-27.
@@ -2785,6 +2817,38 @@ gvRegistryNote	변경은 즉시 적용되며, 철회하면 해당 기능의 대�
 gvPolicyNote	셸 조합, 권한 상승 및 시스템 디렉터리 삭제는 승인 카드 없이 즉시 거부됩니다.
 gvSaved	저장됨
 gvFailed	작업 실패
+suTitle	서명된 자동 업데이트
+suDesc	appcast와 업데이트 패키지는 모두 번들에 내장된 Ed25519 공개 키로 Sparkle이 검증하며, 업데이트는 https 배포 원본에서만 가져옵니다. 아래는 노드의 실제 상태입니다.
+suCheck	업데이트 확인
+suForce	강제 설치
+suPolicyManual	수동 (기본)
+suPolicySecurity	보안 패치만
+suPolicyAuto	완전 자동
+suPolicyNote	세 가지 정책은 settings.json에 저장됩니다. 어느 정책이든 서명 검증 실패 시 설치가 거부되고, 작업이 정리되지 않으면 재시작이 연기됩니다.
+suAuditIdle	아직 업데이트 감사 이벤트가 없습니다
+suBoundary	정직한 경계: 이 카드는 프레임워크 연결과 서명 단위 테스트 통과를 증명합니다. 실제 서명·공증된 온라인 릴리스는 아직 검증되지 않았습니다.
+suUnavailable	사용 불가
+suRefused	거부됨
+suBadgeOn	장착됨
+suBadgeOff	미구성
+suVersion	현재 버전
+suBuild	빌드
+suPolicy	정책
+suTasks	활성 작업
+suRunning	실행 중
+suAwaiting	승인 대기
+suLastCheck	마지막 확인
+suDeferred	작업이 비워질 때까지 설치가 연기됨
+suIdle	연기된 설치 없음
+suPending	대기 버전
+suFeed	피드
+suChecking	확인 중…
+suCheckStarted	업데이트 확인을 시작했습니다
+suCheckFailed	업데이트 확인 실패
+suPolicySaved	업데이트 정책이 저장됨
+suPolicyFailed	업데이트 정책 저장 실패
+suForceArmed	강제 설치가 기록되었고 재시작이 허용됨
+suForceFailed	강제 설치 실패
 """#
 
     /// العربية — translated in full 2026-11-27; the page flips to `dir="rtl"` for this catalog.
@@ -4160,5 +4224,37 @@ gvRegistryNote	تسري التغييرات فورًا؛ وإلغاء القدر�
 gvPolicyNote	يُرفض تركيب الصدفة ورفع الصلاحيات وحذف أدلة النظام فورًا دون بطاقة موافقة.
 gvSaved	تم الحفظ
 gvFailed	فشل الإجراء
+suTitle	تحديث تلقائي موقَّع
+suDesc	يتم التحقق من appcast وحزمة التحديث بواسطة Sparkle مقابل مفتاح Ed25519 المضمَّن في الحزمة، ولا يُجلب التحديث إلا من مصدر https؛ ما يظهر أدناه هو حالة العقدة الفعلية.
+suCheck	التحقق من التحديثات
+suForce	فرض التثبيت
+suPolicyManual	يدوي (افتراضي)
+suPolicySecurity	تصحيحات الأمان فقط
+suPolicyAuto	تلقائي بالكامل
+suPolicyNote	تُحفظ السياسات الثلاث في settings.json؛ وفي كل سياسة يُرفض التثبيت عند فشل التحقق من التوقيع، وتُؤجَّل إعادة التشغيل ما دامت المهام لم تنتهِ.
+suAuditIdle	لا توجد أحداث تدقيق تحديث بعد
+suBoundary	الحد الصادق: تُثبت هذه البطاقة أن الإطار موصول وأن اختبارات التوقيع تنجح؛ أما التحديث الموقَّع والموثَّق عبر الإنترنت فلم يُتحقق منه بعد.
+suUnavailable	غير متاح
+suRefused	مرفوض
+suBadgeOn	مُركَّب
+suBadgeOff	غير مهيأ
+suVersion	الإصدار
+suBuild	بناء
+suPolicy	السياسة
+suTasks	المهام النشطة
+suRunning	قيد التشغيل
+suAwaiting	بانتظار الموافقة
+suLastCheck	آخر تحقق
+suDeferred	تأجَّل التثبيت حتى ينتهي الطابور
+suIdle	لا تثبيت مؤجَّل
+suPending	الإصدار المعلَّق
+suFeed	المصدر
+suChecking	جارٍ التحقق…
+suCheckStarted	بدأ تحقق واحد من التحديث
+suCheckFailed	فشل التحقق من التحديث
+suPolicySaved	حُفظت سياسة التحديث
+suPolicyFailed	فشل حفظ سياسة التحديث
+suForceArmed	سُجِّل التثبيت القسري وسُمح بإعادة التشغيل
+suForceFailed	فشل التثبيت القسري
 """#
 }
