@@ -583,13 +583,13 @@ jobs:
             - 菜单栏常驻宿主（SwiftUI `MenuBarExtra`）+ `NWListener` 本地零配置 Web 控制台（仅回环、动态 Token）
             - `popopx-chat --chat-server-port 5225` 本地信令守护进程与配对公钥白名单
             - 10 大本地执行引擎 actor 队列：`shadow_cos`、`zero_trust_warroom`、`zerotrace_studio`、`solo_autopilot`、`edge_compute_mesh`、`morning_tv`、`phantom_sentinel`、`chrono_ark`、`health_sentinel`、`creator_paywall_hub`
-            - Apple Silicon 内存自适应引擎选配阶梯（48GB / 64GB / 96GB / 128GB）
+            - Apple Silicon 三档内存引导建议（≤16 GB / 17–31 GB / ≥32 GB），与「5 项零下载能力 / 3 个确认后可选模型包」双列对照
             - 构建产物已通过零绝对开发机路径审计：发布二进制内不含编译机 `$HOME` 前缀
 
             ### 已知限制 / Known limitations
 
             - 首次启动要求 macOS 14+；不支持更早系统。
-            - `< 48GB` 统一内存的机器进入轻量推理模式，重型视频任务建议路由到边缘算力共享节点。
+            - ≤16 GB 统一内存的机器建议把重型视频渲染交给边缘算力共享节点；具体模型包仍按控制台逐任务内存准入裁决。
 
             ---
 

@@ -1,0 +1,110 @@
+name: Engine or protocol compatibility / 引擎或协议兼容性
+description: A business engine, the web console, PAP, or the mesh behaves differently from the documented contract. / 业务引擎、控制台、PAP 或网格行为与文档契约不一致。
+title: "[compat] "
+labels: ["engine"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for reproducible behaviour that contradicts `docs/ENGINE_CAPABILITY_MATRIX.md`, `docs/PAP_WORKER.md` or the console contract. Suspected vulnerabilities belong in the private Advisory link. / 本表用于可复现、且与 `docs/ENGINE_CAPABILITY_MATRIX.md`、`docs/PAP_WORKER.md` 或控制台契约不一致的行为；疑似漏洞请走私密 Advisory。
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface / 表面
+      options:
+        - shadow_cos
+        - zero_trust_warroom
+        - zerotrace_studio
+        - solo_autopilot
+        - edge_compute_mesh
+        - morning_tv
+        - phantom_sentinel
+        - chrono_ark
+        - health_sentinel
+        - creator_paywall_hub
+        - Web console / 本地控制台
+        - PAP v1 worker
+        - Mesh pairing / 手机配对
+    validations:
+      required: true
+
+  - type: input
+    id: action
+    attributes:
+      label: Action / 动作
+      description: The canonical action name, for example `embed`, `shred`, `lockdown`, `POST /api/pap/v1/tasks`. / 规范动作名，例如 `embed`、`shred`、`lockdown`、`POST /api/pap/v1/tasks`。
+      placeholder: "embed"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: prerequisites
+    attributes:
+      label: Local prerequisites present? / 本地依赖是否就绪
+      options:
+        - Local model installed and reachable / 本地模型已安装且可达
+        - ffmpeg installed and on PATH / ffmpeg 已安装且在 PATH
+        - Both present / 两者都在
+        - Neither present / 两者都不在
+        - Not applicable / 不适用
+    validations:
+      required: true
+
+  - type: dropdown
+    id: approval
+    attributes:
+      label: Approval state when it happened / 发生时的审批状态
+      options:
+        - No approval was requested / 没有触发审批
+        - Approval requested on the phone / 已在手机请求审批
+        - Approval granted, then the call failed / 已批准，但调用失败
+        - Approval was refused / 审批被拒绝
+        - Not applicable / 不适用
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour / 期望行为
+      description: Quote the document or contract line you expected to hold. / 引用你期望成立的文档或契约条款。
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour / 实际行为
+      description: Include the structured error code or receipt fields if any. / 如有结构化错误码或回执字段，请一并附上。
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps / 复现步骤
+      placeholder: |
+        1. Open ...
+        2. Invoke ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs / 脱敏日志
+      description: Console audit lines, engine receipts or callback status codes. Remove tokens, keys and personal paths. / 控制台审计行、引擎回执或回调状态码；请移除令牌、密钥与个人路径。
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations / 确认
+      options:
+        - label: This is not a security vulnerability report. / 这不是安全漏洞报告。
+          required: true
+        - label: I removed secrets and personal paths from the logs above. / 我已从日志中移除密钥与个人路径。
+          required: true

@@ -1784,7 +1784,8 @@ final class MacNodeContractTests: XCTestCase {
         XCTAssertEqual(english.linkTargets, chinese.linkTargets, "one language links where the other does not")
         XCTAssertGreaterThan(english.diagram.count, 1_500, "the architecture diagram is missing from README.md")
         XCTAssertEqual(english.diagram, chinese.diagram, "the architecture diagram must stay byte-identical")
-        XCTAssertEqual(english.throughputRows, 5, "the memory ladder has exactly five bands")
+        XCTAssertEqual(english.throughputRows, 0,
+                       "the five-band tok/s estimates were retired with the unified three-band matrix; a throughput number needs a lab measurement, not an estimate")
         XCTAssertEqual(english.throughputRows, chinese.throughputRows, "the ladder was edited in one language only")
 
         for kind in EngineKind.displayOrder {
@@ -1806,44 +1807,44 @@ final class MacNodeContractTests: XCTestCase {
     }
 
     /// Wizard step 2 and the SMP bridge need the daemon, so how a reader obtains it is part of the
-    /// contract, not a footnote. Two READMEs and the console must name the *same* endpoint, must
-    /// name it in checksum-first order (download, verify, then run), and must never tell the reader
-    /// to pipe a download into a shell. The bare apex host is rejected too: drop `raw.` from the
-    /// endpoint and that is what you get, it resolves to nothing, and piping a download from it
-    /// straight into bash feeds an empty body to a shell and reports success. The digest is a dated
-    /// measurement that the READMEs present as such — a test cannot fetch it, and a test that
-    /// asserted a fetched value would be a network call.
+    /// contract, not a footnote. Two READMEs, five console copies and the wizard render one pinned
+    /// recipe: an immutable release tag (never a branch), the digest this repository measured for
+    /// that tag, a generated `SHA256SUMS.txt`, a verify step before the run step, and no pipe into
+    /// a shell. Every needle is derived from `DaemonInstallGuide`, so a partial edit fails here
+    /// instead of shipping a documented command the wizard does not copy. The literals that pin
+    /// the constants themselves live in `DaemonInstallGuideTests`.
     func testTheChatDaemonInstallGuideIsChecksumFirst() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        // Both needles are derived, not hand-typed: an absence assertion with a misspelled needle
-        // passes forever without noticing, and this file has already been bitten by `popupx`.
-        let endpoint = "https://raw.githubusercontent.com/popopx-chat/popopx-chat/master/install.sh"
-        let deadApex = endpoint.replacingOccurrences(of: "raw.", with: "")
-        let digest = "5a8d7c4572efed20fc545ea4ce256fd61cd5becee7cb82d0e86be9973d7d07f1"
-        XCTAssertTrue(endpoint.contains("raw.githubusercontent.com"), endpoint)
-        XCTAssertFalse(deadApex.contains("raw."), deadApex)
-        XCTAssertTrue(endpoint.hasSuffix("/popopx-chat/popopx-chat/master/install.sh"), endpoint)
+        let endpoint = DaemonInstallGuide.installScriptURLString
+        let digest = DaemonInstallGuide.installScriptSHA256
+        let tag = DaemonInstallGuide.releaseTag
+        XCTAssertTrue(endpoint.hasSuffix("/popopx-chat/\(tag)/install.sh"), endpoint)
+        XCTAssertFalse(endpoint.contains("/master/"), "the install source must be an immutable tag, not a branch")
+        XCTAssertEqual(digest.count, 64, "the pinned digest is not a SHA-256 hex string")
+        XCTAssertTrue(digest.allSatisfy { "0123456789abcdef".contains($0) }, digest)
 
         var texts: [String: String] = [:]
         for name in ["README.md", "README.zh-CN.md"] {
             let text = try String(contentsOf: root.appendingPathComponent(name), encoding: .utf8)
             texts[name] = text
-            XCTAssertTrue(text.contains(endpoint), "\(name) does not name the install endpoint")
+            XCTAssertTrue(text.contains(endpoint), "\(name) does not name the pinned install endpoint")
+            XCTAssertNil(text.range(of: "/popopx-chat/master/install.sh"), "\(name) still points at the mutable branch")
+            XCTAssertTrue(text.contains(DaemonInstallGuide.installCommand), "\(name) shows a command the wizard does not copy")
             XCTAssertEqual(text.components(separatedBy: digest).count - 1, 1, "\(name) states the digest other than once")
-            XCTAssertNil(text.range(of: deadApex), "\(name) tells the reader to download from a host that does not resolve")
-            XCTAssertEqual(text.components(separatedBy: "curl -o-").count - 1, 1, "\(name) has more than one download command")
+            XCTAssertEqual(text.components(separatedBy: "curl -fLo popopx-install.sh").count - 1, 1,
+                           "\(name) has more than one download command")
             for pipeToShell in ["| bash", "| sh ", "|sh", "| zsh"] {
                 XCTAssertNil(text.range(of: pipeToShell), "\(name) pipes a download straight into a shell")
             }
-            guard let verify = text.range(of: "shasum -a 256 -c"), let run = text.range(of: "bash popopx-install.sh") else {
-                return XCTFail("\(name) is missing either the verification step or the run step")
+            guard let verify = text.range(of: "shasum -a 256 -c SHA256SUMS.txt"),
+                  let run = text.range(of: "bash popopx-install.sh \(tag)") else {
+                return XCTFail("\(name) is missing either the verification step or the tagged run step")
             }
             XCTAssertLessThan(verify.lowerBound, run.lowerBound, "\(name) runs the script before it checks it")
         }
-        // Inside the install section there is exactly one 64-hex string per document, it is the same
-        // one in both languages, and it is the value the prose attributes to `master/install.sh`.
-        // Elsewhere the READMEs publish other digests (the DMG, the sibling licences) and that is fine.
+        // Inside the install section there is exactly one 64-hex string per document, and it is
+        // the digest the prose attributes to the pinned tag.
         var installHexes: [String: Set<String>] = [:]
         for (name, text) in texts {
             let heading = name == "README.md" ? "### The chat daemon" : "### 聊天守护进程"
@@ -1858,7 +1859,8 @@ final class MacNodeContractTests: XCTestCase {
             XCTAssertEqual(hexes, [digest], "\(name) publishes a digest that is not the measured one: \(hexes)")
         }
 
-        // The console copy is the third place the same command has to appear, once per language.
+        // The console copies (inline zh/en plus the three TSV catalogs) and the wizard UI are the
+        // remaining places the same recipe has to appear.
         let console = try String(
             contentsOf: root.appendingPathComponent("Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift"),
             encoding: .utf8
@@ -1867,8 +1869,9 @@ final class MacNodeContractTests: XCTestCase {
         let install = lines.filter { $0.hasPrefix("  daemonInstall: { zh:") }
         XCTAssertEqual(install.count, 1, "the daemon-missing copy must exist exactly once")
         guard let copy = install.first else { return }
-        XCTAssertTrue(copy.contains(endpoint), "the console names a different endpoint than the READMEs")
-        XCTAssertTrue(copy.contains("shasum"), "the console tells the reader to run the script without checking it")
+        for needle in [endpoint, digest, "shasum -a 256 -c SHA256SUMS.txt", "bash popopx-install.sh \(tag)"] {
+            XCTAssertTrue(copy.contains(needle), "the console copy lost `\(needle)`")
+        }
         for pipeToShell in ["| bash", "| sh ", "|sh"] {
             XCTAssertNil(copy.range(of: pipeToShell), "the console copy pipes into a shell")
         }
@@ -1876,12 +1879,36 @@ final class MacNodeContractTests: XCTestCase {
         XCTAssertEqual(halves.count, 2, "the copy is one zh string and one en string")
         for half in halves {
             XCTAssertTrue(half.contains(endpoint), "one language of the console copy lost the endpoint")
-            XCTAssertTrue(half.contains("popopx-chat"), "one language of the console copy does not name the daemon")
+            XCTAssertTrue(half.contains(digest), "one language of the console copy lost the digest")
         }
         XCTAssertTrue(
             console.contains("setText(\"bridge-install\", bridge.binaryPath ? \"\" : t(\"daemonInstall\"));"),
             "the console computes the install copy but never shows it"
         )
+
+        let catalogRows: [(String, [ConsoleTranslations.Row])] = [
+            ("pt-BR", ConsoleTranslations.portugueseRows),
+            ("ko", ConsoleTranslations.koreanRows),
+            ("ar", ConsoleTranslations.arabicRows),
+        ]
+        for (name, rows) in catalogRows {
+            guard let row = rows.first(where: { $0.key == "daemonInstall" }) else {
+                return XCTFail("\(name) lost its daemonInstall row")
+            }
+            for needle in [endpoint, digest, "shasum -a 256 -c SHA256SUMS.txt", "bash popopx-install.sh \(tag)"] {
+                XCTAssertTrue(row.text.contains(needle), "\(name).daemonInstall lost `\(needle)`")
+            }
+        }
+
+        let app = try String(
+            contentsOf: root.appendingPathComponent("Sources/PopopxMacNodeApp/PopopxMacNodeApp.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(app.contains("DaemonInstallGuide.remedy("), "the wizard never asks what remedy fits the daemon state")
+        XCTAssertTrue(app.contains("pasteboard.setString(DaemonInstallGuide.installCommand"),
+                      "the wizard copy button does not copy the pinned command")
+        XCTAssertTrue(app.contains("DaemonInstallGuide.guideURL"),
+                      "the wizard has no way to open the install guide")
     }
 
     /// `config/engines.json` outlives a rename: a node that was configured before

@@ -70,16 +70,18 @@ iOS 客户端「发现」里 10 个业务的指令，通过 **你自己的 popop
 
 ### 聊天守护进程（`popopx-chat`）
 
-向导第 2 步与 SMP 桥接需要聊天守护进程在 `PATH` 上；十个引擎本身不需要它。节点只探测一个可执行文件 `popopx-chat`，没有任何回退：上游构建会先答出一行版本号，然后把之后每一条指令都跑失败，所以我们根本不探测它。请自己安装，并在执行之前先校验下载内容：
+向导第 2 步与 SMP 桥接需要聊天守护进程在 `PATH` 上；十个引擎本身不需要它。节点只探测一个可执行文件 `popopx-chat`，没有任何回退：上游构建会先答出一行版本号，然后把之后每一条指令都跑失败，所以我们根本不探测它。请从**固定发布标签 `v1.2.0`**（而不是可变的 `master` 分支）安装，并在执行之前先校验下载内容：
 
 ```sh
-curl -o- https://raw.githubusercontent.com/popopx-chat/popopx-chat/master/install.sh > popopx-install.sh
-echo "5a8d7c4572efed20fc545ea4ce256fd61cd5becee7cb82d0e86be9973d7d07f1  popopx-install.sh" | shasum -a 256 -c
+(cd "$(mktemp -d)" && \
+curl -fLo popopx-install.sh https://raw.githubusercontent.com/popopx-chat/popopx-chat/v1.2.0/install.sh && \
+echo '5a8d7c4572efed20fc545ea4ce256fd61cd5becee7cb82d0e86be9973d7d07f1  popopx-install.sh' > SHA256SUMS.txt && \
+shasum -a 256 -c SHA256SUMS.txt && \
+bash popopx-install.sh v1.2.0)
 # 期望：popopx-install.sh: OK
-bash popopx-install.sh
 ```
 
-这条摘要值来自本仓库在 2026-11-21 对 `master/install.sh` 的实测。`master` 是可变分支，摘要不符说明上游改过脚本：请重新取自一个可以归属的发布版本，或者自行编译，而不是把这份差异直接喂给 shell。安装脚本不使用 sudo，写入 `~/.local/bin/popopx-chat`；若该目录不在你的 `PATH` 上，向导第 1 步会持续报告守护进程缺失。
+这条摘要值来自本仓库在 2026-12-12 对 `v1.2.0` 标签的实测。上游发布页只提供二进制资产，所以上面的 `SHA256SUMS.txt` 由这条实测摘要生成；安装脚本显式接收 `v1.2.0`，因此下载的是该标签的二进制，而不是 `latest` 指向的对象。标签不会移动，摘要不符说明下载到的不是本仓库审阅过的脚本：请停下，从同一标签重新获取，或者自行编译——不要把这份差异直接喂给 shell。安装脚本不使用 sudo，写入 `~/.local/bin/popopx-chat`；若该目录不在你的 `PATH` 上，向导会持续报告守护进程缺失，并提供一键复制同一条命令的按钮。
 
 ### 从源码构建
 
@@ -218,23 +220,27 @@ bash Scripts/build-release.sh --output dist --version 1.0.3 --build 5
 
 ## Apple Silicon 内存算力自适应阶梯
 
-节点启动时由 `HardwareProfilerAndInstaller` 读取 `sysctl`（芯片型号、CPU 核心数、物理统一内存、可用 SSD），**自动**选定下面这一档；换机器不用重配，档位随内存走。
+节点启动时由 `NodeHardwareProfiler` 读取芯片、统一内存与可用 SSD，把机器归入**三档之一**。首次引导窗口、控制台与本页使用完全相同的三档；换机器不用重配，档位随内存走。
 
-| 统一内存 | 典型芯片（M1–M5 Max） | 文本模型 | 视频模型 | 首 token 延迟* | 生成吞吐* | 常驻内存峰值* | 模式 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `< 48 GB` | M1/M2 Max 低配、Pro 系列 | Qwen3.8 小档 | 不本地渲染，路由至边缘算力共享节点 | ~0.6–1.5 s | 25–45 tok/s | ~10–18 GB | 轻量推理模式 |
-| `48 GB` | M1 Max / M2 Max 64 核 GPU 档 | Qwen3.8-27B **Q4_K_M** | LTX-2.5 MLX **8-bit** | ~1.5–3 s | 18–26 tok/s | ~20–26 GB | 均衡档（48–64 GB） |
-| `64 GB` | M3 Max / M4 Max 64 GB 档 | Qwen3.8-27B **Q4_K_M** | LTX-2.5 MLX **8-bit** | ~1.2–2.5 s | 20–28 tok/s | ~24–30 GB | 均衡档（48–64 GB） |
-| `96 GB` | M2 Ultra / M3 Max 96–128 GB 档 | Qwen3.8-27B **Q8_0** | **LTX-2.5 原版 BF16 满血权重** | ~2.5–5 s | 12–18 tok/s | ~40–52 GB | 满血档 |
-| `128 GB` | M3 Max / M4 Max / M5 Max 128 GB 档 | Qwen3.8-27B **Q8_0**（可并行为双会话） | **LTX-2.5 原版 BF16 满血权重** | ~2–4 s | 12–20 tok/s | ~52–68 GB | 满血档 |
+| 统一内存 | 建议本地文本模型 | 零下载即可用 | 重型视频 / 模型包 |
+| --- | --- | --- | --- |
+| `≤ 16 GB` | 3B 级，4-bit | 下文 5 项零下载能力 | 模型包仅在确认后安装；重型渲染提示并路由至边缘算力共享节点 |
+| `17–31 GB` | 7–8B 级，4-bit | 同样 5 项 | 短片段本机渲染；更重的任务按控制台逐任务内存准入裁决 |
+| `≥ 32 GB` | 13–14B 级，6/8-bit | 同样 5 项 | 仍按逐任务准入；27B 满血权重需要比档位下限更多的可用内存 |
 
-\* **这三列数字全部是估算值，不是实验室实测数据。** 数量级依据是“统一内存带宽受限的稠密 27B 解码 + LTX-2.5 权重按量化位宽的占用比例”推导出来的工程估计；真实数字受散热、机型世代、后台负载、片段长度与并发任务数影响，可能相差 2–3 倍。请把它当成“选档位的直觉”，而不是“性能承诺”。
+**本页不再给出吞吐估值。** 吞吐随芯片世代、散热、后台负载与并发任务变化，估算久了就会变成假承诺。控制台采样到真实值时如实展示；采样不到时明确说明，而不是猜一个数字。
 
-规则原文（与产品规范一致）：
+**立即可用（5 项零下载）与确认后按需下载（3 个包）：**
 
-- `>= 96 GB` → **LTX-2.5 原版 BF16 满血权重 + Qwen3.8-27B（Q8_0）**
-- `48 GB – 64 GB` → **LTX-2.5 MLX 8-bit 量化版 + Qwen3.8-27B（Q4_K_M）**
-- `< 48 GB` → **轻量推理模式**，重型视频任务自动提示路由至「边缘算力共享节点」
+| 立即可用 · 零下载（5） | 确认后按需下载（3） |
+| --- | --- |
+| 文档文本抽取（系统框架） | 本地大模型包（Ollama 拉取，量化随内存档位） |
+| 图片格式与尺寸处理 | LTX 视频渲染权重 |
+| 系统原生 OCR（Vision） | 媒体工具链（ffmpeg 等） |
+| 语音转写 | — |
+| 安全 Solo 动作（可审计运行时） | — |
+
+三档是引导建议，不是准入保证：具体模型包（例如 27B Q4_K_M）仍由控制台的逐模型内存判定按任务裁决，控制台内部保留自己的准入带。下文的 `Inkling-2-Mini` 表就是同一条规则的逐模型形态。
 
 ### 可选模型：Inkling-2-Mini
 
@@ -416,7 +422,7 @@ shasum -a 256 LICENSE ../popopxmq/LICENSE ../popopx-chat/LICENSE
 | 官方托管的中继网络与带宽、官方发行与更新通道、带 SLA 的企业支持 | **服务条款 —— 不是代码** | [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md) |
 | `POPOPX`、`POPOPX Chat`、wordmark、logo 及其派生图标、`popopx.chat` | **完全不授权** —— 商标在著作权许可之外 | [TRADEMARK-POPOPX.md](https://github.com/popopx-chat/popopx-chat/blob/master/TRADEMARK-POPOPX.md)：可以 fork、可以分发、可以留着我们画的图 —— 但必须改名换标 |
 
-一句话：**这条链上的每一字节代码都开源、都可自建；商业那一轨买的是运营与背书，从来不是源码。**
+一句话：**这条链上的每一字节代码都开源、都可自建；商业那一轨（[`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md)）买的是运营与背书，从来不是源码。**
 
 - 完整 AGPL-3.0 正文：[`LICENSE`](LICENSE)
 - 双语边界、§13 同源义务说明、支持档位，以及 2026-11-21 那次纠正 —— 不再把中继服务端、盲签算法与水印实现说成闭源产品：[`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md)

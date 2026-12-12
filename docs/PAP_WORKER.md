@@ -108,6 +108,68 @@
 
 - 控制台仍只绑定回环（既有安全姿态）。"局域网直连"以**注册中继通道**表达：
   派发方经 service-suite 中继投递到本机控制台；本构建不开放监听地址。
-- 回调投递为单次 POST（5 s 超时），无重试队列；失败在 `PAPCallbackReport` 中如实上报。
+- **发现策略是「配置 URL + 钉扎公钥」，没有 mDNS/Bonjour 广播。** 派发方必须在配置里
+  写明本机控制台或中继 URL，并把本机公钥/发送方公钥钉扎进允许名单；源码中不存在任何
+  自动发现广播，也不接受「发现即信任」。
+- 回调投递为单次 POST（5 s 超时）；失败进入**持久化 outbox**（`pap-callbacks.json`），
+  进程重启后按 attempt/next-attempt 重投，重投会重新签名 `issued_at`，**绝不重跑任务**。
+  语义是 **at-least-once**，不是 exactly-once；`message_id` 账本（`pap-messages.json`）
+  在重启后仍拒绝重复任务。
 - `registered` 通道的允许名单当前为静态文件，运行时修改需重启节点。
 - `ci.yml` 仅在 `main`/PR 上触发；分支推送本身不产生 CI run；PR 打开后由 PR run 作为云端验证。
+
+## 9. 解除跨产品 BLOCKED 的硬验收标准
+
+当前状态：与 `popopx-bot-studio` / `popopx-service-suite` 的互通仍是 **BLOCKED**。
+下面每一条都必须有**可复现证据**，缺一条就不解除；任何一条都不得用「应该可以」代替。
+
+1. **注册可达**：在 service-suite 侧看到本机注册记录；本机 `POST /api/pap/v1/registration`
+   返回 2xx，`PAPWorkerSnapshot.lastRegistration` 有 URL 与时间戳；注册 URL 为 `https`
+   （回环允许 `http`）。
+2. **发送方钉扎**：bot-studio 公钥写入 `config/pap_senders.json` 的 `sender_keys`
+   （节点加载时换算为 `ed25519:<32 hex>` 指纹，重启后生效）；未列入的发送方被 403 拒绝；
+   本地直达通道仍要求完整自签名。
+3. **信封契约**：`pap_version=1.0`；签名体为 `pap-task.v1` 前缀的 field=value 行；
+   `payload_sha256` 与独立重算的 canonical JSON 摘要一致；`issued_at` 在 ±120 s 内；
+   `target_node` 为空或等于本机 node_id。
+4. **回调契约**：本机按 `pap-callback.v1` 签名并 POST 到派发方 callback URL；派发方用
+   **本机公钥**验签成功；回调只含摘要/计数/元数据，**prompt、生成结果与媒体明文字节
+   均不出现**（对 wire body 做正反断言）。
+5. **跨实现摘要一致**：bot-studio 独立计算 payload 摘要、本机独立计算 `output_sha256`，
+   两侧结果相等；`queue_ms + execution_ms` 与 `total_ms` 的单调关系成立。
+6. **拒绝路径零执行**：坏签名、摘要不符、时窗越界、目标不符、未知能力各产生结构化
+   4xx 错误码，且执行器调用计数为 **0**；证据落审计/状态计数器。
+7. **重启安全**：在任务 accepted 后、回调送达前重启进程；重启后不会重跑任务（
+   `pap-messages.json` 仍在），未送达回调由 outbox 重投并只送达一次（或计数耗尽后如实
+   `abandoned`）。
+8. **脚本自证**：`Scripts/verify_pap_interop.sh --self-check` 全绿，且至少完成一次
+   `--mode local` 与一次 `--mode registered` 的真实回环演练；脚本输出逐项 PASS 行。
+
+明确**不算数**的项：mDNS/Bonjour 自动发现、把控制台暴露到非回环地址、无签名回调、
+只在模拟器里手点一次、只看单侧日志。
+
+## 10. 独立联调验收脚本
+
+`Scripts/verify_pap_interop.sh` 是独立的验收工具，**不纳入默认离线 CI**（需要真实
+控制台端口与可钉扎的公钥材料）。它自带 Swift/CryptoKit 助手完成 Ed25519 签名与
+canonical payload 摘要，避免跨语言 JSON 规范化漂移：
+
+```sh
+# 1) 只验证脚本自身的密码学与 canonical JSON（无需节点）
+Scripts/verify_pap_interop.sh --self-check
+
+# 2) 对本机控制台跑一次本地通道往返（读取运行时 token）
+Scripts/verify_pap_interop.sh --mode local --port 18920
+
+# 3) 注册通道：发送方公钥须先写入 config/pap_senders.json（节点加载时换算为
+#    ed25519:<32 hex> 指纹），--sender-key 指向发送方的 base64url Ed25519 私钥种子文件
+Scripts/verify_pap_interop.sh --mode registered --port 18920 \
+  --sender-key /path/to/sender.seed
+```
+
+未钉扎时脚本以退出码 2 结束，并打印该种子对应的公钥与 `{"sender_keys": […]}` 片段；
+追加到允许名单后必须重启节点才生效（§8）。
+
+脚本会启动一个回环 callback 服务器，断言：信封签名自洽、摘要一致、回调验签通过、
+回调 body 不含明文标记、重复 `message_id` 不重跑、拒绝路径返回结构化错误码。
+任何一项失败都以非零退出码结束，并打印失败项。

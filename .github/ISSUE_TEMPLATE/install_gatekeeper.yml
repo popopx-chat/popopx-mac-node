@@ -1,0 +1,82 @@
+name: Install or Gatekeeper failure / 安装或 Gatekeeper 问题
+description: The app or the popopx-chat daemon will not install, launch, or pass Gatekeeper. / 应用或 popopx-chat 守护进程无法安装、启动或通过 Gatekeeper。
+title: "[install] "
+labels: ["install"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste secrets, tokens, full `~/.ssh` paths or unredacted logs. For a suspected security issue, use the private Advisory link on the new-issue page instead. / 请勿粘贴密钥、令牌或未脱敏日志；疑似安全问题请走私密 Advisory。
+
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version / 系统版本
+      description: "Example: macOS 15.3 (24D60)"
+      placeholder: "macOS 15.3 (24D60)"
+    validations:
+      required: true
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Chip and unified memory / 芯片与统一内存
+      placeholder: "M2 Pro, 16 GB"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: artifact
+    attributes:
+      label: How did you install the app? / 应用安装方式
+      options:
+        - DMG from the official GitHub Release / 官方 Release 的 DMG
+        - ZIP from the official GitHub Release / 官方 Release 的 ZIP
+        - Built from source / 源码构建
+    validations:
+      required: true
+
+  - type: dropdown
+    id: daemon
+    attributes:
+      label: Which popopx-chat install path did you use? / 守护进程安装方式
+      options:
+        - Pinned tag v1.2.0 command from the README / README 里的固定标签 v1.2.0 命令
+        - The wizard's one-click copied command / 向导一键复制的命令
+        - Another source (describe below) / 其他来源（请在下方说明）
+        - The daemon is not installed / 尚未安装守护进程
+    validations:
+      required: true
+
+  - type: textarea
+    id: symptoms
+    attributes:
+      label: What happened? / 现象
+      description: Exact error text, the step where it stopped, and whether the app lives in the menu bar. / 精确报错、停在哪一步、菜单栏里是否出现图标。
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Verification output / 校验输出
+      description: |
+        Paste the outputs (redact user names if needed):
+        ```sh
+        shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+        spctl --assess --type execute --verbose=4 /Applications/POPOPX\ Mac\ Node.app
+        codesign -dv --verbose=2 /Applications/POPOPX\ Mac\ Node.app
+        which popopx-chat
+        ```
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations / 确认
+      options:
+        - label: I did not disable Gatekeeper or strip quarantine. / 我没有关闭 Gatekeeper 或去除隔离属性。
+          required: true
+        - label: I removed secrets and personal paths from the logs above. / 我已从日志中移除密钥与个人路径。
+          required: true

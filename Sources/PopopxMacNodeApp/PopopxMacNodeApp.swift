@@ -7156,6 +7156,7 @@ final class NodeAppDelegate: NSObject, NSApplicationDelegate {
 /// choice, not "the owner clicked a button".
 struct FirstRunWizardView: View {
     @EnvironmentObject private var model: NodeModel
+    @State private var daemonCommandCopied = false
 
     private var language: ConsoleLanguage { model.snapshot?.settings.language ?? .system }
 
@@ -7539,6 +7540,7 @@ struct FirstRunWizardView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 pairingStatusPill
+                daemonRemedy
                 VStack(alignment: .leading, spacing: 5) {
                     Text(label("1 · 在手机上打开 POPOPX", "1 · Open POPOPX on the phone"))
                     Text(label("2 · 扫描左侧二维码（密封的 /i/v1/ 配对码）", "2 · Scan the QR on the left (the sealed /i/v1/ pairing code)"))
@@ -7596,6 +7598,68 @@ struct FirstRunWizardView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(Capsule().fill(color.opacity(0.12)))
+    }
+
+    @ViewBuilder
+    private var daemonRemedy: some View {
+        let remedy = DaemonInstallGuide.remedy(
+            daemon: snapshot?.bridge.daemon,
+            binaryPath: snapshot?.bridge.binaryPath
+        )
+        if let remedy {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(remedy == .install
+                     ? label("缺少 popopx-chat：复制下面这条固定标签、先校验后执行的安装命令到终端。",
+                             "popopx-chat is missing: copy the pinned-tag, checksum-first install command below into a terminal.")
+                     : label("popopx-chat 已安装但没有运行：先确认下面的路径可执行，然后重新检测。",
+                             "popopx-chat is installed but not running: confirm the path below is executable, then check again."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if remedy == .install {
+                    HStack(spacing: 8) {
+                        Button {
+                            let pasteboard = NSPasteboard.general
+                            pasteboard.clearContents()
+                            pasteboard.setString(DaemonInstallGuide.installCommand, forType: .string)
+                            daemonCommandCopied = true
+                        } label: {
+                            Label(daemonCommandCopied
+                                  ? label("已复制安装命令", "Install command copied")
+                                  : label("复制校验安装命令", "Copy verified install command"),
+                                  systemImage: daemonCommandCopied ? "checkmark.circle.fill" : "doc.on.doc")
+                        }
+                        .help(label("复制到剪贴板：固定标签 v1.2.0 + SHA-256 校验 + 显式标签安装",
+                                    "Copies: pinned tag v1.2.0 + SHA-256 check + explicit-tag install"))
+                        Button {
+                            if let url = DaemonInstallGuide.guideURL { NSWorkspace.shared.open(url) }
+                        } label: {
+                            Label(label("打开安装指引", "Open install guide"), systemImage: "safari")
+                        }
+                    }
+                    .controlSize(.small)
+                    Text(DaemonInstallGuide.installCommand)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    Text(DaemonInstallGuide.installsTo)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                } else {
+                    if let path = snapshot?.bridge.binaryPath, !path.isEmpty {
+                        Text(path)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    Button(label("重新检测", "Check again")) { model.refreshNow() }
+                        .controlSize(.small)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange.opacity(0.07)))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.28)))
+        }
     }
 
     // MARK: Step 4 — one-click test briefing

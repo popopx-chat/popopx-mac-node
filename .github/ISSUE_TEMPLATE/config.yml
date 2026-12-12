@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability / 安全漏洞
+    url: https://github.com/popopx-chat/popopx-mac-node/security/advisories/new
+    about: Report vulnerabilities privately through GitHub Security Advisories. Do not open a public issue. / 请通过私密 Advisory 报告，不要开公开 issue。
+  - name: Install guide / 安装指引
+    url: https://github.com/popopx-chat/popopx-mac-node/blob/main/README.md#the-chat-daemon-popopx-chat
+    about: Pinned daemon install, checksum verification and Gatekeeper handling. / 固定标签安装、校验与 Gatekeeper 处理。
