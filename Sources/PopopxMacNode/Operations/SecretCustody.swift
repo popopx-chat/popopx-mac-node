@@ -81,6 +81,7 @@ public enum SecretCustody {
     public static func fileClasses(root: URL) -> [(name: String, url: URL, isDirectory: Bool)] {
         [
             ("配对节点私钥 / pairing node key", root.appendingPathComponent("pairing/node.key"), false),
+            ("网格盐 / mesh HKDF salt", root.appendingPathComponent("pairing/node-salt.key"), false),
             ("配对设备白名单 / paired-device whitelist", root.appendingPathComponent("pairing/devices.json"), false),
             ("控制台令牌 / console token", root.appendingPathComponent("console-token"), false),
             ("vault/privacy-approval.key", root.appendingPathComponent("vault/privacy-approval.key"), false),

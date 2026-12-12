@@ -1093,6 +1093,9 @@ public actor MacNodePopopxBridge: NodeSignaling {
     private let settings: SettingsStore
     private let hub: ConsoleEventHub
     private let injectedIdentity: NodeIdentity
+    /// Keychain-backed seed custody when the app runs as a bundle; nil keeps
+    /// the legacy file-only behaviour that `swift test` and bare runs rely on.
+    private let identitySeedStore: (any NodeIdentitySeedStoring)?
     private let fileManager = FileManager.default
     /// Ephemeral so no cookie or cache survives a restart; the socket is loopback.
     private let session: URLSession
@@ -1188,11 +1191,13 @@ public actor MacNodePopopxBridge: NodeSignaling {
     public init(
         settings: SettingsStore = .shared,
         hub: ConsoleEventHub = .shared,
-        identity: NodeIdentity = SBPlaceholderIdentity()
+        identity: NodeIdentity = SBPlaceholderIdentity(),
+        identitySeedStore: (any NodeIdentitySeedStoring)? = nil
     ) {
         self.settings = settings
         self.hub = hub
         self.injectedIdentity = identity
+        self.identitySeedStore = identitySeedStore
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = SBChatWire.commandTimeout + 10
         configuration.timeoutIntervalForResource = 600
@@ -1678,56 +1683,32 @@ public actor MacNodePopopxBridge: NodeSignaling {
 
     /// Loads — or creates — the node Ed25519 keypair.
     ///
-    /// `pairing/node.key` holds the base64url seed. A file we cannot parse is moved
-    /// aside rather than overwritten: silently destroying somebody's key material is
-    /// worse than one wasted directory entry. Two readers are tolerated because the
-    /// bytes are only ever adopted, never rewritten: a base64url token (what a setup
-    /// helper would write) decodes to 32 bytes and becomes the seed, and a raw 32-byte
-    /// blob — the mesh engine uses this same file as an HKDF salt — is accepted
-    /// directly. Whoever writes first owns the node id for the life of the install, so
-    /// `identity()` reports the public half derived from whatever is already on disk.
+    /// The seed lives in the Keychain when the app supplies a seed store
+    /// (`identitySeedStore`); `pairing/node.key` remains the adoption source
+    /// for existing installs and the fallback when the Keychain is unavailable.
+    /// The resolution order is shared with `FirstRunBootstrap` so the first
+    /// launch and every later launch agree about where the identity is. A file
+    /// we cannot parse is moved aside rather than overwritten: silently
+    /// destroying somebody's key material is worse than one wasted directory
+    /// entry. Whoever writes first owns the node id for the life of the
+    /// install, so `identity()` reports the public half derived from whatever
+    /// custody the resolver found.
     private func prepareIdentity() {
         guard keyPair == nil, nodeIdentity == nil else { return }
-        let url = AppPaths.nodeKeyFile
-        var identity: SBSigning.Identity?
-        var createdNew = false
-
-        var existingData: Data?
-        do {
-            existingData = try Data(contentsOf: url)
-        } catch {
-            if fileManager.fileExists(atPath: url.path) {
-                // An unreadable key is not an absent key: generating a new one
-                // would overwrite this install's identity on the next write.
-                lastError = "无法读取 node.key，为避免覆盖现有身份已停止生成新密钥 / cannot read node.key; refusing to replace the existing identity"
-                publish("\(lastError ?? "")", level: .error, channel: .pairing)
-                return
-            }
+        let resolution: NodeIdentityResolution
+        switch NodeIdentityResolver.resolve(store: identitySeedStore, legacyFile: AppPaths.nodeKeyFile) {
+        case .success(let resolved):
+            resolution = resolved
+        case .failure(let error):
+            lastError = error.description
+            publish("\(lastError ?? "")", level: .error, channel: .pairing)
+            return
         }
-        if let existing = existingData, !existing.isEmpty {
-            let text = String(decoding: existing, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if let decoded = TextKit.base64URLDecode(text), let restored = SBSigning.restore(seed: decoded) {
-                identity = restored
-            } else if let raw = SBSigning.restore(seed: existing) {
-                identity = raw
-            } else {
-                let discarded = AppPaths.pairing
-                    .appendingPathComponent("node.key.unreadable-\(Digest.short(existing, length: 8))")
-                try? fileManager.moveItem(at: url, to: discarded)
-                publish(
-                    "node.key 不是可识别的 Ed25519 种子，已原样保留在 "
-                        + "\(AppPaths.anonymise(discarded.path)) 并重新生成 / unreadable key file preserved and a new one generated",
-                    level: .warning,
-                    channel: .pairing
-                )
-            }
-        }
-        if identity == nil {
-            identity = SBSigning.generate()
-            createdNew = identity != nil
-        }
-        guard let resolved = identity else {
-            lastError = "CryptoKit Ed25519 不可用，配对功能已禁用 / Ed25519 unavailable, pairing disabled"
+        guard let resolved = SBSigning.restore(seed: resolution.seed) else {
+            // The resolver already validated the length; a restore failure
+            // means CryptoKit refused the bytes, and replacing them would
+            // destroy the install's identity.
+            lastError = "无法恢复节点密钥 / could not restore the node key"
             publish("\(lastError ?? "")", level: .error, channel: .pairing)
             return
         }
@@ -1740,20 +1721,13 @@ public actor MacNodePopopxBridge: NodeSignaling {
             schemaRevision: NodeVersion.schemaRevision,
             startedAt: injectedIdentity.startedAt
         )
-        if createdNew {
-            guard let seed = resolved.seed else {
-                lastError = "无法导出密钥种子，本次配对码仅存于内存 / seed export failed, this offer is memory-only"
-                publish("\(lastError ?? "")", level: .error, channel: .pairing)
-                return
-            }
-            let encoded = TextKit.base64URL(seed).data(using: .utf8) ?? Data()
-            if !SBStore.writeRaw(encoded, to: url, fileProtection: true) {
-                lastError = SBChatWire.sanitized("无法写入 node.key（权限或磁盘）/ could not persist the node key")
-                publish("\(lastError ?? "")", level: .error, channel: .pairing)
-            }
+        if let warning = resolution.warning {
+            publish(warning, level: .warning, channel: .pairing)
+        }
+        if resolution.createdNew {
             // The public half only — the seed never reaches a log line.
             publish(
-                "已生成本机节点密钥 / node Ed25519 keypair created · 节点 \(resolved.nodeId)",
+                "已生成本机节点密钥 / node Ed25519 keypair created · 节点 \(resolved.nodeId) · \(resolution.source.rawValue)",
                 level: .success,
                 channel: .pairing,
                 payload: [

@@ -30,6 +30,18 @@
 
 ---
 
+## 30-second out-of-the-box first run
+
+Download the notarized `.dmg`, drag **POPOPX Mac Node** into `Applications`, double-click it. The node configures itself — no terminal, no account.
+
+1. **Name and posture.** The first-run window pre-fills this Mac's name (keep it or change it). The console binds `127.0.0.1` only; the local private mode is a statement of fact, not a switch to hunt for.
+2. **Hardware and ready capabilities.** The profiler reads chip, unified memory and free disk, then recommends a compute tier: ≤16 GB → 4-bit 3B, 17–31 GB → 4-bit 7–8B, ≥32 GB → 6/8-bit 13–14B. Five capabilities work immediately with **zero downloads**: document text extraction, image format/size processing, native OCR, speech transcription, and safe Solo actions. Optional model packs are listed separately and download only after you confirm them.
+3. **Pairing and a real first task.** The window shows the standard `popopx://node/<node_id>?fp=<fingerprint>` URI as a native QR for the iOS POPOPX Chat app, plus **Run a demo task** — one low-risk action through the same audited runtime the engines use, before any model package exists.
+
+The node identity seed lives in the **macOS Keychain** from the first launch, and the web console's top card shows where the identity actually resolved. 「Later」 skips the tour; 「Reopen first-run tour」 in the menu bar brings it back. High-risk actions still ask the owner (Sentinel fail-closed), and if macOS refuses the login item, the 「Launch at Login」 switch reports the failure instead of pretending.
+
+---
+
 ## What this is
 
 POPOPX Mac Node is a native menu-bar host app for macOS 14+. It runs the **local compute + deterministic physical execution** layer on hardware you own: Ollama (tiered Qwen3.8), LTX-2.5 MLX video rendering, FFmpeg frequency-domain watermarking and metadata destruction, Vision/CoreImage analysis, CryptoKit keys and cryptographic time locks, plus a set of physical probes (`sysctl`, `diskutil`, mounted volumes, smart-home webhooks).

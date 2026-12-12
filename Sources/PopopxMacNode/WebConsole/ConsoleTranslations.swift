@@ -1442,6 +1442,29 @@ suPolicySaved	Política de atualização guardada
 suPolicyFailed	falha ao guardar a política de atualização
 suForceArmed	Instalação forçada registrada; reinicialização liberada
 suForceFailed	a instalação forçada falhou
+obTitle	Estado pronto para uso
+obDesc	Nenhum comando de terminal na primeira inicialização: a identidade do nó, a porta vinculada e as capacidades prontas estão abaixo. Pacotes de modelo opcionais só são baixados após a sua confirmação.
+obReady	Capacidades prontas (sem download)
+obOptional	Pacotes de modelo opcionais
+obPairing	QR de pareamento deste Mac
+obRegenerate	Atualizar
+obBoundary	O console escuta apenas 127.0.0.1; ações de alto risco ainda exigem a confirmação do proprietário (Sentinel fail-closed).
+obBadgeReady	pronto
+obBadgeIncomplete	integração inicial incompleta
+obUnavailable	indisponível
+obNoteDone	Integração inicial concluída
+obNoteSkipped	Integração inicial ignorada; reabra pela barra de menus
+obNotePending	A integração inicial ainda não foi concluída; continue na barra de menus ou na janela nativa
+obIdentitySource	Origem da identidade
+obIdentityKeychain	Keychain do macOS
+obIdentityFile	Arquivo local (Keychain indisponível)
+obPort	Porta do console
+obLocalOnly	Modo privado local
+obChip	Processador
+obMemory	Memória
+obDisk	Disco livre
+obTier	Nível recomendado
+obNoQR	O QR ainda não está pronto
 """#
 
     /// 한국어 — translated in full 2026-11-27.
@@ -2849,6 +2872,29 @@ suPolicySaved	업데이트 정책이 저장됨
 suPolicyFailed	업데이트 정책 저장 실패
 suForceArmed	강제 설치가 기록되었고 재시작이 허용됨
 suForceFailed	강제 설치 실패
+obTitle	개봉 즉시 사용 상태
+obDesc	첫 실행에는 터미널 명령이 필요하지 않습니다. 노드 신원, 바인딩된 포트, 준비된 기능은 아래와 같습니다. 선택 모델 팩은 사용자가 확인한 뒤에만 다운로드됩니다.
+obReady	준비된 기능 (다운로드 불필요)
+obOptional	선택 모델 팩
+obPairing	이 Mac의 페어링 QR
+obRegenerate	새로 고침
+obBoundary	콘솔은 127.0.0.1에만 바인딩되며, 고위험 작업은 여전히 소유자의 확인이 필요합니다 (Sentinel fail-closed).
+obBadgeReady	준비됨
+obBadgeIncomplete	초기 안내 미완료
+obUnavailable	사용할 수 없음
+obNoteDone	첫 실행 안내가 완료되었습니다
+obNoteSkipped	첫 실행 안내를 건너뛰었습니다. 메뉴 막대에서 다시 열 수 있습니다
+obNotePending	첫 실행 안내가 아직 완료되지 않았습니다. 메뉴 막대나 기본 창에서 계속하세요
+obIdentitySource	신원 출처
+obIdentityKeychain	macOS 키체인(Keychain)
+obIdentityFile	로컬 파일 (Keychain 사용 불가)
+obPort	콘솔 포트
+obLocalOnly	로컬 전용 모드
+obChip	칩
+obMemory	메모리
+obDisk	여유 디스크
+obTier	권장 등급
+obNoQR	QR 코드가 아직 준비되지 않았습니다
 """#
 
     /// العربية — translated in full 2026-11-27; the page flips to `dir="rtl"` for this catalog.
@@ -4256,5 +4302,28 @@ suPolicySaved	حُفظت سياسة التحديث
 suPolicyFailed	فشل حفظ سياسة التحديث
 suForceArmed	سُجِّل التثبيت القسري وسُمح بإعادة التشغيل
 suForceFailed	فشل التثبيت القسري
+obTitle	حالة جاهزية الاستخدام الفوري
+obDesc	لا حاجة لأي أوامر طرفية عند التشغيل الأول: هوية العقدة والمنفذ المرتبط والقدرات الجاهزة أدناه. لا تُنزَّل حزم النماذج الاختيارية إلا بعد موافقتك.
+obReady	قدرات جاهزة (بدون تنزيل)
+obOptional	حزم نماذج اختيارية
+obPairing	رمز QR للاقتران لهذا الـ Mac
+obRegenerate	تحديث
+obBoundary	وحدة التحكم تستمع إلى 127.0.0.1 فقط؛ العمليات عالية الخطورة تتطلب تأكيد المالك (Sentinel fail-closed).
+obBadgeReady	جاهز
+obBadgeIncomplete	الإعداد الأولي غير مكتمل
+obUnavailable	غير متاح
+obNoteDone	اكتمل الإعداد الأولي
+obNoteSkipped	تم تخطي الإعداد الأولي؛ أعد فتحه من شريط القوائم
+obNotePending	الإعداد الأولي غير مكتمل بعد؛ تابع من شريط القوائم أو النافذة الأصلية
+obIdentitySource	مصدر الهوية
+obIdentityKeychain	سلسلة مفاتيح macOS (Keychain)
+obIdentityFile	ملف محلي (Keychain غير متاح)
+obPort	منفذ وحدة التحكم
+obLocalOnly	الوضع الخاص المحلي
+obChip	الشريحة
+obMemory	الذاكرة
+obDisk	القرص المتاح
+obTier	الفئة الموصى بها
+obNoQR	رمز QR ليس جاهزًا بعد
 """#
 }

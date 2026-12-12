@@ -100,6 +100,8 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
     /// The PAP envelope itself was malformed, replayed, or named a capability
     /// this node does not execute. 400.
     case papInvalid(String)
+    /// No first-run onboarding context is assembled in this build. 503.
+    case onboardingUnavailable(String)
     /// No WebSocket endpoint exists on this server. Any `Upgrade` request is
     /// refused before a route runs; always 400 after admission and recorded in
     /// the console security audit log.
@@ -136,6 +138,7 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
         case .papUnavailable: return 503
         case .papRefused: return 403
         case .papInvalid: return 400
+        case .onboardingUnavailable: return 503
         case .addressNotLoopback, .portOutOfRange, .listenerFailed, .sendFailed,
              .connectionClosed, .writerClosed: return 500
         }
@@ -211,6 +214,8 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
             return "PAP envelope refused (403): \(detail)"
         case .papInvalid(let detail):
             return "PAP envelope refused (400): \(detail)"
+        case .onboardingUnavailable(let detail):
+            return "First-run onboarding unavailable (503): \(detail)"
         case .websocketUnsupported(let detail):
             return "No WebSocket endpoint on this console (400): \(detail). The node-owned channel is the SSE stream at \(ConsoleRoute.events)."
         case .sendFailed(let detail):
@@ -1244,7 +1249,40 @@ input:focus,select:focus,textarea:focus{
 
 <main>
 <section class="step" id="step-1">
-  <div class="panel">
+  <div class="panel" id="ob-panel">
+    <div class="panel__head">
+      <h2><span data-i18n="obTitle"></span></h2>
+      <span class="tag tag--off" id="ob-badge" data-i18n="loadingShort"></span>
+    </div>
+    <p class="panel__sub" data-i18n="obDesc"></p>
+    <div class="grid grid--stats" id="ob-stats"></div>
+    <p class="field__note" id="ob-advice" data-ppx-style="margin-top:8px"></p>
+    <div class="grid grid--split" data-ppx-style="margin-top:12px">
+      <div class="stack">
+        <span class="field__label" data-i18n="obReady"></span>
+        <div class="pills" id="ob-ready"></div>
+        <span class="field__label" data-i18n="obOptional"></span>
+        <div class="pills" id="ob-optional"></div>
+        <div class="btn-row" data-ppx-style="margin-top:8px">
+          <button class="btn" id="ob-refresh" data-ppx-click="PPX.obRefresh(true)"><span data-i18n="obRegenerate"></span></button>
+        </div>
+        <p class="field__note" id="ob-note"></p>
+        <p class="field__note" data-i18n="obBoundary"></p>
+      </div>
+      <div class="stack">
+        <div class="panel__head"><h4 data-i18n="obPairing"></h4><span class="tag" id="ob-id-tag">—</span></div>
+        <div class="qr-box">
+          <div class="qr-wrap" id="ob-qr-wrap">
+            <img id="ob-qr" class="qr-img" alt="">
+          </div>
+        </div>
+        <div class="code" id="ob-uri"></div>
+        <div class="pv-line" id="ob-status"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head">
       <h2><span data-i18n="s1Title"></span></h2>
       <span class="tag tag--off" id="install-badge" data-i18n="loadingShort"></span>
@@ -2529,6 +2567,9 @@ var ROUTE = {
   sparkleCheck: "/api/update/sparkle/check",
   sparklePolicy: "/api/update/sparkle/policy",
   sparkleForce: "/api/update/sparkle/force",
+  // The first-run card and its QR: cached reads, shared with the native window.
+  onboardingStatus: "/api/onboarding/status",
+  onboardingQR: "/api/onboarding/qr.png",
   discoverRefresh: "/api/discover/refresh",
   // The local globe's two console-only paths: one control verb per click, and the
   // one-way credential save whose reply is a Keychain reference, never the value.
@@ -4054,7 +4095,34 @@ var I18N = {
   suPolicySaved: { zh: "更新策略已保存", en: "Update policy saved" },
   suPolicyFailed: { zh: "更新策略保存失败", en: "saving the update policy failed" },
   suForceArmed: { zh: "已记录强制安装并放行重启", en: "Forced install recorded; relaunch released" },
-  suForceFailed: { zh: "强制安装失败", en: "the forced install failed" }
+  suForceFailed: { zh: "强制安装失败", en: "the forced install failed" },
+  /* Out-of-the-box first run. The card is the web half of the same payload the
+     native window renders: identity custody, the bound loopback port, the
+     hardware-advice tier and the capabilities that work before any model
+     package is downloaded. */
+  obTitle: { zh: "开箱即用状态", en: "Out-of-the-box status" },
+  obDesc: { zh: "首次启动无需任何终端命令：节点身份、监听端口与已就绪能力如下。可选模型包只在你确认后下载。", en: "No terminal commands on first launch: the node identity, the bound port and the ready capabilities below. Optional model packs download only after you say so." },
+  obReady: { zh: "已就绪能力（零下载）", en: "Ready capabilities (zero download)" },
+  obOptional: { zh: "可选扩展模型包", en: "Optional model packs" },
+  obPairing: { zh: "本机配对二维码", en: "This Mac's pairing QR" },
+  obRegenerate: { zh: "刷新", en: "Refresh" },
+  obBoundary: { zh: "控制台只监听 127.0.0.1；高危操作仍需机主确认（Sentinel Fail-Closed）。", en: "The console binds 127.0.0.1 only; high-risk actions still require the owner's confirmation (Sentinel fail-closed)." },
+  obBadgeReady: { zh: "已就绪", en: "ready" },
+  obBadgeIncomplete: { zh: "引导未完成", en: "onboarding incomplete" },
+  obUnavailable: { zh: "未装配", en: "unavailable" },
+  obNoteDone: { zh: "首次引导已完成", en: "First-run onboarding completed" },
+  obNoteSkipped: { zh: "首次引导已跳过，可从菜单栏「重新打开新手引导」", en: "First run skipped; reopen it from the menu bar" },
+  obNotePending: { zh: "首次引导尚未完成，可在菜单栏或原生窗口继续", en: "First-run onboarding is not complete yet; continue it from the menu bar or the native window" },
+  obIdentitySource: { zh: "身份来源", en: "Identity source" },
+  obIdentityKeychain: { zh: "macOS 钥匙串", en: "macOS Keychain" },
+  obIdentityFile: { zh: "本机文件（钥匙串不可用）", en: "Local file (Keychain unavailable)" },
+  obPort: { zh: "控制台端口", en: "Console port" },
+  obLocalOnly: { zh: "本机私有模式", en: "Local-only private mode" },
+  obChip: { zh: "芯片", en: "Chip" },
+  obMemory: { zh: "物理内存", en: "Memory" },
+  obDisk: { zh: "可用磁盘", en: "Free disk" },
+  obTier: { zh: "推荐算力档", en: "Recommended tier" },
+  obNoQR: { zh: "二维码尚未就绪", en: "The QR is not ready yet" }
 };
 
 /* ------------------------------------------------------- locale registry */
@@ -4242,6 +4310,10 @@ var S = {
   suReport: null,
   suError: null,
   suPollTimer: null,
+  obLoading: false,
+  obReport: null,
+  obError: null,
+  obPollTimer: null,
   ntLoading: false,
   ntReport: null,
   ntError: null,
@@ -10438,6 +10510,120 @@ function suForce() {
   });
 }
 
+/* The out-of-the-box card: the web half of the same payload the native
+   first-run window renders. The URI is the strict popopx://node/<id>?fp=…
+   form; the PNG route draws it without any credential in the link. */
+function obSnap() { return S.obReport || null; }
+function obZh() { return String(S.lang || "").toLowerCase().indexOf("zh") === 0; }
+function obTier(report) {
+  if (!report) { return "—"; }
+  return (obZh() ? report.tierTitleZh : report.tierTitleEn) || String(report.tier || "—");
+}
+function obPills(host, items, tone) {
+  clear(host);
+  (items || []).forEach(function (item) {
+    var label = (obZh() ? item.titleZh : item.titleEn) || String(item.id || "");
+    var detail = (obZh() ? item.detailZh : item.detailEn) || "";
+    var pill = h("span", { cls: "pill" + (tone ? " " + tone : ""), text: label });
+    if (detail) { pill.title = detail; }
+    host.appendChild(pill);
+  });
+  if (!host.childNodes.length) { host.appendChild(h("span", { cls: "mute", text: "—" })); }
+}
+function renderOnboardingPanel() {
+  var report = obSnap();
+  var badge = el("ob-badge");
+  if (badge) {
+    if (S.obError) { badge.textContent = t("obUnavailable"); badge.className = "tag tag--warn"; }
+    else if (!report) { badge.textContent = t("loadingShort"); badge.className = "tag tag--off"; }
+    else if (!report.available) { badge.textContent = t("obUnavailable"); badge.className = "tag tag--warn"; }
+    else if (report.completed) { badge.textContent = t("obBadgeReady"); badge.className = "tag tag--ok"; }
+    else { badge.textContent = t("obBadgeIncomplete"); badge.className = "tag tag--warn"; }
+  }
+  var tag = el("ob-id-tag");
+  if (tag) { tag.textContent = report && report.nodeID ? String(report.nodeID) : "—"; }
+  var stats = el("ob-stats");
+  if (stats) {
+    clear(stats);
+    if (S.obError) {
+      stats.appendChild(statCard("obTier", "—", String(S.obError), true));
+    } else if (report) {
+      stats.appendChild(statCard("obChip", String(report.chipName || "—"),
+        report.isAppleSilicon ? "Apple Silicon" : String(report.cpuArchitecture || ""), true));
+      stats.appendChild(statCard("obMemory", String(report.memoryGB || 0) + " GB", "", false));
+      stats.appendChild(statCard("obDisk", String(report.freeDiskGB || 0) + " GB", "", false));
+      stats.appendChild(statCard("obTier", obTier(report), String(report.tier || ""), true));
+    }
+  }
+  var advice = el("ob-advice");
+  if (advice && report) {
+    advice.textContent = (obZh() ? report.recommendationZh : report.recommendationEn) || "";
+  }
+  obPills(el("ob-ready"), report ? report.readyCapabilities : [], "pill--ok");
+  obPills(el("ob-optional"), report ? report.optionalPacks : [], null);
+  var uri = el("ob-uri");
+  if (uri) { uri.textContent = report && report.pairingURI ? String(report.pairingURI) : "—"; }
+  var image = el("ob-qr");
+  if (image && report && report.pairingURI) {
+    if (image.getAttribute("data-uri") !== String(report.pairingURI)) {
+      image.setAttribute("data-uri", String(report.pairingURI));
+      image.setAttribute("alt", t("obPairing"));
+      var params = new URLSearchParams();
+      if (TOKEN) { params.set("t", TOKEN); }
+      params.set("size", "384");
+      params.set("v", String(report.nodeID || ""));
+      image.src = ROUTE.onboardingQR + "?" + params.toString();
+    }
+  }
+  var status = el("ob-status");
+  if (status) {
+    clear(status);
+    if (S.obError) { status.appendChild(h("div", { cls: "empty", text: String(S.obError) })); }
+    else if (!report) { status.appendChild(h("div", { cls: "empty", text: t("loading") })); }
+    else {
+      var lines = [];
+      lines.push(t("obIdentitySource") + " · "
+        + (report.identityInKeychain ? t("obIdentityKeychain") : t("obIdentityFile"))
+        + " · " + String(report.identitySource || ""));
+      lines.push(t("obPort") + " · " + String(report.consoleHost || "") + ":" + String(report.consolePort || 0));
+      lines.push(t("obLocalOnly") + " · " + (report.localOnly ? "✓" : "—"));
+      (report.warnings || []).forEach(function (warning) { lines.push(String(warning)); });
+      status.appendChild(h("div", { cls: "pv-line", text: lines.join("  ·  ") }));
+    }
+  }
+  var note = el("ob-note");
+  if (note && report) {
+    note.textContent = report.completed ? t("obNoteDone")
+      : report.skipped ? t("obNoteSkipped") : t("obNotePending");
+  }
+}
+function obLoad(force) {
+  if (S.obLoading) { return; }
+  if (!force && S.obReport) { renderOnboardingPanel(); return; }
+  S.obLoading = true;
+  renderOnboardingPanel();
+  api(ROUTE.onboardingStatus).then(function (report) {
+    S.obLoading = false;
+    S.obReport = report || null;
+    S.obError = null;
+    renderOnboardingPanel();
+  }).catch(function (error) {
+    S.obLoading = false;
+    S.obError = error && error.message ? String(error.message) : String(error);
+    renderOnboardingPanel();
+  });
+}
+function obStartPoll() {
+  obLoad(true);
+  if (!S.obPollTimer) {
+    S.obPollTimer = window.setInterval(function () { obLoad(true); }, 10000);
+  }
+}
+function obStopPoll() {
+  if (S.obPollTimer) { window.clearInterval(S.obPollTimer); S.obPollTimer = null; }
+}
+function obRefresh(force) { obLoad(force !== false); }
+
 function renderDiscoverPanel() {
   var disc = dcSnap();
   var tag = el("dc-feed-tag");
@@ -10867,6 +11053,10 @@ function renderStep1() {
   renderLadder();
   renderChecklist();
   renderDeployControls();
+  renderOnboardingPanel();
+  // First paint after boot: fetch once; the 10 s poll only runs while this
+  // step is visible (PPX.step starts and stops it).
+  if (!S.obReport && !S.obError && !S.obLoading) { obLoad(true); }
   if (S.logStep !== 1) { rebuildLog(); S.logStep = 1; }
 }
 function renderStep2() {
@@ -11348,6 +11538,7 @@ var PPX = {
       if (button) { button.classList.toggle("is-on", index === number); }
     });
     renderAll();
+    if (number === 1) { obStartPoll(); } else { obStopPoll(); }
     if (number === 3) { fetchEngineHistory(true); fetchWorkflows(true); fetchKnowledge(true); fetchMetrics(true); }
     if (number === 5) { hvPoll(); fetchNotifications(true); fetchBackupSnapshots(true); rtStartPoll(); suStartPoll(); }
   },
@@ -11386,6 +11577,7 @@ var PPX = {
   suCheck: suCheck,
   suPolicy: suPolicy,
   suForce: suForce,
+  obRefresh: obRefresh,
   notificationsList: function (force) { fetchNotifications(force === true); },
   notificationsTest: notificationsTest,
   notificationsRetention: notificationsRetention,
@@ -12700,6 +12892,21 @@ public actor LocalWebConsoleServer {
             // The facade audits the force before arming it.
             return try json(await facade.sparkleUpdateForceInstall())
 
+        case ConsoleRoute.onboardingStatus:
+            // GET: the first-run card and the native window share this payload.
+            // An unassembled context answers `available: false`, never an
+            // invented identity or tier.
+            return try json(await facade.onboardingStatus())
+
+        case ConsoleRoute.onboardingQR:
+            // GET: the same strict pairing URI the native window shows, drawn
+            // as a PNG. No credential rides the URI; it names the node.
+            let size = Self.clampedPixelSize(request.queryValue("size"))
+            guard let asset = await facade.onboardingQR(pixelSize: size) else {
+                throw WEBConsoleError.onboardingUnavailable("配对二维码尚未就绪 / the pairing QR is not ready yet")
+            }
+            return response(asset.png, type: "image/png", status: 200, length: asset.png.count)
+
         case ConsoleRoute.privacyAuthorize:
             // The one console-only privacy route: it raises the TCC dialog, which no
             // tool path may do. The reply is the state macOS settled on, plus the
@@ -13746,6 +13953,9 @@ public actor LocalWebConsoleServer {
             // The signed-update card is a cached read; check, policy and force
             // stay POST-only because each changes updater state.
             ConsoleRoute.sparkleStatus,
+            // The first-run card and its QR are cached reads; completing the
+            // first run stays a POST-only owner action.
+            ConsoleRoute.onboardingStatus, ConsoleRoute.onboardingQR,
             // The discovery card is the one capability read a navigation could legitimately
             // want, and it costs a cached answer. `/scan` stays POST-only: it waits.
             ConsoleRoute.discoveryCapabilities
@@ -13768,6 +13978,7 @@ public actor LocalWebConsoleServer {
             ConsoleRoute.papCapabilities, ConsoleRoute.papStatus,
             ConsoleRoute.runtimeStatus,
             ConsoleRoute.sparkleStatus,
+            ConsoleRoute.onboardingStatus, ConsoleRoute.onboardingQR,
             ConsoleRoute.discoveryCapabilities
         ]
         if path.hasPrefix(ConsoleRoute.toolPrefix) { return "POST" }

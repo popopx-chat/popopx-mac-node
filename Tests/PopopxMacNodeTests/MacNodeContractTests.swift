@@ -301,8 +301,10 @@ final class MacNodeContractTests: XCTestCase {
         // (`/api/runtime/status` GET; `/api/runtime/cancel` and
         // `/api/runtime/solo` POST-only, console-only), and the signed-update
         // surface adds four (`/api/update/sparkle/status` GET; `check`,
-        // `policy` and `force` POST-only, console-only).
-        XCTAssertEqual(routes.count, 72)
+        // `policy` and `force` POST-only, console-only), and the first-run
+        // onboarding adds two readable GETs (`/api/onboarding/status`,
+        // `/api/onboarding/qr.png`).
+        XCTAssertEqual(routes.count, 74)
         for route in routes {
             XCTAssertTrue(route.hasPrefix("/"), route)
             XCTAssertFalse(route.contains(".."), route)
@@ -1771,7 +1773,7 @@ final class MacNodeContractTests: XCTestCase {
         let english = try ReadmeProbe(url: root.appendingPathComponent("README.md"))
         let chinese = try ReadmeProbe(url: root.appendingPathComponent("README.zh-CN.md"))
 
-        XCTAssertEqual(english.levelTwoCount, 12, "the document has twelve top-level sections (P3 added the Edge Compute Mesh section)")
+        XCTAssertEqual(english.levelTwoCount, 13, "the document has thirteen top-level sections (P3 added the Edge Compute Mesh section, and Request E added the out-of-the-box first-run guide)")
         XCTAssertEqual(english.levelTwoCount, chinese.levelTwoCount, "one README gained or lost a section")
         XCTAssertEqual(english.levelThreeCount, 12, "one build guide, the daemon install guide, the optional-model note, the schedule-boundary note, plus eight self-audit checks")
         XCTAssertEqual(english.levelThreeCount, chinese.levelThreeCount, "the audit guide no longer mirrors")

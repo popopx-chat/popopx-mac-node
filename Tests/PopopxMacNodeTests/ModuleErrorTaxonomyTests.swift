@@ -385,6 +385,7 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
         "Sources/PopopxMacNode/Models/MacNodeModels.swift::NodeFailure",
         "Sources/PopopxMacNode/Models/MacNodeModels.swift::MeshSurfaceFailure",
         "Sources/PopopxMacNode/Notifications/NodeNotificationModels.swift::NotificationError",
+        "Sources/PopopxMacNode/Onboarding/OutOfTheBoxOnboarding.swift::OnboardingError",
         "Sources/PopopxMacNode/Operations/ModelExperience.swift::ModelPullError",
         "Sources/PopopxMacNode/PAP/PAPProtocol.swift::PAPValidationError",
         "Sources/PopopxMacNode/PAP/PAPProtocol.swift::PAPSurfaceFailure",
