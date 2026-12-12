@@ -52,6 +52,7 @@
 | 哨兵 Webhook 密钥托管 | **L3** | `sentinel.webhookSecret` 迁移进 Keychain（写后读回验证成功才清空文档值；volatile/未打包运行保留文档值，回滚安全）；签名解析顺序 文档值 → Keychain | **源码确认 + 测试确认**（`SentinelWebhookSecretTests`，含本地回环 HMAC 端到端） |
 | 取消语义（四相 + 硬升级） | **L3** | `Shell` SIGTERM → 宽限 → SIGKILL，退出状态分相；运行时四相 `cancellation_requested / execution_stopping / execution_terminated / cancellation_failed`；Ollama/MLX 进程内推理不可物理中断时 `engineMayKeepRunning = true` 如实上报 | **源码确认 + 测试确认**（`EngineCancellationTests`） |
 | 控制台运行时状态视图 | **L3** | 「统一执行运行时」卡：taskID、engine·action、可信 deviceID、origin、state、审批计数、取消真实相位、运行槽位与审计计数；数据全部来自 `/api/runtime/status`，逐任务 CPU/内存未采样时如实声明不显示 | **源码确认 + 测试确认**（`RuntimeConsolePanelTests` + `ExecutionRuntimeRoutesTests`） |
+| 签名在线自动更新（Sparkle 2 + Runtime Drain Guard） | **L3（框架已接入；线上发布更新未验证）** | Sparkle 2.10.1 仅链接 App 可执行目标；`SUFeedURL`/`SUPublicEDKey` 构建期注入 Info.plist，Ed25519 验签是唯一更新路径（http、无签名、未配置/不匹配公钥一律拒绝）；`UpdateDrainGuard` 在存在非终态执行任务时强制延迟安装（强制安装需机主显式确认且先写审计，审计不可写则不放行）；检查/下载/验签拒绝/延迟安装事件写入 `SentinelEventCollector`；三档策略 `manual`（默认）/`security_only`/`auto` 持久化于 updates 文档；发布 CI 生成签名 `appcast.xml` + `SHA256SUMS`（私钥缺失时安全跳过并告警）。**真实签名公证发布包的线上更新尚未验证** | **源码确认 + 测试确认**（`SparkleUpdatePolicyTests` + `UpdateDrainGuardTests` + `SparkleUpdateRoutesTests` + `SparkleConsolePanelTests`）；真实远端更新 **仅框架级**，未见证 |
 
 ## 4. 成熟度变更记录
 
@@ -69,3 +70,4 @@
 | 2026-12-12 | 取消语义 | 单层 SIGTERM → **四相 + SIGTERM/宽限/SIGKILL** | `EngineCancellationTests`；推理不可中断时如实标注 |
 | 2026-12-12 | 哨兵 Webhook 密钥 | 明文 settings.json → **Keychain（回滚安全）** | `SentinelWebhookSecretTests` |
 | 2026-12-12 | 控制台运行时视图 | 无 → **L3** | `RuntimeConsolePanelTests`；数据来自 `/api/runtime/status`，无 mock |
+| 2026-12-12 | 签名在线自动更新（Sparkle 2 + Drain Guard） | 无 → **L3（框架已接入；线上发布更新未验证）** | `SparkleUpdatePolicyTests` + `UpdateDrainGuardTests` + `SparkleUpdateRoutesTests` + `SparkleConsolePanelTests`；发布 CI 缺私钥安全跳过；真实签名公证包线上更新未验证 |

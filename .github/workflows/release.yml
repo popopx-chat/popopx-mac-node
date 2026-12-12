@@ -15,10 +15,24 @@ name: Release · POPOPX Mac Node
 #   NOTARY_APPLE_ID                     notarytool 使用的 Apple ID
 #   NOTARY_APP_SPECIFIC_PASSWORD        该 Apple ID 的 app-specific password（不是登录密码）
 #
-# 五个 secret 缺任意一个，工作流在编译前就失败，绝不会发布 ad-hoc 资产。
-# If any secret is missing the workflow fails before packaging; it never publishes
-# an ad-hoc build. The .p12 must contain exactly one Developer ID Application
-# identity for APPLE_TEAM_ID (certificate, private key and its intermediate chain).
+# 可选 secret / Optional secret:
+#   SPARKLE_PRIVATE_ED_KEY              Ed25519 更新私钥（generate_keys 生成的 base64）。只经 stdin
+#                                       ('--ed-key-file -') 喂给 generate_appcast，从不落盘、不出现在
+#                                       日志。缺失时 appcast 步骤以 ::warning:: 安全跳过，发布继续但
+#                                       本版本不携带签名 appcast。
+#
+# 可选仓库 Variable / Optional repository variable:
+#   POPOPX_SU_PUBLIC_ED_KEY              Ed25519 公钥（generate_keys 输出的公钥，可公开）。
+#                                       Settings → Secrets and variables → Actions → Variables。
+#                                       Packaging 步骤将它注入构建，scripts/build_dmg.sh 写入
+#                                       Info.plist 的 SUPublicEDKey；缺失时 Info.plist 不写该键，
+#                                       app 明确拒绝启动更新器。
+#
+# 五个 Apple secret 缺任意一个，工作流在编译前就失败，绝不会发布 ad-hoc 资产。
+# If any Apple secret is missing the workflow fails before packaging; it never
+# publishes an ad-hoc build. The .p12 must contain exactly one Developer ID
+# Application identity for APPLE_TEAM_ID (certificate, private key and its
+# intermediate chain).
 #
 # Copyright (C) 2026 POPOPX Chat
 # SPDX-License-Identifier: AGPL-3.0-only
@@ -62,6 +76,7 @@ jobs:
       zip_sha: ${{ steps.meta.outputs.zip_sha }}
       dmg_size: ${{ steps.meta.outputs.dmg_size }}
       zip_size: ${{ steps.meta.outputs.zip_size }}
+      appcast: ${{ steps.appcast.outputs.generated }}
 
     steps:
       - name: Checkout · 检出代码（含标签）
@@ -225,6 +240,10 @@ jobs:
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          # 构建期注入签名自动更新配置：公钥烘焙进 Info.plist（公钥非机密），
+          # 构建 SHA 写 PopopxBuildSHA 供控制台/菜单栏展示。
+          POPOPX_BUILD_SHA: ${{ github.sha }}
+          POPOPX_SU_PUBLIC_ED_KEY: ${{ vars.POPOPX_SU_PUBLIC_ED_KEY }}
         run: |
           set -euo pipefail
           bash Scripts/build-release.sh \
@@ -265,6 +284,50 @@ jobs:
           echo "DMG ${DMG_SHA} ${DMG_SIZE} bytes"
           echo "ZIP ${ZIP_SHA} ${ZIP_SIZE} bytes"
 
+      # Signs the feed with the Ed25519 release key. The private key is piped
+      # through stdin ('--ed-key-file -') into generate_appcast and never exists
+      # as a file; when the secret is absent the step skips with an explicit
+      # ::warning:: so an unkeyed release still ships (manually installable) but
+      # never pretends an online auto-update path exists.
+      - name: Generate signed appcast · 生成签名 appcast.xml
+        id: appcast
+        env:
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          echo "generated=false" >> "${GITHUB_OUTPUT}"
+          GENERATE_APPCAST=".build/artifacts/sparkle/Sparkle/bin/generate_appcast"
+          if [ ! -x "${GENERATE_APPCAST}" ]; then
+            echo "::error::generate_appcast not found at ${GENERATE_APPCAST}: SwiftPM did not resolve the Sparkle artifact"
+            exit 1
+          fi
+          if [ -z "${SPARKLE_PRIVATE_ED_KEY:-}" ]; then
+            echo "::warning::SPARKLE_PRIVATE_ED_KEY is not configured: skipping appcast signing. This release ships WITHOUT a signed appcast, so online auto-update stays unavailable until a keyed release publishes one. Configure the secret under Settings > Secrets and variables > Actions."
+            exit 0
+          fi
+          FEED_DIR="${RUNNER_TEMP}/appcast-feed"
+          rm -rf "${FEED_DIR}"
+          mkdir -p "${FEED_DIR}"
+          # One archive per version: the ZIP is the feed item. The DMG is the
+          # install path; two archives of the same version would make the feed
+          # ambiguous for Sparkle's update driver.
+          cp "dist/${ZIP_NAME}" "${FEED_DIR}/"
+          printf '%s\n' "${SPARKLE_PRIVATE_ED_KEY}" | \
+            "${GENERATE_APPCAST}" \
+              --ed-key-file - \
+              --download-url-prefix "https://github.com/${REPOSITORY}/releases/download/${RELEASE_TAG}/" \
+              --link "https://github.com/${REPOSITORY}/releases/tag/${RELEASE_TAG}" \
+              "${FEED_DIR}"
+          test -f "${FEED_DIR}/appcast.xml"
+          # Sparkle refuses an unsigned appcast; prove the EdDSA signature landed.
+          grep -q 'sparkle:edSignature=' "${FEED_DIR}/appcast.xml" \
+            || { echo "::error::the generated appcast.xml carries no EdDSA signature"; exit 1; }
+          cp "${FEED_DIR}/appcast.xml" "dist/appcast.xml"
+          echo "generated=true" >> "${GITHUB_OUTPUT}"
+          echo "appcast.xml signed and staged for the release"
+
       - name: Upload artifact · 上传 Actions 构建产物
         uses: actions/upload-artifact@v7
         with:
@@ -273,6 +336,15 @@ jobs:
             dist/${{ env.DMG_NAME }}
             dist/${{ env.ZIP_NAME }}
             dist/${{ env.SUMS_NAME }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload appcast · 上传签名 appcast
+        if: steps.appcast.outputs.generated == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARTIFACT_NAME }}-appcast
+          path: dist/appcast.xml
           if-no-files-found: error
           retention-days: 30
 
@@ -300,9 +372,17 @@ jobs:
           name: ${{ env.ARTIFACT_NAME }}
           path: verify
 
+      - name: Download appcast · 下载签名 appcast
+        if: needs.build-macos.outputs.appcast == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.ARTIFACT_NAME }}-appcast
+          path: verify
+
       - name: Verify · 校验、装订与 Gatekeeper
         env:
           EXPECTED_VERSION: ${{ needs.build-macos.outputs.version }}
+          APPCAST_GENERATED: ${{ needs.build-macos.outputs.appcast }}
         run: |
           set -euo pipefail
           cd verify
@@ -310,6 +390,16 @@ jobs:
           test -f "${ZIP_NAME}"
           test -f "${SUMS_NAME}"
           shasum -a 256 -c "${SUMS_NAME}"
+          if [ "${APPCAST_GENERATED}" = "true" ]; then
+            # The feed must keep its Ed25519 signature across jobs; Sparkle
+            # refuses an unsigned appcast, so a lost signature is a hard failure.
+            test -f appcast.xml
+            grep -q 'sparkle:edSignature=' appcast.xml \
+              || { echo "::error::appcast.xml lost its EdDSA signature between jobs"; exit 1; }
+            echo "appcast.xml: signed (EdDSA signature present)"
+          else
+            echo "appcast.xml: not generated (SPARKLE_PRIVATE_ED_KEY absent); online auto-update unavailable for this release"
+          fi
           xcrun stapler validate "${DMG_NAME}"
 
           MOUNT=""
@@ -401,6 +491,13 @@ jobs:
           name: ${{ env.ARTIFACT_NAME }}
           path: dist
 
+      - name: Download appcast · 下载签名 appcast
+        if: needs.build-macos.outputs.appcast == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.ARTIFACT_NAME }}-appcast
+          path: dist
+
       - name: Verify checksums again · 发布前复验摘要
         run: |
           set -euo pipefail
@@ -411,6 +508,23 @@ jobs:
           # ubuntu-latest 自带 coreutils；不依赖仅随 Perl 提供的 shasum。
           sha256sum -c "${SUMS_NAME}"
 
+      - name: Assemble release file list · 组装发布文件清单
+        id: files
+        run: |
+          set -euo pipefail
+          FILES="dist/${DMG_NAME}"$'\n'"dist/${ZIP_NAME}"$'\n'"dist/${SUMS_NAME}"
+          if [ -f dist/appcast.xml ]; then
+            FILES="${FILES}"$'\n'"dist/appcast.xml"
+            echo "appcast.xml rides along with this release"
+          else
+            echo "no appcast.xml for this release (unsigned feed, SPARKLE_PRIVATE_ED_KEY absent)"
+          fi
+          {
+            echo "files<<EOF"
+            printf '%s\n' "${FILES}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
       - name: Publish GitHub Release · 发布正式 Release
         uses: softprops/action-gh-release@v3
         with:
@@ -420,10 +534,7 @@ jobs:
           prerelease: ${{ contains(needs.build-macos.outputs.version, '-') }}
           fail_on_unmatched_files: true
           generate_release_notes: true
-          files: |
-            dist/${{ env.DMG_NAME }}
-            dist/${{ env.ZIP_NAME }}
-            dist/${{ env.SUMS_NAME }}
+          files: ${{ steps.files.outputs.files }}
           # 这就是本工作流的双语 release 正文模板。action-gh-release@v3 的正式输入名是
           # `body`（仓库源码里并无 `body_template` 输入；写错名字会被 Actions 忽略并产生
           # "Unexpected input(s)" 警告，release 正文会静默丢失）。

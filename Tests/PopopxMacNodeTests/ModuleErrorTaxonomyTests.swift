@@ -272,6 +272,10 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
             ("UpdateTransportError.notHTTPS", UpdateTransportError.notHTTPS("http://x"), .securityViolation),
             ("UpdateTransportError.malformedResponse", UpdateTransportError.malformedResponse, .externalDependency),
             ("UpdateTransportError.tooManyBytes", UpdateTransportError.tooManyBytes(limit: 1), .resourceExhausted),
+            ("SparkleUpdateRefusal.missingFeedURL", SparkleUpdateRefusal.missingFeedURL, .userInput),
+            ("SparkleUpdateRefusal.insecureFeedURL", SparkleUpdateRefusal.insecureFeedURL("http://x"), .securityViolation),
+            ("SparkleUpdateRefusal.missingPublicKey", SparkleUpdateRefusal.missingPublicKey, .userInput),
+            ("SparkleUpdateRefusal.invalidPublicKey", SparkleUpdateRefusal.invalidPublicKey("not 32 bytes"), .userInput),
 
             ("WEBConsoleError.unauthorized", WEBConsoleError.unauthorized, .permission),
             ("WEBConsoleError.rateLimited", WEBConsoleError.rateLimited(retryAfter: 5), .retryable),
@@ -392,6 +396,7 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
         "Sources/PopopxMacNode/Policy/ZeroTrustDecisionPoint.swift::ZeroTrustRefusal",
         "Sources/PopopxMacNode/PrivacyBridges/WorkspaceSandbox.swift::WorkspaceError",
         "Sources/PopopxMacNode/Scheduler/SchedulerRecordLedger.swift::SchedulerRecordLedgerError",
+        "Sources/PopopxMacNode/Updates/SparkleUpdateModels.swift::SparkleUpdateRefusal",
         "Sources/PopopxMacNode/Updates/UpdateModels.swift::Failure",
         "Sources/PopopxMacNode/Updates/UpdateModels.swift::UpdateTransportError",
         "Sources/PopopxMacNode/WebConsole/LocalWebConsoleServer.swift::WEBConsoleError",

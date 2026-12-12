@@ -288,6 +288,10 @@ public actor NodeConsole: NodeConsoleFacade {
     private var principalRegistry: VerifiedPrincipalRegistry?
     /// The single production funnel (post-runtime P0).
     private var executionCoordinator: NodeExecutionCoordinator?
+    /// The signed auto-update surface. Sparkle lives in the app target only;
+    /// the library-facing half (policy, feed validation, drain guard) is what
+    /// the tests exercise.
+    private var sparkleUpdateController: SparkleUpdateController?
     /// P4-10: the boot-built tool registry, kept so the developer surface can
     /// list it and dry-run candidate descriptors. Registration itself stays
     /// in-process; no console verb writes to this catalog.
@@ -423,6 +427,7 @@ public actor NodeConsole: NodeConsoleFacade {
         await assistant?.setLightweight(current.isLightweight)
         await configureCompute(from: current)
         await configureRuntimeGuards()
+        await configureSparkleUpdate(from: current)
         await configurePAP()
         await configureGovernance(from: current)
         await configureExternalIM(from: current)
@@ -1002,6 +1007,101 @@ public actor NodeConsole: NodeConsoleFacade {
                 await self?.recordUpdateAudit(entry)
             }
         )
+    }
+
+    // MARK: Signed auto-update (Sparkle 2)
+
+    /// Builds the one Sparkle controller after the execution runtime exists (the
+    /// drain guard probes it) and reconfigures it in place on every settings
+    /// save. The feed and key resolve from the build environment / Info.plist;
+    /// a missing or non-Ed25519 key leaves the updater unassembled and audited,
+    /// never dialing.
+    private func configureSparkleUpdate(from settings: NodeSettings) async {
+        if sparkleUpdateController == nil {
+            // The controller and its delegate are main-actor isolated (Sparkle
+            // declares SPUUpdaterDelegate as UI-actor); this composition root is
+            // an actor, so construction hops once and every later call awaits.
+            let created = await MainActor.run { () -> SparkleUpdateController in
+                SparkleUpdateController(
+                    probe: { [weak self] in
+                        guard let self else { return .empty }
+                        return await self.executionDrainSnapshot()
+                    },
+                    auditSink: { [weak self] event in
+                        guard let self else { return false }
+                        return await self.recordSparkleUpdateAudit(event)
+                    }
+                )
+            }
+            sparkleUpdateController = created
+        }
+        await sparkleUpdateController?.configure(
+            config: SparkleUpdateFeedConfig.resolve(),
+            policy: settings.updateConfig.policy,
+            checkInterval: settings.updateConfig.checkInterval
+        )
+    }
+
+    /// The drain guard's probe: every non-terminal execution task blocks an
+    /// install; `running` and `awaitingApproval` are split out because they are
+    /// the brief's named cases (live inference and permission waits).
+    private func executionDrainSnapshot() async -> UpdateDrainSnapshot {
+        guard let runtime = executionRuntime else { return .empty }
+        var running = 0
+        var awaitingApproval = 0
+        var otherActive = 0
+        var taskIDs: [String] = []
+        for record in await runtime.activeRecords() {
+            switch record.state {
+            case .running: running += 1
+            case .awaitingApproval: awaitingApproval += 1
+            default: otherActive += 1
+            }
+            if taskIDs.count < 12 { taskIDs.append(record.id) }
+        }
+        return UpdateDrainSnapshot(
+            running: running,
+            awaitingApproval: awaitingApproval,
+            otherActive: otherActive,
+            taskIDs: taskIDs
+        )
+    }
+
+    /// One signed-update event, written twice: into the sentinel audit ledger
+    /// (the source of truth; `false` here is what fails a release/force closed)
+    /// and onto the console event feed for the live card. A ledger that cannot
+    /// be written answers `false` instead of pretending the event landed.
+    private func recordSparkleUpdateAudit(_ event: SparkleUpdateAuditEvent) async -> Bool {
+        guard let sentinel = executionSentinel else { return false }
+        do {
+            _ = try await sentinel.record(SentinelEvent(
+                at: Date(),
+                kind: event.kind.rawValue,
+                severity: event.severity,
+                subject: "signed-auto-update",
+                detail: event.detail,
+                evidence: event.evidence
+            ))
+        } catch {
+            return false
+        }
+        let level: EventLevel
+        switch event.severity {
+        case .info: level = .info
+        case .notice: level = .notice
+        case .warning: level = .warning
+        case .critical: level = .error
+        }
+        await hub.publish(
+            .update,
+            event.detail,
+            level: level,
+            payload: [
+                "kind": .string(event.kind.rawValue),
+                "severity": .string(event.severity.rawValue)
+            ]
+        )
+        return true
     }
 
     /// The aggregator gets its own scope roots (home and the node tree), its own
@@ -4159,6 +4259,12 @@ public actor NodeConsole: NodeConsoleFacade {
         merged.delistd = existing.delistd
         merged.cctvql = existing.cctvql
         merged.externalIM = existing.externalIM
+        // The signed-update card owns the policy. The settings form still owns
+        // the legacy manifest fields, so only the policy is carried over — a
+        // tab opened before a policy change must not roll it back.
+        var updates = merged.updates ?? existing.updates ?? UpdateConfig.disabled
+        updates.policy = existing.updateConfig.policy
+        merged.updates = updates
         merged = Self.synchronisingMCPTier(merged)
         let stored = await settings.apply(merged)
         // The bridges read their switches, directories and timezone out of the same
@@ -4176,6 +4282,7 @@ public actor NodeConsole: NodeConsoleFacade {
         await configureCompute(from: stored)
         await configureGovernance(from: stored)
         await configureExternalIM(from: stored)
+        await configureSparkleUpdate(from: stored)
         await hub.publish(
             .settings,
             "配置已保存（修订 \(stored.revision)）/ settings saved",
@@ -6080,6 +6187,45 @@ public actor NodeConsole: NodeConsoleFacade {
         return ExecutionRuntimeSoloReport(report)
     }
 
+    // MARK: NodeConsoleFacade — signed auto-update (Sparkle 2)
+
+    /// Every answer below comes from the one Sparkle controller built after the
+    /// execution runtime. With no controller the honest answer is `.absent`.
+    public func sparkleUpdateStatus() async -> SparkleUpdateStatus {
+        guard let sparkleUpdateController else { return .absent }
+        return await sparkleUpdateController.status()
+    }
+
+    public func sparkleUpdateCheck() async -> SparkleUpdateStatus {
+        guard let sparkleUpdateController else { return .absent }
+        return await sparkleUpdateController.check()
+    }
+
+    /// The policy is card-owned: it is written straight to `settings.json`
+    /// (the same document the settings form saves) and reapplied to the live
+    /// updater. The console's settings save merges the stored policy back in,
+    /// so the two writers cannot disagree.
+    public func sparkleUpdateSetPolicy(_ policy: UpdatePolicy) async -> SparkleUpdateStatus {
+        guard let sparkleUpdateController else { return .absent }
+        let current = await settings.current()
+        var config = current.updateConfig
+        config.policy = policy
+        let stored = await settings.apply(current.withUpdates(config))
+        await configureSparkleUpdate(from: stored)
+        await hub.publish(
+            .update,
+            "自动更新策略 · \(policy.rawValue)",
+            level: .success,
+            payload: ["policy": .string(policy.rawValue)]
+        )
+        return await sparkleUpdateController.status()
+    }
+
+    public func sparkleUpdateForceInstall() async -> SparkleUpdateStatus {
+        guard let sparkleUpdateController else { return .absent }
+        return await sparkleUpdateController.forceInstall()
+    }
+
     private static func meshSurfaceFailure(_ error: Error) -> MeshSurfaceFailure {
         let category = (error as? any NodeStructuredError)?.category ?? .nonRetryable
         return .refused("\(error)", category: category)
@@ -6134,6 +6280,9 @@ final class AssistantLiveSentinelProvider: HomeSentinelEntityProviding, @uncheck
 @MainActor
 final class NodeModel: ObservableObject {
     @Published var snapshot: ConsoleSnapshot?
+    /// The signed-update card for the menu bar. Polled with the snapshot; a
+    /// node whose composition root has no Sparkle controller answers `.absent`.
+    @Published var sparkleUpdate: SparkleUpdateStatus?
     @Published var consoleURL: String = ""
     @Published var isRunning = false
     @Published var lastError: String?
@@ -6271,6 +6420,9 @@ final class NodeModel: ObservableObject {
             guard let snapshot = await console?.snapshot() else { return }
             self.snapshot = snapshot
             self.loginItemEnabled = Self.loginItemRegistered
+            if let status = await console?.sparkleUpdateStatus() {
+                self.sparkleUpdate = status
+            }
         }
     }
 
@@ -6283,6 +6435,7 @@ final class NodeModel: ObservableObject {
                 guard let self, let console = self.console else { return }
                 let snapshot = await console.snapshot()
                 self.snapshot = snapshot
+                self.sparkleUpdate = await console.sparkleUpdateStatus()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
@@ -6419,6 +6572,34 @@ final class NodeModel: ObservableObject {
     func startInstall() {
         Task {
             await console?.startInstall()
+            refreshNow()
+        }
+    }
+
+    // MARK: Signed auto-update (Sparkle 2)
+
+    func checkSparkleUpdate() {
+        Task {
+            if let status = await console?.sparkleUpdateCheck() {
+                sparkleUpdate = status
+            }
+            refreshNow()
+        }
+    }
+
+    func setSparklePolicy(_ policy: UpdatePolicy) {
+        Task {
+            if let status = await console?.sparkleUpdateSetPolicy(policy) {
+                sparkleUpdate = status
+            }
+        }
+    }
+
+    func forceSparkleInstall() {
+        Task {
+            if let status = await console?.sparkleUpdateForceInstall() {
+                sparkleUpdate = status
+            }
             refreshNow()
         }
     }
@@ -7251,6 +7432,34 @@ struct MenuBarContent: View {
         )
     }
 
+    /// One line of truth for the signed-update section: a refusal outranks
+    /// everything, then an in-flight check, then a drain deferral, then the
+    /// last cycle's outcome.
+    private func sparkleStatusLine(_ status: SparkleUpdateStatus) -> String {
+        if let refusal = status.refusal {
+            return label("不可用 · \(refusal)", "Unavailable · \(refusal)")
+        }
+        if status.checking {
+            return label("检查中…", "Checking…")
+        }
+        if status.installDeferred {
+            return label(
+                "安装已推迟 · \(status.activeTasks) 个活跃任务",
+                "Install deferred · \(status.activeTasks) active task(s)"
+            )
+        }
+        if let pending = status.pendingVersion {
+            return label("发现 \(pending)，待安装", "Found \(pending), pending install")
+        }
+        if let error = status.lastError {
+            return label("错误 · \(error)", "Error · \(error)")
+        }
+        if let outcome = status.lastOutcome {
+            return label("上次检查 · \(outcome)", "Last check · \(outcome)")
+        }
+        return label("尚未检查", "Not checked yet")
+    }
+
     /// The quick-approval strip. The receipt is minted inside the node by
     /// `assistantDecision`; this view only sends the id and a verb, exactly like
     /// the console's own click.
@@ -7403,6 +7612,45 @@ struct MenuBarContent: View {
 
             if let card = model.snapshot?.model {
                 modelCenterRow(card)
+            }
+
+            if let su = model.sparkleUpdate {
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(
+                        label(
+                            "签名自动更新 · v\(su.currentVersion) (\(su.buildSHA))",
+                            "Signed auto-update · v\(su.currentVersion) (\(su.buildSHA))"
+                        ),
+                        systemImage: "arrow.triangle.2.circlepath"
+                    )
+                    .font(.caption)
+                    Text(sparkleStatusLine(su))
+                        .font(.caption2)
+                        .foregroundStyle(su.installDeferred ? Color.orange : Color.secondary)
+                        .lineLimit(2)
+                    HStack(spacing: 6) {
+                        Button(label("检查更新", "Check for Updates")) {
+                            model.checkSparkleUpdate()
+                        }
+                        .disabled(!su.configured)
+                        Picker(label("更新策略", "Update Policy"), selection: Binding(
+                            get: { UpdatePolicy(rawValue: su.policy) ?? .manual },
+                            set: { model.setSparklePolicy($0) }
+                        )) {
+                            Text(label("手动", "Manual")).tag(UpdatePolicy.manual)
+                            Text(label("仅安全补丁", "Security only")).tag(UpdatePolicy.securityOnly)
+                            Text(label("自动", "Automatic")).tag(UpdatePolicy.auto)
+                        }
+                        .labelsHidden()
+                        if su.installDeferred {
+                            Button(label("强制安装", "Force Install")) {
+                                model.forceSparkleInstall()
+                            }
+                        }
+                    }
+                    .controlSize(.small)
+                }
             }
 
             Divider()
