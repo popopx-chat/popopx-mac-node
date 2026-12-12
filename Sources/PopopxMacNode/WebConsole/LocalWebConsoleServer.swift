@@ -2291,6 +2291,32 @@ input:focus,select:focus,textarea:focus{
     <p class="field__note" data-i18n="opWatchNote"></p>
   </div>
 
+  <div class="panel" data-ppx-style="margin-top:12px">
+    <div class="panel__head">
+      <h3 data-i18n="rtTitle"></h3>
+      <span class="tag" id="rt-badge">—</span>
+    </div>
+    <p class="panel__sub" data-i18n="rtDesc"></p>
+    <div class="grid grid--stats" id="rt-stats"></div>
+    <p class="field__note" id="rt-warning" hidden></p>
+    <hr class="hair">
+    <div class="panel__head">
+      <h3 data-i18n="rtTasksTitle"></h3>
+      <span class="tag" id="rt-active-count">—</span>
+    </div>
+    <div class="list" id="rt-tasks"></div>
+    <div class="btn-row">
+      <button class="btn btn--tiny" data-ppx-click="PPX.rtRefresh()" data-i18n="rtRefresh"></button>
+    </div>
+    <hr class="hair">
+    <div class="panel__head">
+      <h3 data-i18n="rtRecentTitle"></h3>
+      <span class="tag" id="rt-recent-count">—</span>
+    </div>
+    <div class="list" id="rt-recent"></div>
+    <p class="field__note" data-i18n="rtNote"></p>
+  </div>
+
   <section class="panel" data-ppx-style="margin-top:12px">
     <div class="panel__head">
       <h3 data-i18n="ntTitle"></h3>
@@ -2549,7 +2575,11 @@ var ROUTE = {
   engineHistory: "/api/engine/history",
   // The hardware card's one console-only path: the loopback self-check and the
   // on-device benchmark whose report is stamped measured_on_device.
-  hardwareBenchControl: "/api/hardware/bench"
+  hardwareBenchControl: "/api/hardware/bench",
+  // The unified execution runtime's own surface: one read plus the console's
+  // cancel path. Solo planning stays on the phone side; this page watches.
+  runtimeStatus: "/api/runtime/status",
+  runtimeCancel: "/api/runtime/cancel"
 };
 
 var LEVEL_GLYPH = { debug: "·", info: "›", notice: "•", success: "✓", warning: "!", error: "✕" };
@@ -3596,6 +3626,53 @@ var I18N = {
   opWatchNote: { zh: "LaunchAgent 使用固定回环参数；异常退出按指数退避重启，告警 30 分钟内去重并推送到手机。", en: "The LaunchAgent uses fixed loopback argv; unexpected exits restart with exponential backoff, and alerts are deduped for 30 minutes and pushed to the phone." },
   opWatchInstalled: { zh: "已安装", en: "installed" },
   opWatchAbsent: { zh: "未安装", en: "not installed" },
+  rtTitle: { zh: "统一执行运行时", en: "Unified execution runtime" },
+  rtDesc: { zh: "手机、本机控制台、Agent 与 PAP 的每一次引擎执行都汇入这里；可信设备、零信任裁决、审批与取消状态均按运行时的真实上报呈现。", en: "Every engine execution funnelled from the phone, this console, agents and PAP lands here; verified devices, zero-trust decisions, approvals and cancel state are shown exactly as the runtime reports them." },
+  rtRefresh: { zh: "刷新运行状态", en: "Refresh runtime status" },
+  rtStatActive: { zh: "活动任务", en: "Active tasks" },
+  rtStatActiveNote: { zh: "尚未到达终态", en: "not terminal yet" },
+  rtStatRunning: { zh: "运行中", en: "Running" },
+  rtStatRunningNote: { zh: "占用的引擎槽位", en: "engine slots in use" },
+  rtStatApproval: { zh: "待审批", en: "Awaiting approval" },
+  rtStatApprovalNote: { zh: "审批卡在手机侧完成", en: "approval cards wait on the phone" },
+  rtStatDenied: { zh: "零信任拒绝", en: "Zero-trust refusals" },
+  rtStatDeniedNote: { zh: "决策点拒绝次数", en: "refusals by the decision point" },
+  rtStatSessions: { zh: "可信会话", en: "Verified sessions" },
+  rtStatSessionsNote: { zh: "已验证设备会话", en: "verified device sessions" },
+  rtStatAudit: { zh: "审计事件", en: "Sentinel events" },
+  rtStatAuditNote: { zh: "结构化安全事件计数", en: "structured security event count" },
+  rtTasksTitle: { zh: "活动任务", en: "Active tasks" },
+  rtTasksEmpty: { zh: "当前没有活动任务", en: "No active task right now" },
+  rtRecentTitle: { zh: "最近终态", en: "Recent terminal" },
+  rtRecentEmpty: { zh: "还没有终态任务", en: "No terminal task yet" },
+  rtNote: { zh: "运行时不对逐任务 CPU 与内存采样，因此这里不显示占用数字；审批在手机侧完成，取消结果按运行时返回的真实相位呈现。", en: "The runtime does not sample per-task CPU or memory, so no usage numbers are shown; approvals happen on the phone, and cancel results show the phase the runtime actually returned." },
+  rtCancel: { zh: "取消", en: "Cancel" },
+  rtUnavailable: { zh: "运行时状态读取失败", en: "Runtime status could not be read" },
+  rtBadgeOff: { zh: "未装配", en: "not assembled" },
+  rtBadgeIdle: { zh: "空闲", en: "idle" },
+  rtBadgeBusy: { zh: "运行中", en: "running" },
+  rtMayKeepRunning: { zh: "底层推理可能仍在运行", en: "the underlying inference may keep running" },
+  rtStateCreated: { zh: "已创建", en: "created" },
+  rtStateQueued: { zh: "排队中", en: "queued" },
+  rtStateAwaitingIdentity: { zh: "待身份验证", en: "awaiting identity" },
+  rtStateAwaitingAuthorization: { zh: "待授权", en: "awaiting authorization" },
+  rtStateAwaitingApproval: { zh: "待审批", en: "awaiting approval" },
+  rtStateReady: { zh: "就绪", en: "ready" },
+  rtStateRunning: { zh: "运行中", en: "running" },
+  rtStateCompleted: { zh: "已完成", en: "completed" },
+  rtStateFailed: { zh: "失败", en: "failed" },
+  rtStateCancelling: { zh: "取消中", en: "cancelling" },
+  rtStateCancelled: { zh: "已取消", en: "cancelled" },
+  rtStateExpired: { zh: "已过期", en: "expired" },
+  rtOriginPhone: { zh: "手机指令", en: "phone command" },
+  rtOriginConsole: { zh: "本机控制台", en: "local console" },
+  rtOriginSolo: { zh: "Solo 计划", en: "solo pipeline" },
+  rtOriginPap: { zh: "PAP 任务", en: "PAP task" },
+  rtOriginAgent: { zh: "Agent 管线", en: "agent pipeline" },
+  rtPhaseRequested: { zh: "取消请求已受理", en: "cancellation requested" },
+  rtPhaseStopping: { zh: "引擎停止中", en: "execution stopping" },
+  rtPhaseTerminated: { zh: "已终止", en: "execution terminated" },
+  rtPhaseFailed: { zh: "取消失败", en: "cancellation failed" },
   cmpTitle: { zh: "计算执行器 · 隔离工作区", en: "Compute executor · isolated workspaces" },
   cmpDesc: { zh: "每个任务一个隔离工作区：令牌即权、任务即焚；没有 shell 与 Process，读取范围不越出工作区。", en: "One isolated workspace per task: the capability token is the only key, and the workspace burns with the task; no shell or Process, and reads never leave the workspace." },
   cmpLangNote: { zh: "本卡片覆盖六种目录（en、zh、zh-Hant 由 zh 派生、pt-BR、ko、ar），其余 15 语种回退英文。", en: "This card covers six catalogs (en, zh, zh-Hant derived from zh, pt-BR, ko, ar); the other 15 languages fall back to English." },
@@ -4094,6 +4171,11 @@ var S = {
   mtReport: null,
   mtError: null,
   mtResetArmed: false,
+  rtLoading: false,
+  rtReport: null,
+  rtError: null,
+  rtPollTimer: null,
+  rtCancelPhase: {},
   ntLoading: false,
   ntReport: null,
   ntError: null,
@@ -9512,6 +9594,174 @@ function opWatch(verb) {
   }).catch(function (error) { fail("opWatchTitle", error); });
 }
 
+/* -------------------------------------------- unified execution runtime (P0) */
+/* The card renders the runtime's own answer from `/api/runtime/status` and
+   nothing it did not send. Approvals are granted on the phone; per-task CPU
+   and memory are not sampled anywhere in this node, and the note under the
+   list says so instead of painting an estimate. The poll runs only while
+   this step is on screen. */
+function rtStateLabel(state) {
+  if (state === "created") { return t("rtStateCreated"); }
+  if (state === "queued") { return t("rtStateQueued"); }
+  if (state === "awaitingIdentity") { return t("rtStateAwaitingIdentity"); }
+  if (state === "awaitingAuthorization") { return t("rtStateAwaitingAuthorization"); }
+  if (state === "awaitingApproval") { return t("rtStateAwaitingApproval"); }
+  if (state === "ready") { return t("rtStateReady"); }
+  if (state === "running") { return t("rtStateRunning"); }
+  if (state === "completed") { return t("rtStateCompleted"); }
+  if (state === "failed") { return t("rtStateFailed"); }
+  if (state === "cancelling") { return t("rtStateCancelling"); }
+  if (state === "cancelled") { return t("rtStateCancelled"); }
+  if (state === "expired") { return t("rtStateExpired"); }
+  return String(state || "—");
+}
+function rtStateKind(state) {
+  if (state === "completed") { return "ok"; }
+  if (state === "running") { return "accent"; }
+  if (state === "failed" || state === "expired") { return "bad"; }
+  if (state === "awaitingApproval" || state === "awaitingIdentity" || state === "awaitingAuthorization") { return "warn"; }
+  return "off";
+}
+function rtStateDot(state) {
+  if (state === "completed" || state === "running") { return "ok"; }
+  if (state === "failed" || state === "expired") { return "bad"; }
+  return "off";
+}
+function rtOriginLabel(origin) {
+  if (origin === "phone_command") { return t("rtOriginPhone"); }
+  if (origin === "local_console") { return t("rtOriginConsole"); }
+  if (origin === "solo_pipeline") { return t("rtOriginSolo"); }
+  if (origin === "pap_task") { return t("rtOriginPap"); }
+  if (origin === "agent_pipeline") { return t("rtOriginAgent"); }
+  return String(origin || "—");
+}
+function rtPhaseLabel(phase) {
+  if (phase === "cancellation_requested") { return t("rtPhaseRequested"); }
+  if (phase === "execution_stopping") { return t("rtPhaseStopping"); }
+  if (phase === "execution_terminated") { return t("rtPhaseTerminated"); }
+  if (phase === "cancellation_failed") { return t("rtPhaseFailed"); }
+  return String(phase || "—");
+}
+function rtRow(row, withCancel) {
+  var state = String(row.state || ""), taskID = String(row.taskID || "");
+  var cells = [
+    h("span", { cls: "dot dot--" + rtStateDot(state) }),
+    h("span", { cls: "pv-line mono", text: taskID }),
+    h("span", { cls: "pv-line mono", text: String(row.engine || "—") + "." + String(row.action || "—") }),
+    pvTag(rtOriginLabel(String(row.origin || "")), "accent"),
+    pvTag(rtStateLabel(state), rtStateKind(state)),
+    h("span", { cls: "pv-meta mono", text: String(row.deviceID || "—") }),
+    h("span", { cls: "pv-meta", text: withCancel ? (row.startedAt ? pvWhen(row.startedAt) : "") : (row.finishedAt || row.startedAt ? pvWhen(row.finishedAt || row.startedAt) : "") }),
+    h("span", { cls: "pv-meta", text: String(row.detail || "").slice(0, 160) })
+  ];
+  var answered = S.rtCancelPhase[taskID];
+  if (answered) {
+    cells.push(pvTag(rtPhaseLabel(String(answered.phase || "")), answered.engineMayKeepRunning ? "warn" : "off"));
+    if (answered.engineMayKeepRunning) { cells.push(h("span", { cls: "pv-meta", text: t("rtMayKeepRunning") })); }
+  }
+  if (withCancel) {
+    var cancel = h("button", { cls: "btn btn--tiny", type: "button", text: t("rtCancel"), onclick: "PPX.rtCancel(this)" });
+    cancel.setAttribute("data-task", taskID);
+    if (!taskID || state === "cancelling") { cancel.classList.add("is-disabled"); }
+    cells.push(cancel);
+  }
+  return h("div", { cls: "list__row" }, cells);
+}
+function renderRuntime() {
+  var stats = el("rt-stats"), tasksSlot = el("rt-tasks"), recentSlot = el("rt-recent");
+  var badge = el("rt-badge"), warning = el("rt-warning");
+  if (!stats || !tasksSlot || !recentSlot) { return; }
+  if (warning) { clear(warning); warning.hidden = true; }
+  if (S.rtLoading && !S.rtReport) {
+    if (badge) { badge.textContent = t("loadingShort"); badge.className = "tag tag--off"; }
+    return;
+  }
+  clear(stats);
+  clear(tasksSlot);
+  clear(recentSlot);
+  if (S.rtError) {
+    if (badge) { badge.textContent = "—"; badge.className = "tag tag--bad"; }
+    tasksSlot.appendChild(h("div", { cls: "empty" }, h("span", { text: String(S.rtError) })));
+    setText("rt-active-count", "—");
+    setText("rt-recent-count", "—");
+    return;
+  }
+  var report = S.rtReport;
+  if (!report) { return; }
+  var active = report.activeTasks || [], recent = report.recentTerminal || [];
+  var counts = report.stateCounts || {};
+  var decisions = report.decisionCounters || {};
+  var principals = report.principalCounters || {};
+  if (badge) {
+    if (!report.assembled) { badge.textContent = t("rtBadgeOff"); badge.className = "tag tag--bad"; }
+    else if (active.length) { badge.textContent = t("rtBadgeBusy") + " " + String(active.length); badge.className = "tag tag--ok"; }
+    else { badge.textContent = t("rtBadgeIdle"); badge.className = "tag tag--off"; }
+  }
+  if (warning) {
+    if (!report.assembled) {
+      warning.hidden = false;
+      warning.textContent = String(report.note || t("rtBadgeOff"));
+    } else if (report.runtimeWarning) {
+      warning.hidden = false;
+      warning.textContent = String(report.runtimeWarning);
+    }
+  }
+  stats.appendChild(statCard("rtStatActive", String(active.length), t("rtStatActiveNote"), false, true));
+  stats.appendChild(statCard("rtStatRunning", String(Number(counts.running || 0)), t("rtStatRunningNote"), false, true));
+  stats.appendChild(statCard("rtStatApproval", String(Number(counts.awaitingApproval || 0)), t("rtStatApprovalNote"), false, true));
+  stats.appendChild(statCard("rtStatDenied", String(Number(decisions.refused || 0)), t("rtStatDeniedNote"), false, true));
+  stats.appendChild(statCard("rtStatSessions", String(Number(principals.sessions || 0)), t("rtStatSessionsNote"), false, true));
+  stats.appendChild(statCard("rtStatAudit", String(Number(report.sentinelEventCount || 0)), t("rtStatAuditNote"), false, true));
+  setText("rt-active-count", String(active.length));
+  setText("rt-recent-count", String(recent.length));
+  if (!active.length) { tasksSlot.appendChild(emptyState("rtTasksEmpty")); }
+  active.forEach(function (row) { tasksSlot.appendChild(rtRow(row, true)); });
+  if (!recent.length) { recentSlot.appendChild(emptyState("rtRecentEmpty")); }
+  recent.slice(0, 8).forEach(function (row) { recentSlot.appendChild(rtRow(row, false)); });
+}
+function rtLoad(force) {
+  if (S.rtLoading) { return; }
+  if (!force && S.rtReport) { renderRuntime(); return; }
+  S.rtLoading = true;
+  renderRuntime();
+  api(ROUTE.runtimeStatus).then(function (report) {
+    S.rtLoading = false;
+    S.rtReport = report || null;
+    S.rtError = null;
+    renderRuntime();
+  }).catch(function (error) {
+    S.rtLoading = false;
+    S.rtError = error && error.message ? String(error.message) : String(error);
+    renderRuntime();
+  });
+}
+function rtStartPoll() {
+  rtLoad(true);
+  if (!S.rtPollTimer) {
+    S.rtPollTimer = window.setInterval(function () { rtLoad(true); }, 5000);
+  }
+}
+function rtStopPoll() {
+  if (S.rtPollTimer) { window.clearInterval(S.rtPollTimer); S.rtPollTimer = null; }
+}
+function rtRefresh() { rtLoad(true); }
+function rtCancel(button) {
+  var taskID = String((button && button.getAttribute("data-task")) || "");
+  if (!taskID || (button && button.classList.contains("is-disabled"))) { return; }
+  if (button) { button.classList.add("is-disabled"); }
+  api(ROUTE.runtimeCancel, { method: "POST", json: { taskID: taskID } }).then(function (report) {
+    S.rtCancelPhase[taskID] = report || null;
+    var phase = String((report && report.phase) || "");
+    var detail = String((report && report.detail) || "").slice(0, 140);
+    var suffix = report && report.engineMayKeepRunning ? " · " + t("rtMayKeepRunning") : "";
+    toast(phase === "cancellation_failed" ? "err" : "warn", rtPhaseLabel(phase) + (detail ? " · " + detail : "") + suffix);
+    return rtLoad(true);
+  }).catch(function (error) {
+    if (button) { button.classList.remove("is-disabled"); }
+    fail("rtUnavailable", error);
+  });
+}
+
 function renderStep5() {
   ensureForm(S.snap);
   renderHubStats();
@@ -9553,6 +9803,7 @@ function renderStep5() {
   renderGovernance();
   buildGovernanceControls();
   renderOperations();
+  renderRuntime();
   renderSaveBar();
 }
 function renderHubStats() {
@@ -10859,6 +11110,7 @@ var PPX = {
     });
   },
   step: function (number) {
+    rtStopPoll();
     S.step = number;
     S.logStep = 0;
     [1, 2, 3, 4, 5].forEach(function (index) {
@@ -10868,7 +11120,7 @@ var PPX = {
     });
     renderAll();
     if (number === 3) { fetchEngineHistory(true); fetchWorkflows(true); fetchKnowledge(true); fetchMetrics(true); }
-    if (number === 5) { hvPoll(); fetchNotifications(true); fetchBackupSnapshots(true); }
+    if (number === 5) { hvPoll(); fetchNotifications(true); fetchBackupSnapshots(true); rtStartPoll(); }
   },
   retry: function () {
     if (S.esTimer) { window.clearTimeout(S.esTimer); S.esTimer = null; }
@@ -10900,6 +11152,8 @@ var PPX = {
   metricsStatus: function (force) { fetchMetrics(force === true); },
   metricsCopy: metricsCopy,
   metricsReset: metricsReset,
+  rtRefresh: rtRefresh,
+  rtCancel: rtCancel,
   notificationsList: function (force) { fetchNotifications(force === true); },
   notificationsTest: notificationsTest,
   notificationsRetention: notificationsRetention,
@@ -12167,6 +12421,28 @@ public actor LocalWebConsoleServer {
                 throw Self.papError(error)
             }
 
+        case ConsoleRoute.runtimeStatus:
+            // GET: the unified runtime's own snapshot. A node without the
+            // assembled runtime answers `assembled: false` — the card renders
+            // 「未装配」 rather than an invented task list.
+            return try json(await facade.executionRuntimeStatus())
+
+        case ConsoleRoute.runtimeCancel:
+            // Console-only, keyed by the runtime task id every funnelled entry
+            // point reports. The answer carries the honest phase and whether
+            // the engine may keep running.
+            let body: WEBRuntimeCancelRequest = try decode(WEBRuntimeCancelRequest.self, from: request)
+            return try json(await facade.executionRuntimeCancel(
+                taskID: body.taskID,
+                reason: body.reason ?? ""
+            ))
+
+        case ConsoleRoute.runtimeSolo:
+            // Console-only: runs a real multi-step solo plan. A POST because it
+            // reaches real engines and writes workspace files.
+            let body: WEBRuntimeSoloRequest = try decode(WEBRuntimeSoloRequest.self, from: request)
+            return try json(await facade.executionRuntimeSolo(plan: body.plan))
+
         case ConsoleRoute.privacyAuthorize:
             // The one console-only privacy route: it raises the TCC dialog, which no
             // tool path may do. The reply is the state macOS settled on, plus the
@@ -13207,6 +13483,9 @@ public actor LocalWebConsoleServer {
             // The PAP capability and status cards are cached reads; task
             // reception and registration stay POST-only.
             ConsoleRoute.papCapabilities, ConsoleRoute.papStatus,
+            // The unified runtime status card is a read; cancel and solo stay
+            // POST-only because both spend runtime state.
+            ConsoleRoute.runtimeStatus,
             // The discovery card is the one capability read a navigation could legitimately
             // want, and it costs a cached answer. `/scan` stays POST-only: it waits.
             ConsoleRoute.discoveryCapabilities
@@ -13227,6 +13506,7 @@ public actor LocalWebConsoleServer {
             ConsoleRoute.index, ConsoleRoute.snapshot, ConsoleRoute.events,
             ConsoleRoute.pairingQR, ConsoleRoute.health, ConsoleRoute.meshStatus,
             ConsoleRoute.papCapabilities, ConsoleRoute.papStatus,
+            ConsoleRoute.runtimeStatus,
             ConsoleRoute.discoveryCapabilities
         ]
         if path.hasPrefix(ConsoleRoute.toolPrefix) { return "POST" }
@@ -13539,6 +13819,17 @@ public actor LocalWebConsoleServer {
     /// `POST /api/update/decision` — only the two owner verbs. `check` takes no
     /// body: there is nothing for the page to choose.
     struct WEBUpdateDecisionRequest: Codable { let verb: String }
+
+    /// `POST /api/runtime/cancel` — the runtime task id plus an optional note
+    /// that is kept as the cancellation reason.
+    struct WEBRuntimeCancelRequest: Codable {
+        let taskID: String
+        let reason: String?
+    }
+
+    /// `POST /api/runtime/solo` — the natural-language plan. The planner and
+    /// the pipeline validate it; the route only carries it.
+    struct WEBRuntimeSoloRequest: Codable { let plan: String }
 
     /// `POST /api/godseye/control` — one card action. The verb is checked against
     /// the bridge's own list here and again inside `control`, so an unknown action

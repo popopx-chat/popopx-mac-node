@@ -1,7 +1,7 @@
 # FEATURE_MATURITY — 功能成熟度矩阵（Sprint 0 基线）
 
-- 日期：2026-12-11
-- 基线：`main` @ `581a6c9`，`swift test` 1301 / 0 failures（本机实测）
+- 日期：2026-12-12
+- 基线：`main` @ `5ad9559`（tag `v1.0.3` 冻结）；本轮工作分支 `feat/runtime-production-wiring`，测试计数以交付报告的全量运行为准
 - 证据标签：**源码确认** / **测试确认** / **仅文档**
 - 成熟度分级（本文档统一口径）：
   - **L4 真实外部联调**：有真实外部组件（真机/真守护进程/真模型/真媒体工具）参与的成功记录。
@@ -43,11 +43,15 @@
 | Web Console（18920） | **L3** | Token/CSRF/Host/Origin/节流/CSP nonce；SSE 事件流；`ConsoleCSPNonceTests` 等 | **源码确认 + 测试确认** |
 | 手机配对与命令桥（SMP/5225） | **L3** | 白名单设备准入；一次性 15 分钟邀请；`PPXNODE1-…` 签名 | **源码确认 + 测试确认**；真机配对 **仅文档** |
 | PAP v1 Worker | **L3** | 签名/摘要/时间窗/注册 allowlist/内容无关回调；`message_id` 去重与回调 outbox **已持久化**（`AgentJSONLedger`，fail-closed），回调重投不重跑任务 | **源码确认 + 测试确认**（`PAPWorkerTests` + `PAPDurabilityTests` 7 项）；回调语义为 at-least-once，**非 exactly-once** |
-| Agent Task 生命周期 | **L3** | `AgentTaskStore` 10 态 + `AgentApprovalGate` + `EngineScheduler` | **源码确认 + 测试确认** |
-| 统一引擎任务状态机 | **L3（节点级新 Runtime）** | 新增 `ExecutionTaskRuntime` 12 态状态机（含 cancelling/expired）、取消传播+宽限硬取消、截止期、`ENGRenderGate` 准入、重启对账、持久化；**未替换**引擎既有 `AgentTaskStore`/`runRegistered`，两者并存（管线以注入执行器桥接，生产装配未接线） | **源码确认 + 测试确认**（`ExecutionTaskRuntimeTests` 12 项） |
-| 零信任策略决策点（节点级） | **L3（节点级新服务）** | 新增 `ZeroTrustDecisionPoint`：默认拒绝策略、一次性 HMAC 凭证（task+device+operation+resource+expiry+nonce 绑定）、nonce/吊销持久化跨重启、只读账本 fail-closed；`zero_trust_warroom` 水印引擎不变 | **源码确认 + 测试确认**（`ZeroTrustDecisionPointTests` 13 项） |
-| 哨兵结构化事件采集 | **L3（节点级新服务）** | 新增 `SentinelEventCollector`：严重级+kind→动作规则（LOG_ONLY/ALERT/PAUSE_TASK/BLOCK_OPERATION）、写前审计落盘（重启存活）、不可落盘即拒绝返回 | **源码确认 + 测试确认**（`SoloPipelineTests` 内的 collector 用例） |
-| Solo 能力计划解析（只读） | **L3（节点级新服务）** | 新增 `SoloAutopilotPlanner`：JSON 计划解析、能力白名单（5 项）、拒绝绝对路径/`..`/`~`、符号链接解析后工作区包含、受保护根拒绝、≤12 步；`SoloExecutionPipeline` 闭合 计划→身份→授权→逐步骤凭证→哨兵停链 | **源码确认 + 测试确认**（`SoloPipelineTests` 12 项）；步骤执行器为注入面，**未**接真实引擎分发 |
+| Agent Task 生命周期 | **L3** | `AgentTaskStore` 10 态 + `AgentApprovalGate` + `EngineScheduler`；自本轮起 `agentInvoke` 先经统一运行时 submit 再包住 P2 pipeline（单向镜像），`AgentTaskStore` 保留为 P2 内部记录 | **源码确认 + 测试确认** |
+| 统一引擎任务状态机 | **L3（生产已接线）** | `ExecutionTaskRuntime` 12 态状态机；本轮起 `NodeExecutionCoordinator` 为唯一漏斗，手机 `NODE_CMD`、Console invoke/抽屉、HTTP Console、Agent、PAP、Solo 全部经它执行，统一运行时为权威。真机手机 / 真 Mac 对端联调仍**未见证**，不标 L4 | **源码确认 + 测试确认**（`ExecutionTaskRuntimeTests` 12 项 + `NodeExecutionCoordinatorTests`） |
+| 零信任策略决策点（节点级） | **L3（生产已接线）** | `ZeroTrustDecisionPoint`：默认拒绝策略、一次性 HMAC 凭证（task+device+operation+resource+expiry+nonce 绑定）、nonce/吊销持久化跨重启、只读账本 fail-closed；本轮由 `NodeExecutionCoordinator` 在每次引擎执行前调用；`zero_trust_warroom` 水印引擎语义不变 | **源码确认 + 测试确认**（`ZeroTrustDecisionPointTests` 13 项） |
+| 哨兵结构化事件采集 | **L3（生产已接线）** | `SentinelEventCollector`：规则匹配**精确 kind 优先、与规则顺序无关**（本轮修复通配吞没）；高风险引擎准入先落 `operation_admitted` 审计行，审计不可写即拒绝执行；锁闭令执行前预检审计账本可写，写失败拒绝触发 | **源码确认 + 测试确认**（`SentinelRulePrecedenceTests` + `NodeExecutionCoordinatorTests` + `SentinelLockdownTests`） |
+| Solo 能力计划解析与生产执行 | **L3（执行器已接真实动作）** | `SoloAutopilotPlanner`（只读解析+能力白名单）+ `SoloExecutionPipeline`（会话身份→授权→逐步骤凭证→哨兵停链）+ `SoloProductionStepExecutor`：工作区真实读取、`solo_autopilot` 脚本/渲染动作、真实 ffmpeg loudnorm、真实 `ditto` 打包；缺工具显式拒绝不伪造成功 | **源码确认 + 测试确认**（`SoloPipelineTests` + `SoloProductionExecutorTests`） |
+| 已验证执行主体（VerifiedExecutionPrincipal） | **L3（生产已接线）** | 注册挑战（Ed25519 验签）→ 会话（TTL、能力集合、撤销即时生效）→ operator 会话（能力上限由组合根明示注入）；Solo 每步复验、协调器逐任务校验；空字符串设备名不再能通过身份门 | **源码确认 + 测试确认**（`VerifiedPrincipalTests`） |
+| 哨兵 Webhook 密钥托管 | **L3** | `sentinel.webhookSecret` 迁移进 Keychain（写后读回验证成功才清空文档值；volatile/未打包运行保留文档值，回滚安全）；签名解析顺序 文档值 → Keychain | **源码确认 + 测试确认**（`SentinelWebhookSecretTests`，含本地回环 HMAC 端到端） |
+| 取消语义（四相 + 硬升级） | **L3** | `Shell` SIGTERM → 宽限 → SIGKILL，退出状态分相；运行时四相 `cancellation_requested / execution_stopping / execution_terminated / cancellation_failed`；Ollama/MLX 进程内推理不可物理中断时 `engineMayKeepRunning = true` 如实上报 | **源码确认 + 测试确认**（`EngineCancellationTests`） |
+| 控制台运行时状态视图 | **L3** | 「统一执行运行时」卡：taskID、engine·action、可信 deviceID、origin、state、审批计数、取消真实相位、运行槽位与审计计数；数据全部来自 `/api/runtime/status`，逐任务 CPU/内存未采样时如实声明不显示 | **源码确认 + 测试确认**（`RuntimeConsolePanelTests` + `ExecutionRuntimeRoutesTests`） |
 
 ## 4. 成熟度变更记录
 
@@ -58,3 +62,10 @@
 | 2026-12-11 | 零信任策略决策点（节点级） | L0 → **L3** | `ZeroTrustDecisionPointTests` 13 项 |
 | 2026-12-11 | 哨兵结构化事件采集 | L0 → **L3** | `SentinelEventCollector` 用例随 `SoloPipelineTests` |
 | 2026-12-11 | Solo 能力计划解析（只读） | L0 → **L3** | `SoloPipelineTests` 12 项；执行器注入面未接生产引擎 |
+| 2026-12-12 | 统一引擎任务状态机 | L3（未接线）→ **L3（生产已接线）** | `NodeExecutionCoordinator` 唯一漏斗 + `ExecutionRuntimeRoutesTests`；真实外部联调仍未见证 |
+| 2026-12-12 | 零信任策略决策点 / 哨兵采集 | L3（未接线）→ **L3（生产已接线）** | 协调器逐任务调用；哨兵精确规则优先 + 审计 fail-closed（`SentinelRulePrecedenceTests`） |
+| 2026-12-12 | Solo 执行器 | 注入面未接生产 → **真实动作** | `SoloProductionStepExecutor` + `SoloProductionExecutorTests` |
+| 2026-12-12 | 已验证执行主体 | L0 → **L3（生产已接线）** | `VerifiedPrincipalTests`；Solo 每步复验、空字符串身份门移除非空即过的弱点 |
+| 2026-12-12 | 取消语义 | 单层 SIGTERM → **四相 + SIGTERM/宽限/SIGKILL** | `EngineCancellationTests`；推理不可中断时如实标注 |
+| 2026-12-12 | 哨兵 Webhook 密钥 | 明文 settings.json → **Keychain（回滚安全）** | `SentinelWebhookSecretTests` |
+| 2026-12-12 | 控制台运行时视图 | 无 → **L3** | `RuntimeConsolePanelTests`；数据来自 `/api/runtime/status`，无 mock |

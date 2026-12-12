@@ -155,6 +155,20 @@ extension TenBusinessEngines {
             approvalAuthorized: authorization != nil
         )
 
+        // ③d Fail closed on an unwritable audit sink. The receipt is the only
+        //     evidence this trigger will leave; a lockdown that cannot be
+        //     recorded must not touch the clipboard or a volume, and it must
+        //     not mint an approval card for steps it could never record. The
+        //     probe rewrites the current rows, so a healthy ledger is
+        //     content-identical after it.
+        guard ENGFiles.writeJSON(readLockdownLedger(limit: 200), to: lockdownLedgerURL) else {
+            return await sentinelRefusal(
+                .auditUnavailable,
+                request: request,
+                cooldownRemaining: cooldownRemaining
+            )
+        }
+
         // ③c The card the owner approves on the phone. Only irreversible steps
         //     are deferred, so a card is minted only when one exists.
         var approvalError: String?
@@ -265,7 +279,7 @@ extension TenBusinessEngines {
         )
         var ledger = readLockdownLedger(limit: 200)
         ledger.append(receipt)
-        _ = ENGFiles.writeJSON(Array(ledger.suffix(200)), to: lockdownLedgerURL)
+        let receiptPersisted = ENGFiles.writeJSON(Array(ledger.suffix(200)), to: lockdownLedgerURL)
         await settings.mutate { document in
             document.sentinel.lastLockAt = startedAt
         }
@@ -292,7 +306,9 @@ extension TenBusinessEngines {
         4. 屏幕 Screen: \(plan.execute.contains(.lockScreen) ? (screenLocked ? "已锁定 locked" : "锁定命令未成功 — CGSession not found on this macOS") : "按设置跳过 skipped by config")\(displaysSlept ? " + 显示器睡眠 displays slept" : "")
         \(deferredLine)
         计时 Timings: \(timings)
-        审计 Receipt appended to ledger/lockdown.json (\(ledger.count) rows).
+        审计 Receipt \(receiptPersisted
+            ? "appended to ledger/lockdown.json (\(ledger.count) rows)."
+            : "COULD NOT BE PERSISTED — the preflight write succeeded but the final write failed; treat this run as evidence-incomplete.")
         """
         let acted = clipboardCleared || screenLocked || !unmounted.isEmpty || displaysSlept
         var metrics: [String: JSONValue] = [
@@ -307,6 +323,7 @@ extension TenBusinessEngines {
             "steps": .int(steps.count),
             "accepted": .bool(true),
             "executed": .bool(acted),
+            "receiptPersisted": .bool(receiptPersisted),
             "caller": .string(request.caller.kind.rawValue),
             "approvalRequired": .bool(plan.needsApproval),
             "deferredActions": .int(plan.deferred.count),
@@ -393,7 +410,7 @@ extension TenBusinessEngines {
         let volumes = await sentinelUnmountTargets(configured: [])
         let ledger = readLockdownLedger(limit: 5)
         let webhookConfigured = !document.sentinel.webhookURL.isEmpty
-        let signed = webhookConfigured && !document.sentinel.webhookSecret.isEmpty
+        let signed = webhookConfigured && !resolvedWebhookSecret(document.sentinel).isEmpty
         let cooldownRemaining = Self.sentinelCooldownRemaining(
             lastLockAt: document.sentinel.lastLockAt,
             cooldownSeconds: document.sentinel.cooldownSeconds
@@ -440,6 +457,15 @@ extension TenBusinessEngines {
                 "modelInvolved": .bool(false)
             ]
         )
+    }
+
+    /// The effective webhook signing secret. A value still present in the
+    /// settings document wins (rollback, un-migrated install, or a bare run);
+    /// otherwise the store fills in what migration moved into the Keychain.
+    /// An empty result is honest: the webhook is sent marked `unsigned`.
+    func resolvedWebhookSecret(_ config: SentinelConfig) -> String {
+        if !config.webhookSecret.isEmpty { return config.webhookSecret }
+        return sentinelSecrets?.secret(for: SentinelWebhookSecret.reference) ?? ""
     }
 
     /// Volumes to unmount: exactly the configured ones when given, otherwise any
@@ -543,12 +569,13 @@ extension TenBusinessEngines {
             return (nil, nil, "payload encoding failed", 0)
         }
         var headers = ["X-PPX-Timestamp": String(timestamp)]
-        if config.webhookSecret.isEmpty {
+        let secret = resolvedWebhookSecret(config)
+        if secret.isEmpty {
             headers["X-PPX-Signature"] = "unsigned"
         } else {
             let mac = HMAC<SHA256>.authenticationCode(
                 for: Data("\(timestamp).\(Digest.sha256Hex(body))".utf8),
-                using: SymmetricKey(data: Data(config.webhookSecret.utf8))
+                using: SymmetricKey(data: Data(secret.utf8))
             )
             headers["X-PPX-Signature"] = "t=\(timestamp),v1=" + mac.map { String(format: "%02x", $0) }.joined()
         }

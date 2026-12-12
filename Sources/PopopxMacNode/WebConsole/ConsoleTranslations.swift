@@ -1047,6 +1047,53 @@ opWatchIdle	Nenhuma verificação registrada ainda
 opWatchNote	O LaunchAgent usa argv fixos de loopback; saídas inesperadas reiniciam com backoff exponencial, e os alertas são deduplicados por 30 minutos e enviados ao celular.
 opWatchInstalled	instalado
 opWatchAbsent	não instalado
+rtTitle	Runtime de execução unificado
+rtDesc	Toda execução de motor vinda do telefone, deste console, dos agentes e do PAP converge aqui; dispositivos verificados, decisões de confiança zero, aprovações e estado de cancelamento aparecem exatamente como o runtime os reporta.
+rtRefresh	Atualizar o estado do runtime
+rtStatActive	Tarefas ativas
+rtStatActiveNote	ainda não terminais
+rtStatRunning	Em execução
+rtStatRunningNote	vagas de motor em uso
+rtStatApproval	Aguardando aprovação
+rtStatApprovalNote	cartões de aprovação no telefone
+rtStatDenied	Recusas de confiança zero
+rtStatDeniedNote	recusas do ponto de decisão
+rtStatSessions	Sessões verificadas
+rtStatSessionsNote	sessões de dispositivos verificados
+rtStatAudit	Eventos de auditoria
+rtStatAuditNote	eventos de segurança estruturados
+rtTasksTitle	Tarefas ativas
+rtTasksEmpty	Nenhuma tarefa ativa agora
+rtRecentTitle	Terminais recentes
+rtRecentEmpty	Nenhuma tarefa terminal ainda
+rtNote	O runtime não coleta amostras de CPU e memória por tarefa, então nenhum número de uso aparece aqui; as aprovações acontecem no telefone e o resultado do cancelamento mostra a fase que o runtime realmente retornou.
+rtCancel	Cancelar
+rtUnavailable	Não foi possível ler o estado do runtime
+rtBadgeOff	não montado
+rtBadgeIdle	ocioso
+rtBadgeBusy	em execução
+rtMayKeepRunning	a inferência subjacente pode continuar rodando
+rtStateCreated	criada
+rtStateQueued	na fila
+rtStateAwaitingIdentity	aguardando identidade
+rtStateAwaitingAuthorization	aguardando autorização
+rtStateAwaitingApproval	aguardando aprovação
+rtStateReady	pronta
+rtStateRunning	em execução
+rtStateCompleted	concluída
+rtStateFailed	falhou
+rtStateCancelling	cancelando
+rtStateCancelled	cancelada
+rtStateExpired	expirada
+rtOriginPhone	comando do telefone
+rtOriginConsole	console local
+rtOriginSolo	plano solo
+rtOriginPap	tarefa PAP
+rtOriginAgent	pipeline de agentes
+rtPhaseRequested	cancelamento solicitado
+rtPhaseStopping	execução parando
+rtPhaseTerminated	execução terminada
+rtPhaseFailed	falha no cancelamento
 cmpTitle	Executor de computação · espaços isolados
 cmpDesc	Um espaço de trabalho isolado por tarefa: o token de capacidade é a única chave e o espaço é destruído com a tarefa; sem shell nem Process, e as leituras nunca saem do espaço.
 cmpLangNote	Este cartão cobre seis catálogos (en, zh, zh-Hant derivado do zh, pt-BR, ko, ar); os outros 15 idiomas recorrem ao inglês.
@@ -2375,6 +2422,53 @@ opWatchIdle	아직 기록된 점검 없음
 opWatchNote	LaunchAgent는 고정된 루프백 argv를 사용합니다. 예기치 않은 종료는 지수 백오프로 재시작하며, 알림은 30분간 중복 제거되어 휴대폰으로 전송됩니다.
 opWatchInstalled	설치됨
 opWatchAbsent	설치 안 됨
+rtTitle	통합 실행 런타임
+rtDesc	휴대폰, 이 콘솔, 에이전트, PAP에서 들어온 모든 엔진 실행이 이곳에 모입니다. 검증된 기기, 제로 트러스트 결정, 승인과 취소 상태를 런타임이 실제로 보고한 그대로 보여 줍니다.
+rtRefresh	런타임 상태 새로 고침
+rtStatActive	활성 작업
+rtStatActiveNote	아직 종료되지 않음
+rtStatRunning	실행 중
+rtStatRunningNote	사용 중인 엔진 슬롯
+rtStatApproval	승인 대기
+rtStatApprovalNote	휴대폰에서 기다리는 승인 카드
+rtStatDenied	제로 트러스트 거부
+rtStatDeniedNote	결정 지점의 거부 횟수
+rtStatSessions	검증된 세션
+rtStatSessionsNote	검증된 기기 세션
+rtStatAudit	감사 이벤트
+rtStatAuditNote	구조화된 보안 이벤트 수
+rtTasksTitle	활성 작업
+rtTasksEmpty	지금 활성 작업이 없습니다
+rtRecentTitle	최근 종료
+rtRecentEmpty	아직 종료된 작업이 없습니다
+rtNote	런타임은 작업별 CPU와 메모리를 샘플링하지 않으므로 여기에 사용량 숫자가 표시되지 않습니다. 승인은 휴대폰에서 이루어지고, 취소 결과는 런타임이 실제로 반환한 단계를 보여 줍니다.
+rtCancel	취소
+rtUnavailable	런타임 상태를 읽지 못했습니다
+rtBadgeOff	미탑재
+rtBadgeIdle	유휴
+rtBadgeBusy	실행 중
+rtMayKeepRunning	기반 추론이 계속 실행 중일 수 있습니다
+rtStateCreated	생성됨
+rtStateQueued	대기열
+rtStateAwaitingIdentity	신원 확인 대기
+rtStateAwaitingAuthorization	권한 부여 대기
+rtStateAwaitingApproval	승인 대기
+rtStateReady	준비됨
+rtStateRunning	실행 중
+rtStateCompleted	완료됨
+rtStateFailed	실패
+rtStateCancelling	취소 중
+rtStateCancelled	취소됨
+rtStateExpired	만료됨
+rtOriginPhone	휴대폰 명령
+rtOriginConsole	로컬 콘솔
+rtOriginSolo	솔로 계획
+rtOriginPap	PAP 작업
+rtOriginAgent	에이전트 파이프라인
+rtPhaseRequested	취소 요청됨
+rtPhaseStopping	실행 중지 중
+rtPhaseTerminated	실행 종료됨
+rtPhaseFailed	취소 실패
 cmpTitle	컴퓨트 실행기 · 격리 작업 공간
 cmpDesc	작업마다 격리된 작업 공간 하나: 능력 토큰이 유일한 열쇠이며 작업과 함께 공간이 소각됩니다. shell과 Process는 없고 읽기는 작업 공간을 벗어나지 않습니다.
 cmpLangNote	이 카드는 여섯 개 카탈로그(en, zh, zh에서 파생된 zh-Hant, pt-BR, ko, ar)를 제공하며 나머지 15개 언어는 영어로 대체됩니다.
@@ -3703,6 +3797,53 @@ opWatchIdle	لا فحوص مسجلة بعد
 opWatchNote	يستخدم LaunchAgent وسائط argv ثابتة عبر loopback؛ وتعاد التشغيلات غير المتوقعة بتباعد أسي متزايد، وتزال التكرارات في التنبيهات خلال 30 دقيقة وترسل إلى الهاتف.
 opWatchInstalled	مثبت
 opWatchAbsent	غير مثبت
+rtTitle	وقت التشغيل الموحّد للتنفيذ
+rtDesc	كل تنفيذ محرك قادم من الهاتف أو هذه الطرفية أو الوكلاء أو PAP يمر من هنا؛ الأجهزة الموثّقة وقرارات الثقة الصفرية وحالات الموافقة والإلغاء تُعرض تمامًا كما يبلّغ عنها وقت التشغيل.
+rtRefresh	تحديث حالة التشغيل
+rtStatActive	المهام النشطة
+rtStatActiveNote	لم تنتهِ بعد
+rtStatRunning	قيد التنفيذ
+rtStatRunningNote	خانات المحرك المستخدمة
+rtStatApproval	بانتظار الموافقة
+rtStatApprovalNote	بطاقات الموافقة تنتظر على الهاتف
+rtStatDenied	رفض الثقة الصفرية
+rtStatDeniedNote	مرات رفض نقطة القرار
+rtStatSessions	الجلسات الموثّقة
+rtStatSessionsNote	جلسات أجهزة موثّقة
+rtStatAudit	أحداث التدقيق
+rtStatAuditNote	عدد الأحداث الأمنية المُهيكلة
+rtTasksTitle	المهام النشطة
+rtTasksEmpty	لا توجد مهمة نشطة الآن
+rtRecentTitle	أحدث المنتهية
+rtRecentEmpty	لا توجد مهمة منتهية بعد
+rtNote	لا يأخذ وقت التشغيل عيّنات من CPU والذاكرة لكل مهمة، لذا لا تظهر أرقام استخدام هنا؛ الموافقات تتم على الهاتف، ونتيجة الإلغاء تعرض المرحلة التي أعادها وقت التشغيل فعليًا.
+rtCancel	إلغاء
+rtUnavailable	تعذّرت قراءة حالة التشغيل
+rtBadgeOff	غير مركّب
+rtBadgeIdle	خامل
+rtBadgeBusy	قيد التنفيذ
+rtMayKeepRunning	قد يستمر الاستدلال الأساسي في العمل
+rtStateCreated	أُنشئت
+rtStateQueued	في الانتظار
+rtStateAwaitingIdentity	بانتظار الهوية
+rtStateAwaitingAuthorization	بانتظار التخويل
+rtStateAwaitingApproval	بانتظار الموافقة
+rtStateReady	جاهزة
+rtStateRunning	قيد التنفيذ
+rtStateCompleted	اكتملت
+rtStateFailed	فشلت
+rtStateCancelling	قيد الإلغاء
+rtStateCancelled	أُلغيت
+rtStateExpired	منتهية الصلاحية
+rtOriginPhone	أمر الهاتف
+rtOriginConsole	الطرفية المحلية
+rtOriginSolo	خطة فردية
+rtOriginPap	مهمة PAP
+rtOriginAgent	مسار الوكلاء
+rtPhaseRequested	طُلب الإلغاء
+rtPhaseStopping	التنفيذ يتوقف
+rtPhaseTerminated	انتهى التنفيذ
+rtPhaseFailed	فشل الإلغاء
 cmpTitle	منفّذ الحوسبة · مساحات معزولة
 cmpDesc	مساحة عمل معزولة لكل مهمة: رمز القدرة هو المفتاح الوحيد وتُحرق المساحة مع المهمة؛ لا shell ولا Process، والقراءة لا تتجاوز المساحة.
 cmpLangNote	تغطي هذه البطاقة ست لغات (en, zh, وzh-Hant المشتقة من zh، وpt-BR، وko، وar) وتعتمد اللغات الخمس عشرة الأخرى على الإنجليزية.

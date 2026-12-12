@@ -4,16 +4,20 @@
 //
 //  One run, in order:
 //
-//    1. parse the LLM-proposed plan through `SoloAutopilotPlanner` (capability
+//    1. the run is executed as a `VerifiedPrincipalSession`; the identity gate
+//       is the registry's live validation (a revoked device stops the run here,
+//       not at expiry), never a non-empty string;
+//    2. parse the LLM-proposed plan through `SoloAutopilotPlanner` (capability
 //       allowlist + workspace containment; a refusal becomes a sentinel event
 //       and the run stops before anything executes);
-//    2. create a unified execution task and satisfy its identity and
+//    3. create a unified execution task and satisfy its identity and
 //       authorization gates through `ZeroTrustDecisionPoint`;
-//    3. inside the task, each step gets its own one-time credential
-//       (authorize → redeem → execute). A denial, replay or executor failure
-//       is recorded in `SentinelEventCollector`, and a BLOCK_OPERATION /
-//       PAUSE_TASK decision stops the run;
-//    4. the task settles through `ExecutionTaskRuntime`, so cancellation,
+//    4. inside the task, each step re-validates the session for its capability
+//       and gets its own one-time credential (authorize → redeem → execute).
+//       A denial, replay or executor failure is recorded in
+//       `SentinelEventCollector`, and a BLOCK_OPERATION / PAUSE_TASK decision
+//       stops the run;
+//    5. the task settles through `ExecutionTaskRuntime`, so cancellation,
 //       deadlines and admission apply to the whole chain.
 //
 //  The step executor is injected. Tests drive it with a counting fake; the
@@ -107,7 +111,7 @@ public actor SoloExecutionPipeline {
 
     public func run(
         planText: String,
-        deviceID: String,
+        session: VerifiedPrincipalSession,
         workspaceRoot: URL,
         timeoutSeconds: TimeInterval = ExecutionTaskRuntime.defaultTimeoutSeconds,
         stepExecutor: @escaping SoloStepExecutor
@@ -134,16 +138,16 @@ public actor SoloExecutionPipeline {
         let taskID = task.id
         let runState = RunState()
 
-        // 1. Identity: an unnamed device never reaches authorization.
+        // 1. Identity: the registry's live validation. It re-asks the device
+        //    provider, so a persisted revocation refuses the run right here.
+        let deviceID: String
         do {
-            guard !deviceID.isEmpty else {
-                throw ZeroTrustRefusal.malformedRequest("deviceID")
-            }
+            deviceID = try await session.validate(capability: "solo.plan").deviceID
             try await runtime.satisfy(.identity, id: taskID)
         } catch {
             let decision = try? await sentinel.record(SentinelEvent(
                 at: clock(), kind: "auth_failure", severity: .warning,
-                subject: deviceID.isEmpty ? "-" : deviceID,
+                subject: session.principal.deviceID,
                 detail: TextKit.truncate("\(error)", to: 200)
             ))
             _ = try? await runtime.fail(id: taskID, reason: "identity gate: \(error)")
@@ -215,6 +219,9 @@ public actor SoloExecutionPipeline {
                 for step in plan.steps {
                     let operation = "solo.\(step.capability.rawValue)"
                     do {
+                        // The registry is re-asked per step: a revocation
+                        // mid-run stops the chain before the next credential.
+                        try await session.validate(capability: operation)
                         let credential = try await self.decisionPoint.authorize(
                             taskID: taskID,
                             deviceID: deviceID,

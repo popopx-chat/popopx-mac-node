@@ -99,6 +99,27 @@ final class ZeroTrustDecisionPointTests: XCTestCase {
         }
     }
 
+    func testWildcardResourcePrefixAdmitsAnyResourceButNotAnyOperation() async {
+        let policy = ZeroTrustPolicy(rules: [
+            ZeroTrustRule(deviceID: device, operations: ["solo.plan"], resourcePrefixes: ["*"])
+        ])
+        let point = makePoint(policy: policy)
+        do {
+            _ = try await point.authorize(taskID: taskID, deviceID: device, operation: "solo.plan", resource: "clip.mp3")
+            _ = try await point.authorize(taskID: taskID, deviceID: device, operation: "solo.plan", resource: "/any/where")
+        } catch {
+            XCTFail("a wildcard resource prefix must admit any resource: \(error)")
+        }
+        do {
+            _ = try await point.authorize(taskID: taskID, deviceID: device, operation: "shell_exec", resource: "clip.mp3")
+            XCTFail("a wildcard resource prefix must not widen the operation list")
+        } catch {
+            guard let refusal = error as? ZeroTrustRefusal, case .policyDenied = refusal else {
+                return XCTFail("unexpected \(error)")
+            }
+        }
+    }
+
     // MARK: One-time redemption
 
     func testRedeemSucceedsOnceAndReplayIsRefused() async throws {

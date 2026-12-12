@@ -133,6 +133,15 @@ enum PopopxMacNodeMain {
 /// Wires the four subsystems together and is the only implementer of the
 /// console facade. Keeping the wiring in one actor means the web console, the
 /// menu bar and the SMP bridge can never disagree about who owns what.
+/// Carries the pipeline's outcome or typed error out of the unified runtime's
+/// operation so `mirroredAgentInvoke` can re-throw it unchanged after the task
+/// settles.
+private actor AgentInvocationCapture {
+    private var result: Result<AgentInvocationOutcome, Error>?
+    func store(_ result: Result<AgentInvocationOutcome, Error>) { self.result = result }
+    func take() -> Result<AgentInvocationOutcome, Error>? { result }
+}
+
 public actor NodeConsole: NodeConsoleFacade {
     private let environment: NodeEnvironment
     private let signaling: any NodeSignaling
@@ -259,6 +268,26 @@ public actor NodeConsole: NodeConsoleFacade {
     /// The pipeline's own scheduler (P4-F14): the persisted terminal history
     /// and the diagnostics row that were missing before this phase.
     private var agentScheduler: EngineScheduler?
+    /// Post-runtime P0: the one unified execution ledger. Every coordinated
+    /// execution — phone command, console click, agent invocation — has a
+    /// record here, and this runtime is the single authority for what is
+    /// running on the node.
+    private var executionRuntime: ExecutionTaskRuntime?
+    /// Structured security events from the funnel: refusals, policy denials,
+    /// failed steps, timeouts. Distinct from `phantom_sentinel`, which
+    /// *executes* a deterministic lockdown.
+    private var executionSentinel: SentinelEventCollector?
+    /// Node-level zero-trust credential issuer (distinct from the
+    /// `zero_trust_warroom` watermark engine). Its default-deny policy is
+    /// re-seeded from the live pairing directory, so a new pairing needs no
+    /// process restart.
+    private var zeroTrust: ZeroTrustDecisionPoint?
+    /// The pairing root of trust. Every sensitive hop re-validates through
+    /// this registry, which re-asks the bridge on each call — a persisted
+    /// revocation invalidates live sessions immediately.
+    private var principalRegistry: VerifiedPrincipalRegistry?
+    /// The single production funnel (post-runtime P0).
+    private var executionCoordinator: NodeExecutionCoordinator?
     /// P4-10: the boot-built tool registry, kept so the developer surface can
     /// list it and dry-run candidate descriptors. Registration itself stays
     /// in-process; no console verb writes to this catalog.
@@ -305,6 +334,11 @@ public actor NodeConsole: NodeConsoleFacade {
     private var externalIM: ExternalIMBridge?
     private let imGateState = ExternalIMDenialState()
     private let imSecrets: any HubSecretStoring = HubSecrets.makeStore()
+    /// The sentinel's webhook signing secret store. `start()` migrates a
+    /// plaintext `sentinel.webhookSecret` here and blanks the document only
+    /// after the store write has been read back; a bare run keeps the document
+    /// value, because a volatile store cannot survive the process.
+    private let sentinelSecrets: any HubSecretStoring
     /// Owns the one model pull the node allows at a time. It lives here, not in a
     /// browser tab: closing the console must not cancel a multi-gigabyte download,
     /// and every poll and every menu-bar read sees the same progress card.
@@ -342,13 +376,15 @@ public actor NodeConsole: NodeConsoleFacade {
         signaling: any NodeSignaling,
         engines: any NodeEngines,
         settings: SettingsStore = .shared,
-        hub: ConsoleEventHub = .shared
+        hub: ConsoleEventHub = .shared,
+        sentinelSecrets: any HubSecretStoring = SentinelWebhookSecret.makeStore()
     ) {
         self.environment = environment
         self.signaling = signaling
         self.engines = engines
         self.settings = settings
         self.hub = hub
+        self.sentinelSecrets = sentinelSecrets
     }
 
     // MARK: Lifecycle
@@ -373,6 +409,7 @@ public actor NodeConsole: NodeConsoleFacade {
         if synchronised != current {
             current = await settings.apply(synchronised)
         }
+        await migrateSentinelWebhookSecret()
         await configurePrivacy(
             from: current,
             nodeReference: Digest.short(Data(identity.nodeId.utf8), length: 8)
@@ -536,6 +573,11 @@ public actor NodeConsole: NodeConsoleFacade {
         // Telegram is the only pull-based platform; the call is a no-op while the
         // bridge is off, and the adapter is only constructed inside it when on.
         _ = await externalIM?.pollOnce()
+        // Post-runtime P0: the unified runtime's deadline sweep (expire waits,
+        // start cancellation past a deadline, force-settle an overrun) and the
+        // policy re-seed from the live pairing directory.
+        await executionCoordinator?.tick()
+        await refreshZeroTrustPolicy()
         // P4-F09: the 「按计划」 morning broadcast now has a real caller. The
         // engine re-checks the switch, the fire window, the feed list and the
         // same-day bookmark, so a stray minute tick can never mint a second
@@ -738,7 +780,16 @@ public actor NodeConsole: NodeConsoleFacade {
             await routePrivacy(command: command, call: call)
             return
         }
-        let result = await engines.execute(command)
+        // Post-runtime P0: engine commands converge through the one funnel
+        // (principal → capability → zero-trust → runtime → engine). The
+        // lockdown and the cancel grammar keep their out-of-band paths, and
+        // any other namespace handled above never reaches this line.
+        let result: CommandResult
+        if let coordinated = await coordinatedEngineRoute(command, origin: .phoneCommand) {
+            result = coordinated
+        } else {
+            result = await engines.execute(command)
+        }
         record(result)
         let delivered = await signaling.deliver(result, to: command.serviceId)
         await hub.publish(
@@ -1199,6 +1250,7 @@ public actor NodeConsole: NodeConsoleFacade {
     /// every switch: revocation has to answer on the next request even while the
     /// compute card is off, and the benchmark only runs on an explicit click.
     private func configureRuntimeGuards() async {
+        await configureExecutionRuntime()
         if agentLeases == nil {
             agentLeases = AgentLeaseManager(ledgerURL: AppPaths.agentLeaseLedgerFile)
         }
@@ -1215,6 +1267,299 @@ public actor NodeConsole: NodeConsoleFacade {
                 profileProvider: { await environment.profile() }
             )
             hardwareBench = HardwareBenchmarkCenter(runner: runner)
+        }
+    }
+
+    // MARK: Post-runtime execution funnel (P0)
+
+    /// Moves a plaintext `sentinel.webhookSecret` out of `settings.json` into
+    /// the Keychain (F6). The document is only rewritten after the store write
+    /// has been read back; on any failure the document keeps its value — the
+    /// sentinel still signs exactly as before, and the warning says why.
+    private func migrateSentinelWebhookSecret() async {
+        var document = await settings.current()
+        let outcome = SentinelWebhookSecret.migrate(document: &document, store: sentinelSecrets)
+        switch outcome {
+        case .nothingToDo:
+            return
+        case .migrated:
+            _ = await settings.apply(document)
+            await hub.publish(
+                .system,
+                "哨兵 Webhook 密钥已移入钥匙串 / sentinel webhook secret moved to the Keychain",
+                level: .notice,
+                payload: [
+                    "service": .string(SentinelWebhookSecret.service),
+                    "reference": .string(SentinelWebhookSecret.reference)
+                ]
+            )
+        case .kept(let reason):
+            await hub.publish(
+                .system,
+                "哨兵 Webhook 密钥仍保留在 settings.json / sentinel webhook secret kept in settings.json",
+                level: .warning,
+                payload: ["reason": .string(reason)]
+            )
+        }
+    }
+
+    /// Assembles the one production funnel — runtime ledger, sentinel
+    /// collector, zero-trust issuer, principal registry and coordinator — and
+    /// seeds the policy from the live pairing directory. Built inside
+    /// `configureRuntimeGuards()` so every path that already needed the agent
+    /// leases also has the funnel behind it, regardless of any feature switch.
+    private func configureExecutionRuntime() async {
+        if executionRuntime == nil {
+            executionRuntime = ExecutionTaskRuntime(ledgerURL: AppPaths.executionTaskLedgerFile)
+        }
+        if executionSentinel == nil {
+            executionSentinel = SentinelEventCollector(ledgerURL: AppPaths.sentinelAuditFile)
+        }
+        if zeroTrust == nil {
+            zeroTrust = ZeroTrustDecisionPoint.make(
+                ledgerURL: AppPaths.zeroTrustLedgerFile,
+                policy: .denyAll
+            )
+        }
+        if principalRegistry == nil {
+            let bridge = signaling as? MacNodePopopxBridge
+            principalRegistry = VerifiedPrincipalRegistry(
+                deviceProvider: { publicKey in
+                    // The bridge is re-asked on every validation, so a
+                    // persisted revocation invalidates live sessions at the
+                    // next hop, not at expiry.
+                    guard let bridge, await bridge.isPairedDevice(publicKey: publicKey) else {
+                        return nil
+                    }
+                    return VerifiedDevice(
+                        deviceID: MeshCrypto.fingerprint(publicKeyBase64URL: publicKey),
+                        publicKeyBase64URL: publicKey,
+                        admittedCapabilities: NodeExecutionCoordinator.grantedOperations
+                    )
+                },
+                operatorCapabilities: NodeExecutionCoordinator.grantedOperations
+            )
+        }
+        if executionCoordinator == nil,
+           let runtime = executionRuntime,
+           let sentinel = executionSentinel,
+           let zeroTrust = zeroTrust,
+           let principalRegistry = principalRegistry {
+            executionCoordinator = NodeExecutionCoordinator(
+                runtime: runtime,
+                decisionPoint: zeroTrust,
+                sentinel: sentinel,
+                registry: principalRegistry,
+                engineExecutor: { [weak self] call in
+                    guard let self else {
+                        return CommandResult.failure(
+                            EngineKind(rawValue: call.engine) ?? .shadowCos,
+                            "节点正在关闭 / the node is shutting down; nothing was executed",
+                            category: .nonRetryable
+                        )
+                    }
+                    return await self.performCoordinatedCall(call)
+                }
+            )
+        }
+        await refreshZeroTrustPolicy()
+    }
+
+    /// Re-seeds the default-deny policy from the live pairing directory: one
+    /// rule per active paired device (keyed by the same fingerprint the
+    /// principal registry mints) plus the loopback operator. Called at boot
+    /// and from the clock tick — a new pairing needs no process restart, and
+    /// a revoked device loses its rule on the next tick while the registry
+    /// already refuses it at the previous hop. Operations stay explicit;
+    /// resources are `"*"` because solo steps authorize runtime-named
+    /// workspace paths (the step executor enforces workspace containment).
+    private func refreshZeroTrustPolicy() async {
+        guard let zeroTrust else { return }
+        let operations = Array(NodeExecutionCoordinator.grantedOperations).sorted()
+        var rules: [ZeroTrustRule] = []
+        if let bridge = signaling as? MacNodePopopxBridge {
+            for device in await bridge.pairedDevices() {
+                rules.append(ZeroTrustRule(
+                    deviceID: MeshCrypto.fingerprint(publicKeyBase64URL: device.publicKey),
+                    operations: operations,
+                    resourcePrefixes: ["*"]
+                ))
+            }
+        }
+        rules.append(ZeroTrustRule(
+            deviceID: "operator-console",
+            operations: operations,
+            resourcePrefixes: ["*"]
+        ))
+        let policy = ZeroTrustPolicy(rules: rules)
+        if await zeroTrust.policySnapshot() != policy {
+            await zeroTrust.updatePolicy(policy)
+        }
+    }
+
+    /// The coordinator's engine executor. Phone-origin calls re-dispatch the
+    /// original `NodeCommand`, so the wire semantics (settings switch,
+    /// authenticated-sender gate, per-sender execution registry) are exactly
+    /// what they were; console calls ride the same engine handle the console
+    /// always used, with the caller-minted execution id preserved so a later
+    /// console cancel by id still reaches this run.
+    private func performCoordinatedCall(_ call: CoordinatorEngineCall) async -> CommandResult {
+        if let command = call.command {
+            return await engines.execute(command)
+        }
+        if let node = engines as? TenBusinessEngines,
+           let handle = await node.engineHandle(call.engine) {
+            return await handle.execute(
+                action: call.action,
+                payload: call.payload,
+                executionID: call.executionID,
+                origin: .localConsole
+            )
+        }
+        if let node = engines as? TenBusinessEngines,
+           let kind = EngineKind(rawValue: call.engine) {
+            return await node.invoke(
+                kind, action: call.action, payload: call.payload, origin: .localConsole
+            )
+        }
+        if let kind = EngineKind(rawValue: call.engine) {
+            return await engines.invoke(kind, action: call.action, payload: call.payload)
+        }
+        return CommandResult.failure(
+            .shadowCos,
+            "未知引擎 / unknown engine “\(call.engine)”",
+            category: .userInput
+        )
+    }
+
+    /// One engine command through the funnel. Returns `nil` for the two paths
+    /// that must keep their out-of-band semantics: the deterministic lockdown
+    /// (model-free, gated inside the engine) and the reserved cancel spelling
+    /// (must overtake the run it targets). A refusal before dispatch becomes a
+    /// failure card naming the reason — never a fabricated success.
+    private func coordinatedEngineRoute(
+        _ command: NodeCommand,
+        origin: CoordinatorOrigin
+    ) async -> CommandResult? {
+        guard !command.isDeterministicLock,
+              !TenBusinessEngines.isCancellationAction(command.action),
+              let kind = TenBusinessEngines.engine(for: command.serviceId),
+              let coordinator = executionCoordinator,
+              let registry = principalRegistry
+        else { return nil }
+        let session: VerifiedPrincipalSession
+        do {
+            switch origin {
+            case .phoneCommand:
+                session = try await registry.mintChannelSession(
+                    publicKeyBase64URL: command.senderPublicKey
+                )
+            default:
+                session = try await registry.mintOperatorSession(
+                    capabilities: NodeExecutionCoordinator.grantedOperations
+                )
+            }
+        } catch {
+            return CommandResult.failure(
+                kind,
+                "执行主体校验失败 / identity refused: \(error)",
+                commandID: command.id,
+                category: error.nodeErrorCategory ?? .permission
+            )
+        }
+        let payload: [String: JSONValue]
+        if case let .object(object) = command.jsonPayload {
+            payload = object
+        } else {
+            payload = [:]
+        }
+        let report = await coordinator.execute(
+            session: session,
+            engine: kind.rawValue,
+            action: command.action,
+            payload: payload,
+            rawPayload: command.payload,
+            command: command,
+            origin: origin,
+            correlationID: command.id
+        )
+        if let result = report.engineResult { return result }
+        return CommandResult.failure(
+            kind,
+            "\(report.outcome.rawValue)：\(report.detail)",
+            commandID: command.id,
+            category: report.outcome == .refused || report.outcome == .blocked
+                ? .permission
+                : .nonRetryable
+        )
+    }
+
+    /// Legacy adapter (post-runtime P0): the agent pipeline keeps its own
+    /// records for its approval and idempotency surfaces, but every
+    /// invocation is mirrored into the one `ExecutionTaskRuntime`, so the
+    /// runtime is the single authority for what executes on this node. The
+    /// pipeline's lease, capability registry and approval gate remain the
+    /// domain authorization; a parked approval finishes the invocation step
+    /// with a note, and the retry after the owner's decision is a fresh
+    /// execution. Errors are re-thrown unchanged so callers keep their typed
+    /// refusals.
+    private func mirroredAgentInvoke(
+        _ pipeline: AgentExecutionPipeline,
+        _ invocation: AgentInvocationRequest
+    ) async throws -> AgentInvocationOutcome {
+        guard let executionRuntime else {
+            throw AgentPipelineError.engineUnavailable(
+                "统一执行运行时未装配 / the unified execution runtime is not assembled")
+        }
+        let task: ExecutionTaskRecord
+        do {
+            task = try await executionRuntime.submit(
+                subject: "agent:\(invocation.agentID).\(invocation.toolID)",
+                gates: []
+            )
+        } catch {
+            throw AgentPipelineError.taskRefused(
+                "统一运行时拒绝创建任务 / runtime refused the task: \(error)")
+        }
+        let capture = AgentInvocationCapture()
+        let record: ExecutionTaskRecord
+        do {
+            record = try await executionRuntime.start(id: task.id) {
+                do {
+                    let outcome = try await pipeline.invoke(invocation)
+                    await capture.store(.success(outcome))
+                    switch outcome {
+                    case let .completed(_, _, result, _, _):
+                        return result.ok
+                            ? .completed(note: "agent invocation completed")
+                            : .failed(reason: TextKit.truncate(result.headline, to: 200))
+                    case let .waitingApproval(_, approvalRequestID):
+                        return .completed(note: "parked awaiting owner approval \(approvalRequestID)")
+                    case .deduplicated:
+                        return .completed(note: "deduplicated into an existing receipt")
+                    }
+                } catch {
+                    await capture.store(.failure(error))
+                    return .failed(reason: TextKit.truncate("\(error)", to: 200))
+                }
+            }
+        } catch {
+            throw AgentPipelineError.engineRefused("统一运行时 / unified runtime: \(error)")
+        }
+        if record.state == .cancelled {
+            throw AgentPipelineError.executionCancelled(
+                "统一运行时取消了任务 / the unified runtime cancelled the task")
+        }
+        guard let captured = await capture.take() else {
+            throw AgentPipelineError.engineRefused(
+                "统一运行时未返回结果 / the unified runtime settled without an outcome")
+        }
+        switch captured {
+        case let .success(outcome):
+            return outcome
+        case let .failure(error):
+            if let typed = error as? AgentPipelineError { throw typed }
+            throw AgentPipelineError.engineRefused(String(describing: error))
         }
     }
 
@@ -3925,7 +4270,16 @@ public actor NodeConsole: NodeConsoleFacade {
             await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
             return result
         }
-        let result = await engines.execute(command)
+        // Post-runtime P0: the drawer is the owner's loopback console, so an
+        // engine command here rides the funnel behind an operator session.
+        // The deterministic lockdown and the cancel grammar keep their
+        // out-of-band paths.
+        let result: CommandResult
+        if let coordinated = await coordinatedEngineRoute(command, origin: .localConsole) {
+            result = coordinated
+        } else {
+            result = await engines.execute(command)
+        }
         record(result)
         await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
         return result
@@ -3941,28 +4295,76 @@ public actor NodeConsole: NodeConsoleFacade {
         payload: [String: JSONValue],
         executionID: UUID
     ) async -> CommandResult {
-        // P1-02: the console goes through the engine handle, the same interface
-        // every other caller sees. The handle delegates straight to `invoke`,
-        // so routing, gating and metrics are unchanged. The execution id is
-        // registered on the node, which is what lets a later console request
-        // cancel this run through a different handle.
+        // Post-runtime P0: the console click converges through the one funnel
+        // behind an operator session. The caller-minted execution id is
+        // forwarded unchanged, so a later `cancelEngineExecution` by id still
+        // reaches this run. Without the funnel (assembly failed) the old
+        // handle path stays, keeping the engine's own gates in front.
         let result: CommandResult
+        if let coordinator = executionCoordinator, let registry = principalRegistry {
+            do {
+                let session = try await registry.mintOperatorSession(
+                    capabilities: NodeExecutionCoordinator.grantedOperations
+                )
+                let report = await coordinator.execute(
+                    session: session,
+                    engine: kind.rawValue,
+                    action: action,
+                    payload: payload,
+                    origin: .localConsole,
+                    executionID: executionID
+                )
+                if let engineResult = report.engineResult {
+                    result = engineResult
+                } else {
+                    result = CommandResult.failure(
+                        kind,
+                        "\(report.outcome.rawValue)：\(report.detail)",
+                        category: report.outcome == .refused || report.outcome == .blocked
+                            ? .permission
+                            : .nonRetryable
+                    )
+                }
+            } catch {
+                result = CommandResult.failure(
+                    kind,
+                    "执行主体校验失败 / identity refused: \(error)",
+                    category: error.nodeErrorCategory ?? .permission
+                )
+            }
+        } else {
+            result = await legacyEngineInvoke(
+                kind, action: action, payload: payload, executionID: executionID)
+        }
+        record(result)
+        await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
+        return result
+    }
+
+    /// P1-02: the console goes through the engine handle, the same interface
+    /// every other caller sees. The handle delegates straight to `invoke`,
+    /// so routing, gating and metrics are unchanged. The execution id is
+    /// registered on the node, which is what lets a later console request
+    /// cancel this run through a different handle.
+    private func legacyEngineInvoke(
+        _ kind: EngineKind,
+        action: String,
+        payload: [String: JSONValue],
+        executionID: UUID
+    ) async -> CommandResult {
         if let node = engines as? TenBusinessEngines,
            let handle = await node.engineHandle(kind.rawValue) {
-            result = await handle.execute(
+            return await handle.execute(
                 action: action,
                 payload: payload,
                 executionID: executionID,
                 origin: .localConsole
             )
         } else if let node = engines as? TenBusinessEngines {
-            result = await node.invoke(kind, action: action, payload: payload, origin: .localConsole)
+            return await node.invoke(kind, action: action, payload: payload, origin: .localConsole)
         } else {
-            result = await engines.invoke(kind, action: action, payload: payload)
+            return await engines.invoke(kind, action: action, payload: payload)
         }
-        record(result)
-        await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
-        return result
     }
 
     /// Cancels an execution started with a console-supplied id. The registry
@@ -4382,7 +4784,7 @@ public actor NodeConsole: NodeConsoleFacade {
             idempotencyKey: request.idempotencyKey
         )
         do {
-            switch try await agentPipeline.invoke(invocation) {
+            switch try await mirroredAgentInvoke(agentPipeline, invocation) {
             case let .completed(taskID, executionID, result, receiptID, guarantee):
                 record(result)
                 await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
@@ -5568,6 +5970,116 @@ public actor NodeConsole: NodeConsoleFacade {
         }
     }
 
+    // MARK: NodeConsoleFacade — unified execution runtime
+
+    /// The status route answers from the coordinator's own snapshot, so the
+    /// console renders exactly the tasks the runtime holds — cancelled,
+    /// refused and expired rows included — never a mock.
+    public func executionRuntimeStatus() async -> ExecutionRuntimeStatusReport {
+        guard let executionCoordinator else { return .absent }
+        return ExecutionRuntimeStatusReport(await executionCoordinator.snapshot(limit: 20))
+    }
+
+    public func executionRuntimeCancel(taskID: String, reason: String) async -> ExecutionRuntimeCancelReport {
+        let trimmed = taskID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failed(taskID: taskID, detail: "taskID 不能为空 / taskID must not be empty")
+        }
+        guard let executionCoordinator, let principalRegistry else {
+            return .failed(
+                taskID: trimmed,
+                detail: "本节点未装配统一执行运行时 / this node has no unified execution runtime assembled"
+            )
+        }
+        let session: VerifiedPrincipalSession
+        do {
+            session = try await principalRegistry.mintOperatorSession(
+                capabilities: NodeExecutionCoordinator.grantedOperations
+            )
+        } catch {
+            return .failed(taskID: trimmed, detail: "执行主体校验失败 / identity refused: \(error)")
+        }
+        let note = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let report = await executionCoordinator.cancel(
+            taskID: trimmed,
+            session: session,
+            reason: note.isEmpty ? "owner cancelled from the console" : note
+        )
+        return ExecutionRuntimeCancelReport(report)
+    }
+
+    /// Runs one natural-language plan through the real solo stack: the
+    /// planner parses it, the pipeline takes it through the identity gate,
+    /// the plan-wide and per-step one-time credentials, and the production
+    /// step executor performs the actual workspace work. The engine steps
+    /// re-enter the same coordinator, so they are funnelled and audited like
+    /// every other sensitive call.
+    public func executionRuntimeSolo(plan: String) async -> ExecutionRuntimeSoloReport {
+        let trimmed = plan.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .refused("计划为空 / the plan is empty")
+        }
+        guard let executionRuntime,
+              let zeroTrust,
+              let executionSentinel,
+              let executionCoordinator,
+              let principalRegistry
+        else {
+            return .refused(
+                "本节点未装配统一执行运行时 / this node has no unified execution runtime assembled"
+            )
+        }
+        let workspaceRoot = AppPaths.output.appendingPathComponent("solo-workspace", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: workspaceRoot, withIntermediateDirectories: true)
+        } catch {
+            return .refused("工作目录不可用 / the workspace is unavailable: \(error)")
+        }
+        let session: VerifiedPrincipalSession
+        do {
+            session = try await principalRegistry.mintOperatorSession(
+                capabilities: NodeExecutionCoordinator.grantedOperations
+            )
+        } catch {
+            return .refused("执行主体校验失败 / identity refused: \(error)")
+        }
+        let executor = SoloProductionExecutor(
+            workspaceRoot: workspaceRoot,
+            engineInvoker: { action, payload in
+                let report = await executionCoordinator.execute(
+                    session: session,
+                    engine: EngineKind.soloAutopilot.rawValue,
+                    action: action,
+                    payload: payload,
+                    origin: .soloPipeline
+                )
+                if let result = report.engineResult { return result }
+                return CommandResult.failure(
+                    .soloAutopilot,
+                    "\(report.outcome.rawValue)：\(report.detail)",
+                    category: report.outcome == .refused || report.outcome == .blocked
+                        ? .permission
+                        : .nonRetryable
+                )
+            },
+            shellRunner: { executable, arguments, directory, timeout in
+                await Shell.run(executable, arguments, at: directory, timeout: timeout)
+            }
+        )
+        let pipeline = SoloExecutionPipeline(
+            runtime: executionRuntime,
+            decisionPoint: zeroTrust,
+            sentinel: executionSentinel
+        )
+        let report = await pipeline.run(
+            planText: trimmed,
+            session: session,
+            workspaceRoot: workspaceRoot,
+            stepExecutor: executor.makeStepExecutor()
+        )
+        return ExecutionRuntimeSoloReport(report)
+    }
+
     private static func meshSurfaceFailure(_ error: Error) -> MeshSurfaceFailure {
         let category = (error as? any NodeStructuredError)?.category ?? .nonRetryable
         return .refused("\(error)", category: category)
@@ -6036,6 +6548,11 @@ final class NodeModel: ObservableObject {
         let hub = ConsoleEventHub.shared
         let settings = SettingsStore.shared
         let bridge = MacNodePopopxBridge(settings: settings, hub: hub)
+        // One store instance shared by the migration (console boot) and the
+        // engine's signing resolver, so a bundled run reads exactly the item
+        // migration wrote; a bare run gets one volatile store and the
+        // document value stays authoritative.
+        let sentinelSecrets = SentinelWebhookSecret.makeStore()
         // The sentinel re-asks the bridge on every trigger whether the sender is
         // still paired, so revoking a device takes effect immediately instead of
         // trusting the `authenticated` flag stamped at admission time.
@@ -6045,14 +6562,16 @@ final class NodeModel: ObservableObject {
             pairedDeviceAllowlist: { [weak bridge] publicKey in
                 guard let bridge else { return false }
                 return await bridge.isPairedDevice(publicKey: publicKey)
-            }
+            },
+            sentinelSecrets: sentinelSecrets
         )
         let console = NodeConsole(
             environment: NodeEnvironment(),
             signaling: bridge,
             engines: engines,
             settings: settings,
-            hub: hub
+            hub: hub,
+            sentinelSecrets: sentinelSecrets
         )
         return (console, LocalWebConsoleServer(
             facade: console,

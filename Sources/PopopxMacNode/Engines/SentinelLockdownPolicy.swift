@@ -59,6 +59,7 @@ public enum SentinelLockdownRefusal: Sendable, Equatable {
     case cooldown(remainingSeconds: Int)
     case approvalInvalid(String)
     case approvalUnavailable
+    case auditUnavailable
 
     public var code: String {
         switch self {
@@ -67,6 +68,7 @@ public enum SentinelLockdownRefusal: Sendable, Equatable {
         case .cooldown: return "cooldown"
         case .approvalInvalid: return "approval_invalid"
         case .approvalUnavailable: return "approval_unavailable"
+        case .auditUnavailable: return "audit_unavailable"
         }
     }
 
@@ -82,6 +84,8 @@ public enum SentinelLockdownRefusal: Sendable, Equatable {
             return "审批回执无效，未执行任何不可逆动作 / the approval receipt is invalid; no irreversible action ran: \(reason)"
         case .approvalUnavailable:
             return "审批门控不可用，拒绝执行不可逆动作 / the approval gate is not assembled; irreversible actions were refused"
+        case .auditUnavailable:
+            return "审计账本不可写，拒绝执行锁定 / the lockdown audit ledger is unwritable; the trigger was refused before any step ran"
         }
     }
 }

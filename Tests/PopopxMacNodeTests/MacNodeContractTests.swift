@@ -297,8 +297,10 @@ final class MacNodeContractTests: XCTestCase {
         // The PAP v1 worker surface adds five routes: two reads
         // (`/api/pap/v1/capabilities`, `/api/pap/v1/status`, GET-only) and three
         // POST-only writes (`/api/pap/v1/tasks`, `/api/pap/v1/registry/tasks`,
-        // `/api/pap/v1/registration`).
-        XCTAssertEqual(routes.count, 65)
+        // `/api/pap/v1/registration`); the unified execution runtime adds three
+        // (`/api/runtime/status` GET; `/api/runtime/cancel` and
+        // `/api/runtime/solo` POST-only, console-only).
+        XCTAssertEqual(routes.count, 68)
         for route in routes {
             XCTAssertTrue(route.hasPrefix("/"), route)
             XCTAssertFalse(route.contains(".."), route)

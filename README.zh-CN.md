@@ -40,7 +40,7 @@ iOS 客户端「发现」里 10 个业务的指令，通过 **你自己的 popop
 
 ## 一分钟极速安装
 
-1. 到 [Releases](https://github.com/popopx-chat/popopx-mac-node/releases) 的**最新**发布（v1.0.2 或更新）下载 **`POPOPX-Mac-Node-Universal.dmg`**（或 `.zip`）和 **`SHA256SUMS.txt`** —— 放在同一个目录。
+1. 到 [Releases](https://github.com/popopx-chat/popopx-mac-node/releases) 的**最新**发布（当前最新稳定版为 **v1.0.3**）下载 **`POPOPX-Mac-Node-Universal.dmg`**（或 `.zip`）和 **`SHA256SUMS.txt`** —— 放在同一个目录。
 2. 先校验完整性，再谈安装：
 
    ```sh
@@ -415,7 +415,8 @@ shasum -a 256 LICENSE ../popopxmq/LICENSE ../popopx-chat/LICENSE
 
 ## 路线图
 
-- **v1.0（当前）** —— 菜单栏宿主、`NWListener` 本地控制台三步向导、SMP 配对与公钥白名单、硬件体检 + 一键引擎部署、10 大引擎本地执行、Universal DMG + ZIP + SHA256SUMS、Developer ID 签名与 Apple 公证、GitHub Actions 全自动发布。
+- **v1.0（当前；最新稳定版 v1.0.3）** —— 菜单栏宿主、`NWListener` 本地控制台三步向导、SMP 配对与公钥白名单、硬件体检 + 一键引擎部署、10 大引擎本地执行、Universal DMG + ZIP + SHA256SUMS、Developer ID 签名与 Apple 公证、GitHub Actions 全自动发布。
+- **v1.0.3 之后，分支 `feat/runtime-production-wiring`（等待 macOS CI 与人工审核；**不在** v1.0.3 内，未创建新 Tag 或 Release）** —— 统一执行运行时接入生产：所有引擎入口（手机 `NODE_CMD`、控制台 invoke/抽屉、HTTP 控制台、Agent、PAP、Solo）收敛到唯一的 `NodeExecutionCoordinator` 漏斗，前置已验证执行主体门、节点级 `ZeroTrustDecisionPoint`、绑定摘要的审批与 `SentinelEventCollector`（精确规则优先于通配；审计不可写即拒绝高风险操作）；`ExecutionTaskRuntime` 为唯一任务权威，四相取消（`cancellation_requested` → `execution_stopping` → `execution_terminated` / `cancellation_failed`），子进程 SIGTERM→宽限→SIGKILL，进程内 Ollama/MLX 推理无法物理中断时如实上报 `engineMayKeepRunning`；`sentinel.webhookSecret` 迁入 Keychain（回滚安全）；Web 控制台新增运行时状态卡，数据只来自 `/api/runtime/status`。如实状态：宿主测试全绿；真机手机与真实双 Mac 联调仍**未见证**，mesh 传输保持不可用（见下文）。
 - **v1.1** —— 引擎级用量仪表盘（只在本机控制台呈现，每档内存的实际 token/s 与瓦特，把本页的估算值换成你的实测值）、任务时间线与失败原因回传 iOS、其余 15 个区域的人工校对文案（`zh-Hant` 已在 v1.0 由简转繁派生）。
 - **v1.2** —— `edge_compute_mesh` 沙箱隔离强化（独立临时容器、逐任务密钥、执行后自动粉碎）、算力点收益明细本地账本与可导出报表。
 - **v1.3** —— `chrono_ark` 多继承人分片托管与更长的时间锁原语矩阵；`health_sentinel` 支持的体检报告版式扩展（仍然完全离线）。

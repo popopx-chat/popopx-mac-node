@@ -3551,6 +3551,12 @@ public enum AppPaths {
     /// receipts are invalidated on every boot — the file records that a stale
     /// one-time approval must never be trusted, it does not preserve one.
     public static var agentApprovalLedgerFile: URL { ledger.appendingPathComponent("agent-approvals.sqlite3") }
+    /// P2 execution runtime: the unified execution-task ledger (one record per
+    /// sensitive call), the zero-trust decision ledger with its HMAC key
+    /// (`zero-trust.key` next to it), and the sentinel audit trail.
+    public static var executionTaskLedgerFile: URL { ledger.appendingPathComponent("execution-tasks.json") }
+    public static var zeroTrustLedgerFile: URL { ledger.appendingPathComponent("zero-trust.json") }
+    public static var sentinelAuditFile: URL { ledger.appendingPathComponent("sentinel-audit.json") }
     /// P4-02 automation workflows: definitions (with the scheduler bookmark)
     /// and run checkpoints. Neither document ever carries a lease token.
     public static var workflows: URL { root.appendingPathComponent("workflows", isDirectory: true) }
@@ -3992,6 +3998,19 @@ public enum Shell {
 
     public static func isPresent(_ executable: String) -> Bool { which(executable) != nil }
 
+    /// Name for a signal number, used by the exit-status note. Unknown
+    /// numbers keep their raw value so a report never guesses.
+    static func signalName(_ signal: Int32) -> String {
+        switch signal {
+        case SIGTERM: return "SIGTERM"
+        case SIGKILL: return "SIGKILL"
+        case SIGINT: return "SIGINT"
+        case SIGHUP: return "SIGHUP"
+        case SIGQUIT: return "SIGQUIT"
+        default: return "signal \(signal)"
+        }
+    }
+
     @discardableResult
     public static func run(
         _ executable: String,
@@ -4104,12 +4123,23 @@ public enum Shell {
                 collector.drain(outPipe.fileHandleForReading, channel: .stdout)
                 collector.drain(errPipe.fileHandleForReading, channel: .stderr)
                 let wasCancelled = cancellation.isCancelled
+                // Exit status is recorded in full: the code plus, when the
+                // child died from a signal, the signal's name — so a graceful
+                // SIGTERM and an escalated SIGKILL are distinguishable in the
+                // result instead of both reading as a bare number.
+                var notes: [String] = []
+                if watchdog.didFire { notes.append("(watchdog: terminated after \(Int(timeout))s)") }
+                if wasCancelled {
+                    notes.append("(cancelled: the awaiting task was cancelled; the child was terminated)")
+                }
+                if finished.terminationReason == .uncaughtSignal {
+                    notes.append("(terminated by \(Shell.signalName(Int32(finished.terminationStatus))))")
+                }
+                let suffix = notes.isEmpty ? "" : "\n" + notes.joined(separator: "\n")
                 let result = ShellResult(
                     exitCode: finished.terminationStatus,
                     stdout: collector.standardText,
-                    stderr: collector.errorText
-                        + (watchdog.didFire ? "\n(watchdog: killed after \(Int(timeout))s)" : "")
-                        + (wasCancelled ? "\n(cancelled: the awaiting task was cancelled; the child was terminated)" : ""),
+                    stderr: collector.errorText + suffix,
                     timedOut: watchdog.didFire,
                     cancelled: wasCancelled
                 )
@@ -4181,11 +4211,53 @@ final class OutputCollector: @unchecked Sendable {
     }
 }
 
+/// SIGTERM → grace → SIGKILL, two levels and one shot per process. The first
+/// request sends SIGTERM and schedules the escalation; a child that exits
+/// during the grace window never sees the kill syscall. A repeated request
+/// (a second cancel racing the watchdog) is a no-op, so the two can never
+/// stack timers or double-signal — the escalation is still guaranteed even
+/// if the requester's objects go away, because the scheduled block retains
+/// the `Process`.
+final class ProcessTerminator: @unchecked Sendable {
+    static let defaultGraceSeconds: TimeInterval = 3
+
+    private let graceSeconds: TimeInterval
+    private let queue: DispatchQueue
+    private let lock = NSLock()
+    private var requested = false
+
+    init(
+        graceSeconds: TimeInterval = ProcessTerminator.defaultGraceSeconds,
+        queue: DispatchQueue = DispatchQueue.global(qos: .utility)
+    ) {
+        self.graceSeconds = graceSeconds
+        self.queue = queue
+    }
+
+    func terminate(_ process: Process) {
+        lock.lock()
+        let alreadyRequested = requested
+        requested = true
+        lock.unlock()
+        guard !alreadyRequested else { return }
+        process.terminate()
+        queue.asyncAfter(deadline: .now() + graceSeconds) {
+            // `isRunning` is false once the child exited and was reaped, so a
+            // child that honored SIGTERM is never killed after the fact.
+            guard process.isRunning else { return }
+            kill(process.processIdentifier, SIGKILL)
+        }
+    }
+}
+
 /// One-shot `DispatchSource` kill switch so a hung ffmpeg can never wedge the
-/// engine queue.
+/// engine queue. The kill itself escalates SIGTERM → SIGKILL through
+/// `ProcessTerminator`, because a child that traps SIGTERM would otherwise
+/// ignore the watchdog.
 final class TimeoutWatchdog: @unchecked Sendable {
     private let seconds: TimeInterval
     private weak var process: Process?
+    private let terminator: ProcessTerminator
     private let lock = NSLock()
     private var source: DispatchSourceTimer?
     private var fired = false
@@ -4195,9 +4267,14 @@ final class TimeoutWatchdog: @unchecked Sendable {
         return fired
     }
 
-    init(seconds: TimeInterval, process: Process) {
+    init(
+        seconds: TimeInterval,
+        process: Process,
+        graceSeconds: TimeInterval = ProcessTerminator.defaultGraceSeconds
+    ) {
         self.seconds = seconds
         self.process = process
+        self.terminator = ProcessTerminator(graceSeconds: graceSeconds)
     }
 
     func arm() {
@@ -4207,7 +4284,7 @@ final class TimeoutWatchdog: @unchecked Sendable {
         timer.setEventHandler { [weak self] in
             guard let self, let process = self.process, process.isRunning else { return }
             self.lock.lock(); self.fired = true; self.lock.unlock()
-            process.terminate()
+            self.terminator.terminate(process)
         }
         lock.lock(); source = timer; lock.unlock()
         timer.resume()
@@ -4246,11 +4323,18 @@ final class ContinuationBox: @unchecked Sendable {
 /// Bridges a task cancellation (arriving on any thread) with a `Process` that
 /// may not exist yet. Cancellation before the launch is remembered and applied
 /// by `markLaunched()`; cancellation after it terminates the child immediately.
+/// The termination escalates SIGTERM → grace → SIGKILL, and repeated cancels
+/// are idempotent: only the first one schedules the escalation.
 final class ShellCancellationBox: @unchecked Sendable {
     private let lock = NSLock()
+    private let terminator: ProcessTerminator
     private var process: Process?
     private var launched = false
     private var cancelled = false
+
+    init(graceSeconds: TimeInterval = ProcessTerminator.defaultGraceSeconds) {
+        self.terminator = ProcessTerminator(graceSeconds: graceSeconds)
+    }
 
     func attach(_ process: Process) {
         lock.lock(); self.process = process; lock.unlock()
@@ -4262,7 +4346,7 @@ final class ShellCancellationBox: @unchecked Sendable {
         let process = self.process
         let launched = self.launched
         lock.unlock()
-        if launched, let process, process.isRunning { process.terminate() }
+        if launched, let process, process.isRunning { terminator.terminate(process) }
     }
 
     /// Returns `true` when the cancellation raced ahead of the launch.
@@ -4273,7 +4357,7 @@ final class ShellCancellationBox: @unchecked Sendable {
         let process = self.process
         let cancelled = self.cancelled
         lock.unlock()
-        if cancelled, let process, process.isRunning { process.terminate() }
+        if cancelled, let process, process.isRunning { terminator.terminate(process) }
         return cancelled
     }
 
@@ -4981,6 +5065,21 @@ public protocol NodeConsoleFacade: Sendable {
     /// Advertises this node's capabilities to the operator-supplied
     /// `popopx-service-suite` registry endpoint.
     func papRegisterCapabilities(registryURL: String) async -> Result<PAPRegistrationReport, PAPSurfaceFailure>
+
+    // MARK: Unified execution runtime
+
+    /// The unified runtime's own read model: per-state task counts, active
+    /// tasks, recent terminal rows and the PDP/sentinel counters. A node
+    /// without an assembled runtime answers `.absent`, never a mock snapshot.
+    func executionRuntimeStatus() async -> ExecutionRuntimeStatusReport
+    /// Console-only: cancels one runtime task by id. The report carries the
+    /// honest phase and whether the underlying engine may keep running (model
+    /// inference cannot be physically interrupted).
+    func executionRuntimeCancel(taskID: String, reason: String) async -> ExecutionRuntimeCancelReport
+    /// Console-only: runs one natural-language plan through the real solo
+    /// pipeline — planning, principal/PDP gates, per-step execution over the
+    /// shared runtime and the sentinel audit — and reports what actually ran.
+    func executionRuntimeSolo(plan: String) async -> ExecutionRuntimeSoloReport
 }
 
 /// Facade-level answer when no mesh runtime is assembled or the runtime
@@ -5375,6 +5474,20 @@ public extension NodeConsoleFacade {
     func papRegisterCapabilities(registryURL: String) async -> Result<PAPRegistrationReport, PAPSurfaceFailure> {
         .failure(.unavailable("本节点未装配 PAP v1 Worker / this facade has no PAP worker"))
     }
+
+    // MARK: Unified execution runtime
+
+    /// A facade without the assembled runtime reports exactly that; the
+    /// console renders 「未装配」 instead of a fabricated task list.
+    func executionRuntimeStatus() async -> ExecutionRuntimeStatusReport { .absent }
+
+    func executionRuntimeCancel(taskID: String, reason: String) async -> ExecutionRuntimeCancelReport {
+        .failed(taskID: taskID, detail: "本节点未装配统一执行运行时 / this facade has no unified execution runtime")
+    }
+
+    func executionRuntimeSolo(plan: String) async -> ExecutionRuntimeSoloReport {
+        .refused("本节点未装配统一执行运行时 / this facade has no unified execution runtime")
+    }
 }
 
 // MARK: - Console API paths
@@ -5595,6 +5708,17 @@ public enum ConsoleRoute {
     public static let papRegistryTasks = "/api/pap/v1/registry/tasks"
     public static let papRegistration = "/api/pap/v1/registration"
 
+    // MARK: Unified execution runtime
+    //
+    // Status is a GET (a poll must never spend runtime state); cancel and solo
+    // are console-only POSTs. Solo reaches real engines, so it is a POST and a
+    // stray navigation cannot trigger it. The cancel route is keyed by the
+    // runtime task id, which every funnelled entry point reports.
+
+    public static let runtimeStatus = "/api/runtime/status"
+    public static let runtimeCancel = "/api/runtime/cancel"
+    public static let runtimeSolo = "/api/runtime/solo"
+
     /// `/v1/tools/{domain}/proposals/{id}/{verb}` — the approval gate, addressed by
     /// proposal id.
     public static func proposalDecision(_ domain: String, id: String, verb: String) -> String {
@@ -5634,7 +5758,8 @@ public enum ConsoleRoute {
         notificationsControl, backupControl, backupCreate, metricsControl,
         toolCatalog,
         meshStatus, meshControl, meshDispatch,
-        papCapabilities, papStatus, papTasks, papRegistryTasks, papRegistration
+        papCapabilities, papStatus, papTasks, papRegistryTasks, papRegistration,
+        runtimeStatus, runtimeCancel, runtimeSolo
     ]
 
     /// The tool endpoints, kept out of `all` because `all` is the SPA surface the
