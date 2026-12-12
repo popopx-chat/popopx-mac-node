@@ -271,7 +271,7 @@ extension TenBusinessEngines {
     }
 
     /// Refuses local rendering and hands the job to the mesh instead, exactly as
-    /// the `< 48 GB` rung of the ladder requires.
+    /// the engine's light admission band requires.
     func routeToMesh(topic: String, script: String, seconds: Int, commandID: String?) async -> CommandResult {
         let plan = await modelPlan()
         var payload: [String: JSONValue] = [
@@ -287,8 +287,8 @@ extension TenBusinessEngines {
         var routed = accepted
         routed.engine = .soloAutopilot
         routed.headline = "已路由到边缘算力 · routed to the edge mesh"
-        routed.body = "本机内存 < 48 GB（\(plan.tier.titleEn)），重视频渲染不在本机执行。\n"
-            + "This node is under 48 GB, so the \(seconds) s render for “\(topic)” was queued for an edge-compute peer instead of being run locally.\n\n"
+        routed.body = "本机处于引擎的轻度准入带（\(plan.tier.titleEn)），重视频渲染不在本机执行。\n"
+            + "This node sits in the engine's light admission band (\(plan.tier.titleEn)), so the \(seconds) s render for “\(topic)” was queued for an edge-compute peer instead of being run locally.\n\n"
             + accepted.body
         routed.metrics["localRenderRefused"] = JSONValue.bool(true)
         routed.metrics["tier"] = JSONValue.string(plan.tier.rawValue)

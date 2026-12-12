@@ -1,7 +1,7 @@
 # RELEASE_NOTES v1.1.0 — 发布准备对照表（DRAFT）
 
 - 状态：**草案 / 未发布**。本轮**不打 Tag、不创建 Release**，`NodeVersion.current` 仍为 `1.0.3`；版本号提升、签名发版与线上更新验证放在正式发版轮。
-- 对照基线：`v1.0.3`（tag 指向 `f0c73e0`，2026-12-04）↔ `main` @ `6b1551e`（2026-12-12）。
+- 对照基线：`v1.0.3`（tag 指向 `f0c73e0`，2026-12-04）↔ `main` @ `cb454ef`（2026-12-13）。
 - 本文件只记录**已落地且有测试证据**的差异；标「未见证」的项目不得在发行页写成已交付。
 - 配套文档：`CHANGELOG.md`、`docs/FEATURE_MATURITY.md`、`docs/ENGINE_CAPABILITY_MATRIX.md`。
 
@@ -16,8 +16,11 @@
 | PAP v1 跨产品执行 | 无 | 签名信封 + 摘要、内容无关回调、`message_id` 去重与回调 outbox 持久化（at-least-once，非 exactly-once） | `PAPWorkerTests`、`PAPDurabilityTests`（7 项） |
 | 在线更新 | 手动下载 | Sparkle 2.10.1 + Ed25519 验签；`UpdateDrainGuard` 在非终态任务存在时延迟安装，强制安装需机主确认并先写审计 | `SparkleUpdatePolicyTests`、`UpdateDrainGuardTests`；**真实线上更新未验证（R-63）** |
 | 运行时安全 | 基础沙箱 | `popopx.sandbox.zero-residue.v1` HMAC 清除证据、四相取消（SIGTERM/宽限/SIGKILL）、已验证执行主体、Webhook 密钥迁移 Keychain | `EngineCancellationTests`、`VerifiedPrincipalTests`、`SentinelWebhookSecretTests` |
-| 守护进程安装来源 | `master/install.sh`（可变分支） | 固定标签 `v1.2.0` + 本仓库实测 SHA-256 + `SHA256SUMS.txt` 先校验后执行；README、控制台 5 处文案、向导一键复制同源 | `DaemonInstallGuideTests`、README/控制台契约测试 |
+| 控制台运行时可读性 | 仅有原始状态与相位字符串 | 「统一执行运行时」卡新增用户向一句话解释：状态（排队/运行中/待审批）、取消相位（已受理→停止中→已终止）、审批等待计数；模型阶梯改称「引擎模型准入阶梯（逐任务）」并注明不等于机器内存档 | `RuntimeConsolePanelTests`、`ConsoleLocalizationTests` |
+| 守护进程安装来源 | 无钉扎的分支裸脚本（内容可变、无校验和） | 固定标签 `v1.2.0` + 本仓库实测 SHA-256 + `SHA256SUMS.txt` 先校验后执行；README、控制台 5 处文案、向导一键复制同源，`DaemonInstallGuide` 为唯一文案源 | `DaemonInstallGuideTests`、README/控制台契约测试 |
 | 引擎与治理文档 | 分散在审计报告 | 新增 `ENGINE_CAPABILITY_MATRIX.md`、Issue 模板、商业许可边界一句话 | 本仓库文档 |
+
+本轮验证基线（2026-12-13，分支 `feat/p0-p2-maturity-sync-v1.1-prep`，基于 `main` @ `cb454ef`）：全量 `swift test` **executed 1527 / failures 0**；CI 计数门下限 1527；路由 pin **74**（本轮未新增路由）；`shellcheck` 通过（含 `Scripts/verify_pap_interop.sh`；全 `Scripts/` 在 `-S warning` 下无告警）；`NodeVersion` 仍为 1.0.3，未打 Tag、未建 Release。
 
 ## 2. 内存档位与「零下载 / 按需下载」统一口径
 
@@ -50,5 +53,5 @@
 2. 全量 `swift test` 通过后，把 `ci.yml` 的门禁下限与 README/测试中的计数重新钉到最终执行数。
 3. 在干净 Mac 上完成一次 DMG 首启见证，记录到 `docs/FEATURE_MATURITY.md`。
 4. 配置 Sparkle Ed25519 私钥后完成一次真实线上更新见证，关闭 R-63。
-5. 运行 `Scripts/verify_pap_interop.sh --self-check` 与一次回环互通演练，再把 PAP 状态从 BLOCKED 降级。
+5. PAP 仓库侧验收已跑（2026-12-12 `--self-check` + 本地回环，记录见 `docs/PAP_WORKER.md` §11）；跨产品状态仍为 BLOCKED，解除需一次有记录的真机对端演练，再由两侧同日改口。
 6. 打 tag、签名公证、校验 `SHA256SUMS.txt`、发布；发行页正文沿用 `release.yml` 模板并保留本文件 §3。

@@ -9,7 +9,8 @@ final class RuntimeConsolePanelTests: XCTestCase {
     private let page = WEBConsoleHTML.document
 
     func testThePanelCarriesEveryAnchorItsRendererPaints() {
-        for anchor in ["rtTitle", "rtDesc", "rtRefresh", "rtTasksTitle", "rtRecentTitle", "rtNote"] {
+        for anchor in ["rtTitle", "rtDesc", "rtRefresh", "rtTasksTitle", "rtRecentTitle", "rtNote",
+                       "rtApprovalHelp", "rtStateHelp", "rtPhaseHelp"] {
             XCTAssertTrue(page.contains("data-i18n=\"\(anchor)\""),
                           "the runtime card lost its \(anchor) anchor")
         }
@@ -50,11 +51,15 @@ final class RuntimeConsolePanelTests: XCTestCase {
 
     func testEveryCatalogKeyTheRendererAsksForExistsInTheBaseTable() throws {
         // `t()` answers "" for a missing key, so a typo paints a hole instead
-        // of failing. Every rt* key the runtime functions ask for must sit in
-        // the base { zh, en } table the three catalogs are pinned to.
-        let pattern = try NSRegularExpression(pattern: "t\\(\"(rt[A-Za-z0-9]*)\"\\)")
+        // of failing. Every rt* key the runtime functions ask for — through
+        // `t("…")` or a `data-i18n` anchor — must sit in the base { zh, en }
+        // table the three catalogs are pinned to.
         let text = page as NSString
-        let keys = pattern.matches(in: page, range: NSRange(location: 0, length: text.length)).compactMap {
+        let fullRange = NSRange(location: 0, length: text.length)
+        let callPattern = try NSRegularExpression(pattern: "t\\(\"(rt[A-Za-z0-9]*)\"\\)")
+        let anchorPattern = try NSRegularExpression(pattern: "data-i18n=\"(rt[A-Za-z0-9]*)\"")
+        let keys = (callPattern.matches(in: page, range: fullRange)
+                    + anchorPattern.matches(in: page, range: fullRange)).compactMap {
             Range($0.range(at: 1), in: page).map { String(page[$0]) }
         }
         XCTAssertGreaterThanOrEqual(keys.count, 30, "the runtime card stopped asking the catalog")

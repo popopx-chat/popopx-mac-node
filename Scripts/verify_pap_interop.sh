@@ -71,7 +71,10 @@ command -v python3 >/dev/null 2>&1 || preflight_fail "python3 is required"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/pap-interop.XXXXXX")"
 SERVER_PID=""
 cleanup() {
-    if [[ -n "$SERVER_PID" ]]; then kill "$SERVER_PID" 2>/dev/null || true; fi
+    if [[ -n "$SERVER_PID" ]]; then
+        kill "$SERVER_PID" 2>/dev/null || true
+        wait "$SERVER_PID" 2>/dev/null || true
+    fi
     if [[ "$KEEP" -eq 1 ]]; then
         printf 'kept: %s\n' "$WORK" >&2
     else
@@ -423,13 +426,13 @@ CURLRC="$WORK/curlrc"
 printf 'header = "X-PPX-Token: %s"\nsilent\nshow-error\n' "$TOKEN" > "$CURLRC"
 chmod 600 "$CURLRC"
 
-if ! status_code="$(curl --config "$CURLRC" -o "$WORK/status.json" -w '%{http_code}' "$BASE/api/pap/v1/status")"; then
+if ! status_code="$(curl --noproxy '*' --config "$CURLRC" -o "$WORK/status.json" -w '%{http_code}' "$BASE/api/pap/v1/status")"; then
     preflight_fail "console is not reachable at $BASE"
 fi
 [[ "$status_code" == "200" ]] || preflight_fail "GET /api/pap/v1/status answered $status_code (bad token, or PAP is unavailable)"
 pass "console token accepted; PAP status route answered 200"
 
-if ! cap_code="$(curl --config "$CURLRC" -o "$WORK/capabilities.json" -w '%{http_code}' "$BASE/api/pap/v1/capabilities")"; then
+if ! cap_code="$(curl --noproxy '*' --config "$CURLRC" -o "$WORK/capabilities.json" -w '%{http_code}' "$BASE/api/pap/v1/capabilities")"; then
     preflight_fail "GET capabilities failed"
 fi
 [[ "$cap_code" == "200" ]] || preflight_fail "GET /api/pap/v1/capabilities answered $cap_code"
@@ -476,7 +479,7 @@ python3 -u "$WORK/callback_server.py" "$CB_PORT" "$CB_FILE" &
 SERVER_PID=$!
 ready=0
 for _ in $(seq 1 50); do
-    if curl -fsS "http://127.0.0.1:${CB_PORT}/health" >/dev/null 2>&1; then ready=1; break; fi
+    if curl --noproxy '*' -fsS "http://127.0.0.1:${CB_PORT}/health" >/dev/null 2>&1; then ready=1; break; fi
     sleep 0.1
 done
 [[ "$ready" -eq 1 ]] || die "callback listener did not become ready"
@@ -540,7 +543,7 @@ pass "signed a pap-task.v1 envelope (payload digest computed by Foundation JSONE
 ROUTE="pap/v1/tasks"
 if [[ "$MODE" == "registered" ]]; then ROUTE="pap/v1/registry/tasks"; fi
 
-if ! receipt_code="$(curl --config "$CURLRC" -o "$WORK/receipt.json" -w '%{http_code}' \
+if ! receipt_code="$(curl --noproxy '*' --config "$CURLRC" -o "$WORK/receipt.json" -w '%{http_code}' \
     -X POST -H "Content-Type: application/json" --data-binary @"$ENVELOPE" \
     "$BASE/api/${ROUTE}")"; then
     die "POST /api/${ROUTE} failed at the transport level"
@@ -596,7 +599,7 @@ doc = json.load(open(source))
 doc["payload"]["text"] = doc["payload"]["text"] + " tampered"
 json.dump(doc, open(target, "w"))
 PY
-if ! tamper_code="$(curl --config "$CURLRC" -o "$WORK/tampered-receipt.json" -w '%{http_code}' \
+if ! tamper_code="$(curl --noproxy '*' --config "$CURLRC" -o "$WORK/tampered-receipt.json" -w '%{http_code}' \
     -X POST -H "Content-Type: application/json" --data-binary @"$WORK/tampered.json" \
     "$BASE/api/${ROUTE}")"; then
     die "tampered POST failed at the transport level"
@@ -611,7 +614,7 @@ if ! grep -Eq 'digest_mismatch|bad_signature' "$WORK/tampered-receipt.json"; the
 fi
 pass "tampered payload rejected before execution (HTTP $tamper_code)"
 
-if ! replay_code="$(curl --config "$CURLRC" -o "$WORK/replay-receipt.json" -w '%{http_code}' \
+if ! replay_code="$(curl --noproxy '*' --config "$CURLRC" -o "$WORK/replay-receipt.json" -w '%{http_code}' \
     -X POST -H "Content-Type: application/json" --data-binary @"$ENVELOPE" \
     "$BASE/api/${ROUTE}")"; then
     die "replay POST failed at the transport level"
@@ -633,7 +636,7 @@ doc["task_id"] = "pap-task-interop-stranger"
 json.dump(doc, open(target, "w"))
 PY
     "$WORK/paphelper" task "$WORK/stranger-config.json" > "$WORK/stranger-envelope.json"
-    if ! stranger_code="$(curl --config "$CURLRC" -o "$WORK/stranger-receipt.json" -w '%{http_code}' \
+    if ! stranger_code="$(curl --noproxy '*' --config "$CURLRC" -o "$WORK/stranger-receipt.json" -w '%{http_code}' \
         -X POST -H "Content-Type: application/json" --data-binary @"$WORK/stranger-envelope.json" \
         "$BASE/api/${ROUTE}")"; then
         die "unpinned-sender POST failed at the transport level"

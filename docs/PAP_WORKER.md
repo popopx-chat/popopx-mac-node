@@ -102,7 +102,7 @@
   执行失败仍发 failed 回调、媒体元数据（2×3 PNG）、注册信封签名、拒绝外部 http 注册。
 - `PAPConsoleRoutesTests`（6 项）：匿名 401、GET/POST 纪律、坏信封不触 facade、
   未知能力 400 且错误码上 wire、双通道到达 facade、注册 URL 在 facade 之前被拒。
-- 全量套件：1279 + 22 = **1301** 项（本地执行数，CI 门禁下限 1301）。
+- 全量套件（2026-12-13 本分支）：**executed 1527 / failures 0**，CI 门禁下限 1527。本节 22 项为 PAP 分支新增时的增量口径（当时全量 1301）。
 
 ## 8. 边界与已知限制
 
@@ -173,3 +173,22 @@ Scripts/verify_pap_interop.sh --mode registered --port 18920 \
 脚本会启动一个回环 callback 服务器，断言：信封签名自洽、摘要一致、回调验签通过、
 回调 body 不含明文标记、重复 `message_id` 不重跑、拒绝路径返回结构化错误码。
 任何一项失败都以非零退出码结束，并打印失败项。
+
+## 11. 验收记录
+
+### 2026-12-12 — 仓库侧自证与本地回环（macOS 27 arm64，debug 构建）
+
+- **`--self-check`**：UTC `2026-12-12T22:49:33Z` 执行，3 项 PASS，退出码 0
+  （canonical 摘要、RFC 8032 公钥、Ed25519 验签）。
+- **`--mode local --port 18920`**：UTC `2026-12-12T23:07:19Z` 执行，逐项 PASS 共 12 行，
+  包括：`/api/pap/v1/status` 200、`capabilities` 含 `text.summarize`、回调验签通过、
+  篡改信封被拒（HTTP 403）、重复 `message_id` 被拒、回调 body 无明文标记；
+  末行 `PASS: PAP interop acceptance complete (local channel, console http://127.0.0.1:18920)`，
+  脚本退出码 0。
+- 运行环境：本机 debug 二进制，控制台仅绑定 `127.0.0.1:18920`；验收后节点已停止、
+  一次性 console-token 已清理、端口已释放。
+- 环境注意：本机 `ALL_PROXY` 指向本地 socks5 代理，会劫持回环 curl；脚本已对全部回环
+  请求显式加 `--noproxy '*'`，复跑不再需要外部环境覆盖。
+- **状态不变**：上述只是**本仓库侧**自证与本地通道回环，不构成跨产品见证；与
+  bot-studio / service-suite 的互通仍为 **BLOCKED**，解除条件见 §9。发现策略仍只有
+  「配置 URL + 钉扎公钥」，无 mDNS/Bonjour 自动信任。

@@ -1316,6 +1316,7 @@ input:focus,select:focus,textarea:focus{
       <section class="panel">
         <div class="panel__head"><h3 data-i18n="planTitle"></h3><span class="tag tag--accent" id="plan-llm">—</span></div>
         <div class="tscroll"><table class="table" id="ladder"></table></div>
+        <p class="field__note" data-i18n="planScopeNote"></p>
         <p class="field__note" id="plan-note" data-ppx-style="margin-top:8px"></p>
         <hr class="hair">
         <span class="field__label" data-i18n="modelTitle"></span>
@@ -2357,13 +2358,16 @@ input:focus,select:focus,textarea:focus{
     </div>
     <p class="panel__sub" data-i18n="rtDesc"></p>
     <div class="grid grid--stats" id="rt-stats"></div>
+    <p class="field__note" data-i18n="rtApprovalHelp"></p>
     <p class="field__note" id="rt-warning" hidden></p>
     <hr class="hair">
     <div class="panel__head">
       <h3 data-i18n="rtTasksTitle"></h3>
       <span class="tag" id="rt-active-count">—</span>
     </div>
+    <p class="field__note" data-i18n="rtStateHelp"></p>
     <div class="list" id="rt-tasks"></div>
+    <p class="field__note" data-i18n="rtPhaseHelp"></p>
     <div class="btn-row">
       <button class="btn btn--tiny" data-ppx-click="PPX.rtRefresh()" data-i18n="rtRefresh"></button>
     </div>
@@ -2917,9 +2921,10 @@ var I18N = {
   knConfirmEraseAll: { zh: "再次点击将清空整个知识库", en: "Click again to erase the whole knowledge base" },
   installDone: { zh: "本地引擎已就绪", en: "Local engines are ready" },
   installFailedWhy: { zh: "上次部署失败", en: "Last deploy failed" },
-  planTitle: { zh: "模型推荐阶梯", en: "Recommended model ladder" },
+  planTitle: { zh: "引擎模型准入阶梯（逐任务）", en: "Engine model admission ladder (per task)" },
   planNote: { zh: "方案依据", en: "Plan rationale" },
-  thBand: { zh: "内存档", en: "Memory band" },
+  planScopeNote: { zh: "此表是引擎的逐任务准入带，不是机器的内存档；机器的三档建议（≤16 / 17–31 / ≥32 GB）见首次引导。", en: "This table is the engine's per-task admission band, not the machine's memory tier; the three machine bands (≤16 / 17–31 / ≥32 GB) live in the first-run guidance." },
+  thBand: { zh: "引擎准入带", en: "Engine admission band" },
   thLLM: { zh: "语言模型", en: "Language model" },
   thVideo: { zh: "视频精度", en: "Video precision" },
   thResident: { zh: "常驻内存", en: "Resident" },
@@ -3714,6 +3719,9 @@ var I18N = {
   rtRecentTitle: { zh: "最近终态", en: "Recent terminal" },
   rtRecentEmpty: { zh: "还没有终态任务", en: "No terminal task yet" },
   rtNote: { zh: "运行时不对逐任务 CPU 与内存采样，因此这里不显示占用数字；审批在手机侧完成，取消结果按运行时返回的真实相位呈现。", en: "The runtime does not sample per-task CPU or memory, so no usage numbers are shown; approvals happen on the phone, and cancel results show the phase the runtime actually returned." },
+  rtStateHelp: { zh: "状态一句话：排队 / 运行中表示任务正在本机推进；待审批表示任务停在手机上，需要你确认后才会继续。", en: "Status in one line: queued / running means the task is moving on this Mac; awaiting approval means it is paused on your phone until you confirm." },
+  rtPhaseHelp: { zh: "取消一句话：点取消后会依次显示「已受理 → 停止中 → 已终止」；若提示「底层推理可能仍在运行」，表示进程内模型无法被强制中断，以运行时相位为准。", en: "Cancel in one line: after you press Cancel the row moves through requested → stopping → terminated; if it warns the underlying inference may keep running, the in-process model cannot be force-stopped and the runtime phase is the truth." },
+  rtApprovalHelp: { zh: "审批计数一句话：这个数字是当前在手机上等你确认的任务数；不确认或拒绝，任务不会自己继续。", en: "Approval count in one line: the number of tasks currently waiting for your confirmation on the phone; they do not proceed on their own." },
   rtCancel: { zh: "取消", en: "Cancel" },
   rtUnavailable: { zh: "运行时状态读取失败", en: "Runtime status could not be read" },
   rtBadgeOff: { zh: "未装配", en: "not assembled" },
