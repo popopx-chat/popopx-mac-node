@@ -1911,6 +1911,40 @@ final class MacNodeContractTests: XCTestCase {
                       "the wizard has no way to open the install guide")
     }
 
+    /// The install recipe is pinned once; no shipped document may point at a mutable branch again,
+    /// and user-facing tier guidance uses the same three bands everywhere. The scan is the
+    /// shipped set — both READMEs, CHANGELOG and every `docs/*.md`; the origin brief at the repo
+    /// root is a historical record, not a re-issued instruction.
+    func testShippedDocumentsKeepThePinnedInstallAndTheThreeTierVocabulary() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        var names = ["README.md", "README.zh-CN.md", "CHANGELOG.md"]
+        let walker = FileManager.default.enumerator(
+            at: root.appendingPathComponent("docs"), includingPropertiesForKeys: nil
+        )
+        while let object = walker?.nextObject() {
+            guard let url = object as? URL, url.pathExtension == "md" else { continue }
+            names.append(url.path.replacingOccurrences(of: root.path + "/", with: ""))
+        }
+        XCTAssertGreaterThanOrEqual(names.count, 60, "the docs walk found next to nothing")
+
+        let legacyMemory = try NSRegularExpression(pattern: "(?i)<\\s*48\\s*GB")
+        for name in names {
+            let text = try String(contentsOf: root.appendingPathComponent(name), encoding: .utf8)
+            XCTAssertNil(text.range(of: "master/install.sh"),
+                         "\(name) points at a mutable install branch")
+            let range = NSRange(text.startIndex..., in: text)
+            XCTAssertNil(legacyMemory.firstMatch(in: text, range: range),
+                         "\(name) still speaks of a <48 GB memory tier; the three bands are ≤16 / 17–31 / ≥32 GB")
+        }
+        for name in ["README.md", "README.zh-CN.md"] {
+            let text = try String(contentsOf: root.appendingPathComponent(name), encoding: .utf8)
+            for band in ["≤ 16 GB", "17–31 GB", "≥ 32 GB"] {
+                XCTAssertTrue(text.contains(band), "\(name) lost the \(band) band")
+            }
+        }
+    }
+
     /// `config/engines.json` outlives a rename: a node that was configured before
     /// `simplexChatBinaryPath` became `popopxChatBinaryPath` must still find its daemon, and the
     /// file it writes back must contain only the new key, so the old spelling stops spreading.

@@ -277,9 +277,10 @@ knErased	Apagado
 knConfirmEraseAll	Clique de novo para apagar toda a base de conhecimento
 installDone	Os motores locais estão prontos
 installFailedWhy	A última implantação falhou
-planTitle	Escada de modelos recomendada
+planTitle	Escada de admissão de modelos do motor (por tarefa)
 planNote	Justificativa do plano
-thBand	Faixa de memória
+planScopeNote	Esta tabela é a faixa de admissão por tarefa do motor, não o nível de memória da máquina; as três faixas da máquina (≤16 / 17–31 / ≥32 GB) ficam na orientação de primeira execução.
+thBand	Faixa de admissão do motor
 thLLM	Modelo de linguagem
 thVideo	Precisão de vídeo
 thResident	Residente
@@ -1067,6 +1068,9 @@ rtTasksEmpty	Nenhuma tarefa ativa agora
 rtRecentTitle	Terminais recentes
 rtRecentEmpty	Nenhuma tarefa terminal ainda
 rtNote	O runtime não coleta amostras de CPU e memória por tarefa, então nenhum número de uso aparece aqui; as aprovações acontecem no telefone e o resultado do cancelamento mostra a fase que o runtime realmente retornou.
+rtStateHelp	Status em uma linha: na fila / em execução significa que a tarefa avança neste Mac; aguardando aprovação significa que ela está pausada no seu telefone até você confirmar.
+rtPhaseHelp	Cancelamento em uma linha: após tocar em Cancelar, a linha passa por solicitado → parando → terminado; se avisar que a inferência subjacente pode continuar rodando, o modelo em processo não pode ser interrompido à força e a fase do runtime é a verdade.
+rtApprovalHelp	Contagem de aprovações em uma linha: é o número de tarefas esperando sua confirmação no telefone agora; elas não seguem sozinhas sem confirmação ou recusa.
 rtCancel	Cancelar
 rtUnavailable	Não foi possível ler o estado do runtime
 rtBadgeOff	não montado
@@ -1707,9 +1711,10 @@ knErased	삭제됨
 knConfirmEraseAll	한 번 더 클릭하면 지식 베이스 전체가 지워집니다
 installDone	로컬 엔진이 준비되었습니다
 installFailedWhy	마지막 배포 실패
-planTitle	권장 모델 래더
+planTitle	엔진 모델 승인 단계(작업별)
 planNote	계획 근거
-thBand	메모리 구간
+planScopeNote	이 표는 엔진의 작업별 승인 대역이며 기기의 메모리 등급이 아닙니다. 기기의 세 구간(≤16 / 17–31 / ≥32 GB)은 첫 실행 안내에 있습니다.
+thBand	엔진 승인 대역
 thLLM	언어 모델
 thVideo	영상 정밀도
 thResident	상주
@@ -2497,6 +2502,9 @@ rtTasksEmpty	지금 활성 작업이 없습니다
 rtRecentTitle	최근 종료
 rtRecentEmpty	아직 종료된 작업이 없습니다
 rtNote	런타임은 작업별 CPU와 메모리를 샘플링하지 않으므로 여기에 사용량 숫자가 표시되지 않습니다. 승인은 휴대폰에서 이루어지고, 취소 결과는 런타임이 실제로 반환한 단계를 보여 줍니다.
+rtStateHelp	상태 한 줄 설명: 대기열 / 실행 중은 이 Mac에서 작업이 진행 중임을 뜻하고, 승인 대기는 확인할 때까지 휴대폰에서 멈춰 있음을 뜻합니다.
+rtPhaseHelp	취소 한 줄 설명: 취소를 누르면 요청됨 → 중지 중 → 종료됨 순서로 표시되며, 기반 추론이 계속 실행 중일 수 있다는 경고가 나오면 프로세스 내 모델을 강제로 중단할 수 없으므로 런타임 단계가 사실입니다.
+rtApprovalHelp	승인 대기 수 한 줄 설명: 지금 휴대폰에서 확인을 기다리는 작업 수이며, 확인하거나 거부하기 전에는 스스로 진행되지 않습니다.
 rtCancel	취소
 rtUnavailable	런타임 상태를 읽지 못했습니다
 rtBadgeOff	미탑재
@@ -3137,9 +3145,10 @@ knErased	تم المحو
 knConfirmEraseAll	انقر مرة أخرى لمحو قاعدة المعرفة بالكامل
 installDone	المحركات المحلية جاهزة
 installFailedWhy	فشل آخر نشر
-planTitle	سلم النماذج الموصى به
+planTitle	سلّم قبول نماذج المحرك (لكل مهمة)
 planNote	مبرر الخطة
-thBand	نطاق الذاكرة
+planScopeNote	هذا الجدول نطاق قبول المحرك لكل مهمة وليس فئة ذاكرة الجهاز؛ الفئات الثلاث للجهاز (≤16 / 17–31 / ≥32 GB) موجودة في إرشادات التشغيل الأول.
+thBand	نطاق قبول المحرك
 thLLM	النموذج اللغوي
 thVideo	دقة الفيديو
 thResident	المقيم في الذاكرة
@@ -3927,6 +3936,9 @@ rtTasksEmpty	لا توجد مهمة نشطة الآن
 rtRecentTitle	أحدث المنتهية
 rtRecentEmpty	لا توجد مهمة منتهية بعد
 rtNote	لا يأخذ وقت التشغيل عيّنات من CPU والذاكرة لكل مهمة، لذا لا تظهر أرقام استخدام هنا؛ الموافقات تتم على الهاتف، ونتيجة الإلغاء تعرض المرحلة التي أعادها وقت التشغيل فعليًا.
+rtStateHelp	الحالة في سطر واحد: «في الانتظار / قيد التشغيل» يعني أن المهمة تتقدم على هذا الجهاز، و«بانتظار الموافقة» يعني أنها متوقفة على هاتفك حتى تؤكد.
+rtPhaseHelp	الإلغاء في سطر واحد: بعد الضغط على إلغاء تنتقل المهمة عبر «طُلب الإلغاء ← جارٍ الإيقاف ← انتهى»، وإذا ظهر تحذير بأن الاستدلال الأساسي قد يبقى يعمل فهذا يعني أن النموذج داخل العملية لا يمكن إيقافه قسراً وأن مرحلة وقت التشغيل هي الحقيقة.
+rtApprovalHelp	عدد الموافقات في سطر واحد: هو عدد المهام التي تنتظر تأكيدك على الهاتف الآن، ولا تتقدم من تلقاء نفسها دون تأكيد أو رفض.
 rtCancel	إلغاء
 rtUnavailable	تعذّرت قراءة حالة التشغيل
 rtBadgeOff	غير مركّب
