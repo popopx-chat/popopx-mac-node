@@ -25,7 +25,10 @@ import Foundation
 
 /// One allow rule. Anything not matched by a rule is denied. A `"*"` device
 /// is accepted so the owner can write "any paired device may read the
-/// workspace", but operations and resource prefixes are always explicit.
+/// workspace". Operations are always explicit. A `"*"` resource prefix admits
+/// any resource; it exists for flows whose resources are runtime-named (solo
+/// steps authorize workspace-relative paths), where the operation list remains
+/// the gate and the executor enforces resource containment.
 public struct ZeroTrustRule: Codable, Sendable, Equatable {
     public var deviceID: String
     public var operations: [String]
@@ -49,9 +52,10 @@ public struct ZeroTrustPolicy: Codable, Sendable, Equatable {
 
     /// Component-aware prefix match: `workspace` admits `workspace/a.mp4`
     /// but never `workspace2/a.mp4`. Logical resources (`solo.render:x`) end
-    /// in a separator of their own.
+    /// in a separator of their own. `"*"` admits everything.
     static func resourceMatches(_ resource: String, prefixes: [String]) -> Bool {
         for prefix in prefixes where !prefix.isEmpty {
+            if prefix == "*" { return true }
             if resource == prefix { return true }
             let boundary: String
             if prefix.hasSuffix("/") || prefix.hasSuffix(":") || prefix.hasSuffix(".") {
@@ -239,7 +243,7 @@ public actor ZeroTrustDecisionPoint {
     }
 
     private let signer: ZeroTrustSigner
-    private let policy: ZeroTrustPolicy
+    private var policy: ZeroTrustPolicy
     private let clock: @Sendable () -> Date
     private let credentialLifetime: TimeInterval
     private var ledger: AgentJSONLedger<LedgerState>? = nil
@@ -306,6 +310,16 @@ public actor ZeroTrustDecisionPoint {
     }
 
     public func warning() -> String? { ledgerWarning }
+
+    /// Replaces the rule set. The composition root seeds one rule per live
+    /// paired device (rebuilt when the pairing directory changes), so the
+    /// default-deny policy tracks pairings without a PDP restart. Revocation
+    /// stays in the persistent ledger and is checked independently of rules.
+    public func updatePolicy(_ policy: ZeroTrustPolicy) {
+        self.policy = policy
+    }
+
+    public func policySnapshot() -> ZeroTrustPolicy { policy }
 
     public func isRevoked(_ deviceID: String) -> Bool { revoked.contains(deviceID) }
 

@@ -171,6 +171,26 @@ final class SentinelLockdownTests: XCTestCase {
         XCTAssertEqual(viaConsole.metrics["caller"]?.stringValue, "local_console")
     }
 
+    // MARK: - ③d Audit sink is a precondition
+
+    func testUnwritableAuditLedgerRefusesTheTriggerBeforeAnyStep() async throws {
+        let harness = await makeHarness()
+        // A regular file where the ledger directory belongs makes every
+        // write under it fail deterministically (createDirectory cannot
+        // replace a file with a directory).
+        try Data("not a directory".utf8)
+            .write(to: harness.directory.appendingPathComponent("ledger"))
+
+        let refused = await harness.engines.execute(lockCommand())
+        XCTAssertFalse(refused.ok, "a lockdown that cannot be recorded must not run")
+        XCTAssertEqual(refused.metrics["refusal"]?.stringValue, "audit_unavailable")
+        XCTAssertEqual(refused.metrics["accepted"]?.boolValue, false)
+
+        let document = await harness.settings.current()
+        XCTAssertNil(document.sentinel.lastLockAt, "an audit refusal must not arm the debounce")
+        XCTAssertTrue(harness.ledgerRows.isEmpty)
+    }
+
     // MARK: - Irreversible steps need the owner's receipt
 
     func testIrreversibleStepsExecuteZeroTimesWithoutApproval() async throws {

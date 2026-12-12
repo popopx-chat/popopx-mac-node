@@ -8,8 +8,10 @@
 //  matching rule and persists the event *and* the decision before returning.
 //
 //  Actions are the brief's four: LOG_ONLY, ALERT, PAUSE_TASK and
-//  BLOCK_OPERATION. An unmatched event falls back by severity — critical
-//  events block, everything else alerts — so an unrecognized attack is loud
+//  BLOCK_OPERATION. Rule matching is exact-kind only and independent of rule
+//  order: a wildcard never preempts an exact rule, so an unmatched event
+//  always reaches the severity fallback — critical events block,
+//  warning/notice alert, info logs — and an unrecognized attack is loud
 //  rather than silent. A decision that cannot be persisted throws: callers
 //  must treat an unrecorded action as a refusal, never as a pass.
 //
@@ -77,8 +79,7 @@ public struct SentinelRule: Codable, Sendable, Equatable {
         SentinelRule(kind: "auth_failure", action: .alert, reason: "sender authentication failed"),
         SentinelRule(kind: "task_timeout", action: .alert, reason: "a task overran its deadline"),
         SentinelRule(kind: "step_failed", action: .alert, reason: "an execution step failed"),
-        SentinelRule(kind: "plan_refused", action: .alert, reason: "a plan was refused before execution"),
-        SentinelRule(kind: "*", action: .alert, reason: "unmatched event falls back to alert")
+        SentinelRule(kind: "plan_refused", action: .alert, reason: "a plan was refused before execution")
     ]
 }
 
@@ -188,7 +189,10 @@ public actor SentinelEventCollector {
     public func eventCount() -> Int { entries.count }
 
     private func decide(_ event: SentinelEvent) -> SentinelDecision {
-        if let rule = rules.first(where: { $0.kind == event.kind || $0.kind == "*" }) {
+        // Exact-kind match only. A `"*"` rule is deliberately not honored:
+        // matching it here would let rule order decide the action and would
+        // make the severity fallback unreachable for unknown kinds.
+        if let rule = rules.first(where: { $0.kind == event.kind }) {
             return SentinelDecision(
                 eventID: event.id,
                 action: rule.action,
@@ -196,7 +200,7 @@ public actor SentinelEventCollector {
                 reason: rule.reason
             )
         }
-        // Fail loud, not silent: without a rule table the severity decides.
+        // Fail loud, not silent: without an exact rule the severity decides.
         let action: SentinelAction
         switch event.severity {
         case .critical: action = .blockOperation

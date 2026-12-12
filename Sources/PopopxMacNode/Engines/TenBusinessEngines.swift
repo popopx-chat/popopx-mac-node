@@ -65,6 +65,10 @@ public actor TenBusinessEngines: NodeEngines {
     /// the composition root through `attachSentinelApprovalGate`; while it is
     /// nil the engine fails closed (destructive steps are deferred, never run).
     var sentinelApprovalGate: OneShotApprovalGate?
+    /// The sentinel's webhook signing secret, once migration has moved it out
+    /// of the settings document. A document that still carries a value wins
+    /// (rollback or bare run); this store only fills the gap after migration.
+    let sentinelSecrets: (any HubSecretStoring)?
     /// Answers "is this key on the paired-device whitelist *right now*". The
     /// bridge already admits only paired contacts, but the engine re-asks so a
     /// hand-built `NodeCommand` cannot skip the second gate.
@@ -155,7 +159,8 @@ public actor TenBusinessEngines: NodeEngines {
         hub: ConsoleEventHub = .shared,
         gate: OneShotApprovalGate? = nil,
         pairedDeviceAllowlist: (@Sendable (String) async -> Bool)? = nil,
-        ledgerDirectory: URL? = nil
+        ledgerDirectory: URL? = nil,
+        sentinelSecrets: (any HubSecretStoring)? = nil
     ) {
         self.settings = settings
         self.hub = hub
@@ -163,6 +168,7 @@ public actor TenBusinessEngines: NodeEngines {
         self.sentinelApprovalGate = gate
         self.pairedDeviceAllowlist = pairedDeviceAllowlist
         self.ledgerDirectory = ledgerDirectory ?? AppPaths.ledger
+        self.sentinelSecrets = sentinelSecrets
     }
 
     /// Installs the gate the sentinel redeems before an irreversible step. Kept
@@ -534,7 +540,11 @@ public actor TenBusinessEngines: NodeEngines {
     /// Maps the wire `serviceId` onto an engine. The extra aliases exist because
     /// the iOS build shipped two ids before the frozen `EngineKind` raw values
     /// settled; unknown ids return `nil` so the caller can emit a readable card.
-    static func engine(for serviceId: String) -> EngineKind? {
+    /// The serviceId → engine mapping every surface folds through (the phone
+    /// router, the engine handles and the console's engine routes). Public so
+    /// the composition root can name the engine before it converges a command
+    /// through the unified execution funnel.
+    public static func engine(for serviceId: String) -> EngineKind? {
         let normalised = serviceId
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()

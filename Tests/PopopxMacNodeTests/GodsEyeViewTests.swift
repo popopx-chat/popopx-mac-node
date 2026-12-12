@@ -699,7 +699,7 @@ final class GodsEyeViewTests: XCTestCase {
         XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.papTasks))
         XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.papRegistryTasks))
         XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.papRegistration))
-        XCTAssertEqual(ConsoleRoute.all.count, 65)
+        XCTAssertEqual(ConsoleRoute.all.count, 68)
         XCTAssertFalse(GodsEyeViewSnapshot.disabled.enabled)
         XCTAssertFalse(GodsEyeViewSnapshot.disabled.running)
         XCTAssertEqual(GodsEyeViewSnapshot.disabled.bindHost, "127.0.0.1")

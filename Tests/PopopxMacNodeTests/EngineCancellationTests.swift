@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import PopopxMacNode
 
@@ -309,5 +310,103 @@ final class EngineCancellationTests: XCTestCase {
         XCTAssertEqual(actual, .cancelled)
         await gate.open()
         _ = await run.value
+    }
+
+    // MARK: - SIGTERM → grace → SIGKILL escalation
+    //
+    // `exec sleep` keeps the trapping disposition (an ignored signal stays
+    // ignored across exec), so the spawned pid itself is the child that
+    // ignores SIGTERM — nothing is orphaned behind the shell.
+
+    private func spawnTrappingChild() throws -> (process: Process, exited: XCTestExpectation) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "trap '' TERM; exec sleep 30"]
+        let exited = expectation(description: "child exits")
+        process.terminationHandler = { _ in exited.fulfill() }
+        try process.run()
+        return (process, exited)
+    }
+
+    private func spawnCooperativeChild() throws -> (process: Process, exited: XCTestExpectation) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["30"]
+        let exited = expectation(description: "child exits")
+        process.terminationHandler = { _ in exited.fulfill() }
+        try process.run()
+        return (process, exited)
+    }
+
+    func testChildThatIgnoresSigtermIsKilledAfterTheGraceWindow() async throws {
+        let spawned = try spawnTrappingChild()
+        try? await Task.sleep(for: .milliseconds(300))
+        let started = Date()
+        ProcessTerminator(graceSeconds: 0.5).terminate(spawned.process)
+        await fulfillment(of: [spawned.exited], timeout: 5)
+        let elapsed = Date().timeIntervalSince(started)
+
+        XCTAssertFalse(spawned.process.isRunning, "the escalation must settle a child that ignores SIGTERM")
+        XCTAssertEqual(spawned.process.terminationReason, .uncaughtSignal)
+        XCTAssertEqual(spawned.process.terminationStatus, SIGKILL, "the grace window ends in SIGKILL")
+        XCTAssertGreaterThanOrEqual(elapsed, 0.4, "the kill must wait out the grace window")
+        XCTAssertLessThan(elapsed, 4)
+    }
+
+    func testChildThatHonorsSigtermExitsBeforeTheEscalation() async throws {
+        let spawned = try spawnCooperativeChild()
+        let started = Date()
+        ProcessTerminator(graceSeconds: 10).terminate(spawned.process)
+        await fulfillment(of: [spawned.exited], timeout: 5)
+        let elapsed = Date().timeIntervalSince(started)
+
+        XCTAssertEqual(spawned.process.terminationReason, .uncaughtSignal)
+        XCTAssertEqual(
+            spawned.process.terminationStatus, SIGTERM,
+            "a cooperative child must exit on SIGTERM, not SIGKILL")
+        XCTAssertLessThan(elapsed, 2, "no escalation is spent on a child that already exited")
+    }
+
+    func testRepeatedTerminationRequestsStillEscalate() async throws {
+        let spawned = try spawnTrappingChild()
+        try? await Task.sleep(for: .milliseconds(300))
+        let terminator = ProcessTerminator(graceSeconds: 0.5)
+        terminator.terminate(spawned.process)
+        terminator.terminate(spawned.process)
+        terminator.terminate(spawned.process)
+        await fulfillment(of: [spawned.exited], timeout: 5)
+
+        XCTAssertEqual(
+            spawned.process.terminationStatus, SIGKILL,
+            "a repeated request must not cancel the scheduled escalation")
+        XCTAssertEqual(spawned.process.terminationReason, .uncaughtSignal)
+    }
+
+    func testCancellingASigtermTrappingRunSettlesViaSigkill() async {
+        let task = Task {
+            await Shell.run("/bin/sh", ["-c", "trap '' TERM; exec sleep 30"], timeout: 60)
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        task.cancel()
+        let cancelledAt = Date()
+        let result = await task.value
+        let settled = Date().timeIntervalSince(cancelledAt)
+
+        XCTAssertTrue(result.cancelled)
+        XCTAssertFalse(result.succeeded)
+        XCTAssertEqual(result.exitCode, SIGKILL, "a child that ignores SIGTERM must be killed after the grace window")
+        XCTAssertTrue(result.stderr.contains("SIGKILL"), result.stderr)
+        XCTAssertTrue(result.stderr.contains("cancelled"), result.stderr)
+        XCTAssertGreaterThanOrEqual(settled, 2.5, "the graceful signal is tried first")
+        XCTAssertLessThan(settled, 10)
+    }
+
+    func testWatchdogEscalatesAHungChildToSigkill() async {
+        let result = await Shell.run("/bin/sh", ["-c", "trap '' TERM; exec sleep 30"], timeout: 0.5)
+
+        XCTAssertTrue(result.timedOut)
+        XCTAssertEqual(result.exitCode, SIGKILL)
+        XCTAssertTrue(result.stderr.contains("watchdog"), result.stderr)
+        XCTAssertTrue(result.stderr.contains("SIGKILL"), result.stderr)
     }
 }
