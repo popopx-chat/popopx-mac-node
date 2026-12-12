@@ -3449,6 +3449,15 @@ public enum AppPaths {
     public static var mcpServersFile: URL { config.appendingPathComponent("mcp_servers.json") }
     public static var pairedDevicesFile: URL { pairing.appendingPathComponent("devices.json") }
     public static var nodeKeyFile: URL { pairing.appendingPathComponent("node.key") }
+    /// The HKDF salt for mesh job encryption. Deliberately *not* the node key:
+    /// sharing the file made the salt change with every identity migration and
+    /// left no way to migrate either one alone. Legacy installs are copied once
+    /// by `ENGVideoChain.nodeSalt()`.
+    public static var nodeSaltFile: URL { pairing.appendingPathComponent("node-salt.key") }
+    /// The first-run onboarding state: node name, local-only posture, the port
+    /// the console actually bound and the completion timestamps. Safe default
+    /// configuration, never a secret.
+    public static var onboardingFile: URL { config.appendingPathComponent("onboarding.json") }
     public static var offerFile: URL { pairing.appendingPathComponent("offer.json") }
     /// The per-launch console bearer, written 0600 by `--headless` for operators
     /// who have no menu bar to copy it from. Never printed to stdout or a log;
@@ -5098,6 +5107,28 @@ public protocol NodeConsoleFacade: Sendable {
     /// The owner's explicit confirmation: arms a forced install (audited first)
     /// and releases a pending drain deferral immediately.
     func sparkleUpdateForceInstall() async -> SparkleUpdateStatus
+
+    // MARK: Out-of-the-box onboarding
+
+    /// The first-run card and window share this one payload: identity source,
+    /// hardware advice, capabilities and the console port actually bound. A
+    /// facade without an onboarding context answers `.unavailable`, never an
+    /// invented snapshot.
+    func onboardingStatus() async -> OnboardingStatusPayload
+    /// The pairing-URI QR. Rides the same strict URI as the native window;
+    /// nil when the identity is not resolved or the QR renderer refused.
+    func onboardingQR(pixelSize: Int) async -> QRAsset?
+    /// Persists the owner's Step-1 answer and marks the first run complete.
+    /// The name also lands in settings; the local-only posture is reported,
+    /// not toggled — the console binds loopback unconditionally.
+    func onboardingComplete(nodeName: String, localOnly: Bool) async -> OnboardingActionResult
+    /// 「稍后再说」: the state records the skip so the window stops popping,
+    /// and the full wizard stays reachable from the menu bar.
+    func onboardingSkip() async -> OnboardingActionResult
+    /// 「一键运行演示任务」: one low-risk zero-download action through the
+    /// shared runtime — the owner sees the node actually work before any
+    /// model package exists.
+    func onboardingDemo() async -> OnboardingDemoReport
 }
 
 /// Facade-level answer when no mesh runtime is assembled or the runtime
@@ -5518,6 +5549,45 @@ public extension NodeConsoleFacade {
     func sparkleUpdateSetPolicy(_ policy: UpdatePolicy) async -> SparkleUpdateStatus { .absent }
 
     func sparkleUpdateForceInstall() async -> SparkleUpdateStatus { .absent }
+
+    // MARK: Out-of-the-box onboarding
+
+    /// A facade without an onboarding context says so; the card renders
+    /// 「未装配」 instead of inventing an identity or a tier.
+    func onboardingStatus() async -> OnboardingStatusPayload { .unavailable }
+
+    func onboardingQR(pixelSize: Int) async -> QRAsset? { nil }
+
+    func onboardingComplete(nodeName: String, localOnly: Bool) async -> OnboardingActionResult {
+        OnboardingActionResult(
+            ok: false,
+            outcome: "refused",
+            detail: "本节点未装配首次引导 / this facade has no first-run onboarding",
+            onboarding: .unavailable
+        )
+    }
+
+    func onboardingSkip() async -> OnboardingActionResult {
+        OnboardingActionResult(
+            ok: false,
+            outcome: "refused",
+            detail: "本节点未装配首次引导 / this facade has no first-run onboarding",
+            onboarding: .unavailable
+        )
+    }
+
+    func onboardingDemo() async -> OnboardingDemoReport {
+        OnboardingDemoReport(
+            ok: false,
+            outcome: "refused",
+            detail: "本节点未装配首次引导 / this facade has no first-run onboarding",
+            taskID: nil,
+            engine: "",
+            action: "",
+            state: "absent",
+            onboarding: .unavailable
+        )
+    }
 }
 
 // MARK: - Console API paths
@@ -5761,6 +5831,17 @@ public enum ConsoleRoute {
     public static let sparklePolicy = "/api/update/sparkle/policy"
     public static let sparkleForce = "/api/update/sparkle/force"
 
+    // MARK: Out-of-the-box onboarding
+    //
+    // Status and QR are GETs so the first-run card and the native window share
+    // one cheap poll; the QR PNG is served by the same GET once the page has
+    // the status. The token gate applies like every other `/api/` route: the
+    // payload names the node but carries no credential, which is why the route
+    // may stay readable-with-token rather than owner-confirmed.
+
+    public static let onboardingStatus = "/api/onboarding/status"
+    public static let onboardingQR = "/api/onboarding/qr.png"
+
     /// `/v1/tools/{domain}/proposals/{id}/{verb}` — the approval gate, addressed by
     /// proposal id.
     public static func proposalDecision(_ domain: String, id: String, verb: String) -> String {
@@ -5802,7 +5883,8 @@ public enum ConsoleRoute {
         meshStatus, meshControl, meshDispatch,
         papCapabilities, papStatus, papTasks, papRegistryTasks, papRegistration,
         runtimeStatus, runtimeCancel, runtimeSolo,
-        sparkleStatus, sparkleCheck, sparklePolicy, sparkleForce
+        sparkleStatus, sparkleCheck, sparklePolicy, sparkleForce,
+        onboardingStatus, onboardingQR
     ]
 
     /// The tool endpoints, kept out of `all` because `all` is the SPA surface the

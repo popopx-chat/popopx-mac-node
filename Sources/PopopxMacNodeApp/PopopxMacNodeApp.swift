@@ -292,6 +292,14 @@ public actor NodeConsole: NodeConsoleFacade {
     /// the library-facing half (policy, feed validation, drain guard) is what
     /// the tests exercise.
     private var sparkleUpdateController: SparkleUpdateController?
+    /// First-run onboarding: the persisted state, the hardware reading and the
+    /// seed store, assembled once by the composition root. nil means this node
+    /// was launched without one (`swift test`, tools) and the facade answers
+    /// `.unavailable` instead of inventing a snapshot.
+    private let onboarding: OnboardingContext?
+    /// Bootstrap warnings (port fallback exhausted, onboarding state unwritable)
+    /// that belong in every status payload this process serves.
+    private let onboardingWarnings: [String]
     /// P4-10: the boot-built tool registry, kept so the developer surface can
     /// list it and dry-run candidate descriptors. Registration itself stays
     /// in-process; no console verb writes to this catalog.
@@ -381,7 +389,9 @@ public actor NodeConsole: NodeConsoleFacade {
         engines: any NodeEngines,
         settings: SettingsStore = .shared,
         hub: ConsoleEventHub = .shared,
-        sentinelSecrets: any HubSecretStoring = SentinelWebhookSecret.makeStore()
+        sentinelSecrets: any HubSecretStoring = SentinelWebhookSecret.makeStore(),
+        onboarding: OnboardingContext? = nil,
+        onboardingWarnings: [String] = []
     ) {
         self.environment = environment
         self.signaling = signaling
@@ -389,6 +399,8 @@ public actor NodeConsole: NodeConsoleFacade {
         self.settings = settings
         self.hub = hub
         self.sentinelSecrets = sentinelSecrets
+        self.onboarding = onboarding
+        self.onboardingWarnings = onboardingWarnings
     }
 
     // MARK: Lifecycle
@@ -6226,6 +6238,183 @@ public actor NodeConsole: NodeConsoleFacade {
         return await sparkleUpdateController.forceInstall()
     }
 
+    // MARK: NodeConsoleFacade — out-of-the-box onboarding
+
+    /// The one payload the native window and the web card share: the identity
+    /// from the signalling layer, the hardware reading taken at boot, the state
+    /// file, and the port the listener actually bound.
+    public func onboardingStatus() async -> OnboardingStatusPayload {
+        guard let onboarding else { return .unavailable }
+        let identity = await signaling.identity()
+        let fingerprint = OnboardingStatusPayload.fingerprint(publicKeyBase64URL: identity.publicKey)
+        let uri = NodePairingURI(nodeID: identity.nodeId, fingerprint: fingerprint)?.string
+        let port = await consoleServer?.boundConsolePort
+        return onboarding.payload(
+            nodeID: identity.nodeId,
+            fingerprint: fingerprint,
+            pairingURI: uri,
+            consolePort: port.map(Int.init),
+            warnings: onboardingWarnings
+        )
+    }
+
+    public func onboardingQR(pixelSize: Int) async -> QRAsset? {
+        let status = await onboardingStatus()
+        guard status.available, let uri = status.pairingURI else { return nil }
+        return OnboardingQRCode.render(uri: uri, pixelSize: pixelSize)
+    }
+
+    /// Persists the Step-1 answer and finishes the first run. The name lands in
+    /// both the onboarding state and `settings.json`; `localOnly` is recorded,
+    /// not toggled — the console binds loopback unconditionally.
+    public func onboardingComplete(nodeName: String, localOnly: Bool) async -> OnboardingActionResult {
+        guard let onboarding else { return Self.onboardingAbsent() }
+        let trimmed = nodeName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = trimmed.isEmpty
+            ? (onboarding.store.load()?.nodeName ?? FirstRunBootstrap.defaultNodeName())
+            : String(trimmed.prefix(80))
+        guard onboarding.store.update({ state in
+            state.nodeName = resolved
+            state.localOnly = localOnly
+            state.completed = true
+            state.skipped = false
+            state.completedAt = Date()
+        }) != nil else {
+            return OnboardingActionResult(
+                ok: false,
+                outcome: "failed",
+                detail: "引导状态无法写入本机 / the onboarding state could not be persisted",
+                onboarding: await onboardingStatus()
+            )
+        }
+        _ = await settings.mutate { document in
+            document.nodeName = resolved
+            document = document.withWizardCompleted()
+        }
+        await hub.publish(
+            .system,
+            "开箱即用引导已完成，节点「\(resolved)」已就绪 / first-run onboarding completed; “\(resolved)” is ready",
+            level: .success,
+            payload: ["nodeName": .string(resolved)]
+        )
+        return OnboardingActionResult(
+            ok: true,
+            outcome: "completed",
+            detail: "节点已就绪，可从菜单栏随时重开引导 / the node is ready; reopen the tour from the menu bar at any time",
+            onboarding: await onboardingStatus()
+        )
+    }
+
+    /// 「稍后再说」: records the skip so the window stops popping and marks the
+    /// setup question answered, so the legacy wizard does not auto-open either.
+    /// The tour stays reachable from the menu bar.
+    public func onboardingSkip() async -> OnboardingActionResult {
+        guard let onboarding else { return Self.onboardingAbsent() }
+        guard onboarding.store.update({ state in
+            state.skipped = true
+            state.completed = false
+            state.completedAt = nil
+        }) != nil else {
+            return OnboardingActionResult(
+                ok: false,
+                outcome: "failed",
+                detail: "引导状态无法写入本机 / the onboarding state could not be persisted",
+                onboarding: await onboardingStatus()
+            )
+        }
+        _ = await settings.mutate { document in
+            document = document.withWizardCompleted()
+        }
+        await hub.publish(
+            .system,
+            "首次引导已跳过，可随时从菜单栏重开 / first-run tour skipped; reopen it from the menu bar",
+            level: .notice
+        )
+        return OnboardingActionResult(
+            ok: true,
+            outcome: "skipped",
+            detail: "已跳过引导，节点照常运行 / the tour is skipped; the node keeps working",
+            onboarding: await onboardingStatus()
+        )
+    }
+
+    /// 「一键运行演示任务」: one low-risk zero-download action through the
+    /// shared runtime. The sentinel status read is deterministic, model-free and
+    /// audit-gated, so the owner sees the node actually work before any model
+    /// package exists.
+    public func onboardingDemo() async -> OnboardingDemoReport {
+        let engine = EngineKind.phantomSentinel.rawValue
+        let action = "status"
+        guard onboarding != nil else {
+            return OnboardingDemoReport(
+                ok: false,
+                outcome: "refused",
+                detail: "本节点未装配首次引导 / this facade has no first-run onboarding",
+                taskID: nil,
+                engine: engine,
+                action: action,
+                state: "absent",
+                onboarding: .unavailable
+            )
+        }
+        guard let executionCoordinator, let principalRegistry else {
+            return OnboardingDemoReport(
+                ok: false,
+                outcome: "refused",
+                detail: "本节点未装配统一执行运行时 / this node has no unified execution runtime assembled",
+                taskID: nil,
+                engine: engine,
+                action: action,
+                state: "absent",
+                onboarding: await onboardingStatus()
+            )
+        }
+        let session: VerifiedPrincipalSession
+        do {
+            session = try await principalRegistry.mintOperatorSession(
+                capabilities: NodeExecutionCoordinator.grantedOperations
+            )
+        } catch {
+            return OnboardingDemoReport(
+                ok: false,
+                outcome: "refused",
+                detail: "执行主体校验失败 / identity refused: \(error)",
+                taskID: nil,
+                engine: engine,
+                action: action,
+                state: "refused",
+                onboarding: await onboardingStatus()
+            )
+        }
+        let report = await executionCoordinator.execute(
+            session: session,
+            engine: engine,
+            action: action,
+            payload: [:],
+            origin: .localConsole
+        )
+        let ok = report.outcome == .completed && (report.engineResult?.ok ?? false)
+        return OnboardingDemoReport(
+            ok: ok,
+            outcome: report.outcome.rawValue,
+            detail: report.detail,
+            taskID: report.taskID,
+            engine: engine,
+            action: action,
+            state: report.outcome.rawValue,
+            onboarding: await onboardingStatus()
+        )
+    }
+
+    private static func onboardingAbsent() -> OnboardingActionResult {
+        OnboardingActionResult(
+            ok: false,
+            outcome: "refused",
+            detail: "本节点未装配首次引导 / this facade has no first-run onboarding",
+            onboarding: .unavailable
+        )
+    }
+
     private static func meshSurfaceFailure(_ error: Error) -> MeshSurfaceFailure {
         let category = (error as? any NodeStructuredError)?.category ?? .nonRetryable
         return .refused("\(error)", category: category)
@@ -6294,6 +6483,15 @@ final class NodeModel: ObservableObject {
     @Published var wizardTestResult: String?
     @Published var wizardTestSending = false
     @Published var wizardTestDelivered: Bool
+    /// The zero-terminal first run, shared with the web card: the same
+    /// `OnboardingStatusPayload` the console serves, plus the PNG the 3-step
+    /// window renders. nil until bootstrap reads the first payload.
+    @Published var onboarding: OnboardingStatusPayload?
+    @Published var onboardingImage: NSImage?
+    @Published var onboardingStep = 1
+    @Published var onboardingDemoRunning = false
+    @Published var onboardingDemoResult: String?
+    @Published var onboardingSaving = false
 
     let headless: Bool
     private var console: NodeConsole?
@@ -6301,6 +6499,7 @@ final class NodeModel: ObservableObject {
     private var refreshTask: Task<Void, Never>?
     private var signalsInstalled = false
     private var wizardWindow: NSWindow?
+    private var onboardingWindow: NSWindow?
 
     static let wizardTestSentKey = "popopx.wizard.testSent"
 
@@ -6376,11 +6575,13 @@ final class NodeModel: ObservableObject {
             await stack.server.openInBrowser()
         }
 
+        let boundPort = await stack.server.boundConsolePort
         await ConsoleEventHub.shared.publish(
             .system,
-            "控制台监听 \(NodeWire.consoleHost):\(NodeWire.consolePort) / console listening",
+            "控制台监听 \(NodeWire.consoleHost):\(boundPort) / console listening",
             level: .success
         )
+        onboarding = await stack.console.onboardingStatus()
         startPolling()
     }
 
@@ -6436,6 +6637,7 @@ final class NodeModel: ObservableObject {
                 let snapshot = await console.snapshot()
                 self.snapshot = snapshot
                 self.sparkleUpdate = await console.sparkleUpdateStatus()
+                self.onboarding = await console.onboardingStatus()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
@@ -6608,9 +6810,102 @@ final class NodeModel: ObservableObject {
 
     func maybeShowWizardOnFirstRun() async {
         guard !headless else { return }
+        // The zero-terminal first run owns the auto-open: name, hardware advice
+        // and the pairing QR in three steps. The legacy four-step wizard stays
+        // reachable from the menu bar for an owner who wants the fuller setup.
+        if let status = await console?.onboardingStatus(), status.available,
+           !status.completed, !status.skipped {
+            showOnboarding()
+            return
+        }
         let current = await SettingsStore.shared.current()
         guard !current.wizardCompleted else { return }
         showWizard()
+    }
+
+    // MARK: Out-of-the-box onboarding (3-step)
+
+    /// Auto-opened once on first run, reopenable from the menu bar at any
+    /// time. One window is kept, so a second open shows the same step.
+    func showOnboarding() {
+        refreshOnboardingImage()
+        if let window = onboardingWindow {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let host = NSHostingController(rootView: FirstRunOnboardingView().environmentObject(self))
+        let window = NSWindow(contentViewController: host)
+        window.title = "POPOPX · 开箱即用 / First Run"
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.isReleasedWhenClosed = false
+        window.center()
+        onboardingWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func hideOnboarding() {
+        onboardingWindow?.orderOut(nil)
+    }
+
+    func refreshOnboardingImage() {
+        guard let console else { return }
+        Task {
+            let asset = await console.onboardingQR(pixelSize: 1024)
+            onboardingImage = asset.flatMap { NSImage(data: $0.png) }
+        }
+    }
+
+    /// 「完成」: persists the Step-1 answer, marks the first run done and
+    /// closes the window. The failure path keeps the window open with the
+    /// payload's warnings visible instead of pretending success.
+    func completeOnboarding(nodeName: String, localOnly: Bool) {
+        guard let console else { return }
+        onboardingSaving = true
+        Task {
+            let result = await console.onboardingComplete(nodeName: nodeName, localOnly: localOnly)
+            onboardingSaving = false
+            onboarding = result.onboarding
+            if result.ok {
+                hideOnboarding()
+            } else {
+                lastError = result.detail
+            }
+            refreshNow()
+        }
+    }
+
+    func skipOnboarding() {
+        guard let console else { return }
+        onboardingSaving = true
+        Task {
+            let result = await console.onboardingSkip()
+            onboardingSaving = false
+            onboarding = result.onboarding
+            if result.ok {
+                hideOnboarding()
+            } else {
+                lastError = result.detail
+            }
+            refreshNow()
+        }
+    }
+
+    /// 「一键运行演示任务」: one real action through the shared runtime, so the
+    /// owner watches the node work before any model package exists.
+    func runOnboardingDemo() {
+        guard let console else { return }
+        onboardingDemoRunning = true
+        onboardingDemoResult = nil
+        Task {
+            let report = await console.onboardingDemo()
+            onboardingDemoRunning = false
+            onboarding = report.onboarding
+            onboardingDemoResult = report.ok
+                ? "演示任务完成 · \(report.engine)·\(report.action) · \(report.state)"
+                : "演示任务未完成 / demo did not complete: \(report.detail)"
+        }
     }
 
     /// Reopenable at any time from the menu bar; the window is created once and
@@ -6728,7 +7023,22 @@ final class NodeModel: ObservableObject {
     private static func buildStack() -> (console: NodeConsole, server: LocalWebConsoleServer) {
         let hub = ConsoleEventHub.shared
         let settings = SettingsStore.shared
-        let bridge = MacNodePopopxBridge(settings: settings, hub: hub)
+        // The zero-terminal first run: resolve (or mint) the node identity in
+        // the Keychain, pick a bindable loopback console port and persist the
+        // onboarding state before anything else asks for them. The bridge below
+        // loads the same seed through the same resolver, so the first launch
+        // and every later launch agree about where the identity lives.
+        let identitySeedStore = SecretBackedNodeIdentitySeedStore(secrets: HubSecrets.makeStore())
+        let onboardingStore = OnboardingStore()
+        let firstRun = FirstRunBootstrap.prepare(
+            store: onboardingStore,
+            identityStore: identitySeedStore
+        )
+        let bridge = MacNodePopopxBridge(
+            settings: settings,
+            hub: hub,
+            identitySeedStore: identitySeedStore
+        )
         // One store instance shared by the migration (console boot) and the
         // engine's signing resolver, so a bundled run reads exactly the item
         // migration wrote; a bare run gets one volatile store and the
@@ -6746,16 +7056,26 @@ final class NodeModel: ObservableObject {
             },
             sentinelSecrets: sentinelSecrets
         )
+        let onboarding = OnboardingContext(
+            store: onboardingStore,
+            hardware: NodeHardwareProfiler().reading(),
+            consoleHost: NodeWire.consoleHost,
+            recordedPort: firstRun.consolePort.map(Int.init) ?? firstRun.state.consolePort,
+            identityStore: identitySeedStore
+        )
         let console = NodeConsole(
             environment: NodeEnvironment(),
             signaling: bridge,
             engines: engines,
             settings: settings,
             hub: hub,
-            sentinelSecrets: sentinelSecrets
+            sentinelSecrets: sentinelSecrets,
+            onboarding: onboarding,
+            onboardingWarnings: firstRun.warnings
         )
         return (console, LocalWebConsoleServer(
             facade: console,
+            port: firstRun.consolePort ?? NodeWire.consolePort,
             securityAudit: RequestAuditLog(url: AppPaths.consoleSecurityAuditFile)))
     }
 
@@ -7365,6 +7685,305 @@ struct FirstRunWizardView: View {
     }
 }
 
+// MARK: - Out-of-the-box onboarding (3 steps)
+
+/// The zero-terminal first run: three steps — name, hardware advice with the
+/// zero-download capability catalog, and the pairing QR with a one-click demo
+/// task. Every value painted here comes from the same `OnboardingStatusPayload`
+/// the web card serves, so the two surfaces cannot disagree.
+struct FirstRunOnboardingView: View {
+    @EnvironmentObject private var model: NodeModel
+    @State private var nodeName = ""
+    @State private var nameSeeded = false
+
+    private var language: ConsoleLanguage { model.snapshot?.settings.language ?? .system }
+
+    private func label(_ zh: String, _ en: String) -> String {
+        language.text(zh: zh, en: en)
+    }
+
+    private var status: OnboardingStatusPayload? { model.onboarding }
+    private var step: Int { min(max(model.onboardingStep, 1), 3) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            header
+            if let status {
+                switch step {
+                case 1: stepOne(status)
+                case 2: stepTwo(status)
+                default: stepThree(status)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(label("正在读取身份与硬件…", "Reading identity and hardware…"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Divider()
+            footer
+        }
+        .padding(20)
+        .frame(width: 580)
+        .onAppear(perform: seedName)
+        .onChange(of: model.onboarding?.nodeName ?? "") { _, _ in seedName() }
+        .onChange(of: step) { _, value in
+            if value == 3 { model.refreshOnboardingImage() }
+        }
+    }
+
+    /// The default is the Mac's own name; the field is seeded once so a poll
+    /// never overwrites what the owner is typing.
+    private func seedName() {
+        guard !nameSeeded, let name = status?.nodeName, !name.isEmpty else { return }
+        nodeName = name
+        nameSeeded = true
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "shippingbox.fill")
+                .font(.system(size: 22))
+                .foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label("开箱即用 · 三步完成设置", "Out of the box · three quick steps"))
+                    .font(.system(size: 15, weight: .semibold))
+                Text(label(
+                    "无需终端命令。全程在本机完成，控制台只监听回环地址。",
+                    "No terminal commands. Everything happens on this Mac; the console listens on loopback only."
+                ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(label("第 \(step)/3 步", "Step \(step) of 3"))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: Step 1 — name and local-only posture
+
+    private func stepOne(_ status: OnboardingStatusPayload) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(label("节点显示名称", "Node display name"))
+                .font(.headline)
+            TextField(label("例如：书房 Mac", "e.g. Study Mac"), text: $nodeName)
+                .textFieldStyle(.roundedBorder)
+            Text(label(
+                "默认使用这台 Mac 的名称，可随时在网页控制台修改。",
+                "Defaults to this Mac's name; change it any time in the web console."
+            ))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+
+            GroupBox {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "lock.shield.fill")
+                        .foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(label("本地私有模式（默认开启）", "Local private mode (on by default)"))
+                            .font(.subheadline.weight(.semibold))
+                        Text(label(
+                            "控制台只监听 \(status.consoleHost)，不向公网暴露任何端口；只有你本人在这台 Mac 上，或被你在手机上亲自配对的设备才能访问。高危操作仍然默认需要你在手机上一次性确认。",
+                            "The console listens on \(status.consoleHost) only — no public port. Access is limited to you at this Mac and to devices you pair yourself from the phone. High-risk actions still require your one-shot confirmation on the phone."
+                        ))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(4)
+            }
+        }
+    }
+
+    // MARK: Step 2 — hardware, tier and zero-download capabilities
+
+    private func stepTwo(_ status: OnboardingStatusPayload) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                hardwareStat(status.chipName, label("芯片", "Chip"))
+                hardwareStat("\(status.memoryGB) GB", label("内存", "Memory"))
+                hardwareStat("\(status.freeDiskGB) GB", label("可用磁盘", "Free disk"))
+                hardwareStat(language.text(zh: status.tierTitleZh, en: status.tierTitleEn), label("推荐档位", "Recommended tier"))
+            }
+            Text(language.text(zh: status.recommendationZh, en: status.recommendationEn))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Divider()
+
+            Text(label("已就绪能力 · 现在就能用，无需下载模型", "Ready now · zero model downloads"))
+                .font(.headline)
+            ForEach(status.readyCapabilities) { capability in
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundStyle(.green)
+                        .font(.caption)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(language.text(zh: capability.titleZh, en: capability.titleEn))
+                            .font(.caption)
+                        Text(language.text(zh: capability.detailZh, en: capability.detailEn))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Text(label("可选扩展模型包 · 需要下载，按需安装", "Optional packs · downloads, install when needed"))
+                .font(.headline)
+            ForEach(status.optionalPacks) { pack in
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "arrow.down.circle")
+                        .foregroundStyle(.secondary)
+                        .font(.caption)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(language.text(zh: pack.titleZh, en: pack.titleEn))
+                            .font(.caption)
+                        Text(language.text(zh: pack.detailZh, en: pack.detailEn))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private func hardwareStat(_ value: String, _ title: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(0.18)))
+    }
+
+    // MARK: Step 3 — pairing QR and the demo task
+
+    private func stepThree(_ status: OnboardingStatusPayload) -> some View {
+        HStack(alignment: .top, spacing: 16) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12).fill(Color.white)
+                if let image = model.onboardingImage {
+                    Image(nsImage: image)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(10)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .frame(width: 240, height: 240)
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.secondary.opacity(0.25)))
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text(label("用手机上的 POPOPX Chat 扫码", "Scan with POPOPX Chat on your phone"))
+                    .font(.subheadline.weight(.semibold))
+                if let uri = status.pairingURI {
+                    Text(uri)
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                } else {
+                    Text(label("身份尚未就绪，稍后自动出现", "Identity not ready yet; the QR appears once it is"))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                HStack(spacing: 6) {
+                    Text("ID \(status.nodeID)")
+                        .font(.caption2.monospaced())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                    Text("FP \(status.fingerprint)")
+                        .font(.caption2.monospaced())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                }
+                Text(label(
+                    "这个二维码代表本节点的长期身份，不含任何一次性凭据；配对确认始终在你的手机上完成。",
+                    "This QR is the node's long-term identity and carries no one-time credential; pairing confirmation always happens on your phone."
+                ))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                Divider()
+
+                Button {
+                    model.runOnboardingDemo()
+                } label: {
+                    HStack(spacing: 8) {
+                        if model.onboardingDemoRunning {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "play.circle.fill")
+                        }
+                        Text(label("一键运行演示任务", "Run the demo task"))
+                    }
+                }
+                .controlSize(.large)
+                .disabled(model.onboardingDemoRunning)
+
+                if let result = model.onboardingDemoResult {
+                    Text(result)
+                        .font(.caption)
+                        .foregroundStyle(model.onboardingDemoResult?.hasPrefix("演示任务完成") == true
+                                         || model.onboardingDemoResult?.hasPrefix("demo") == true
+                                         ? Color.green : Color.secondary)
+                        .lineLimit(3)
+                }
+                Text(label(
+                    "演示任务走与正式任务相同的统一运行时与安全审计，只做一次只读的哨兵状态检查。",
+                    "The demo rides the same unified runtime and audit trail as real work; it only performs a read-only sentinel status check."
+                ))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // MARK: Footer
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            Button(label("稍后再说", "Later")) { model.skipOnboarding() }
+                .disabled(model.onboardingSaving)
+            Spacer()
+            if step > 1 {
+                Button(label("上一步", "Back")) { model.onboardingStep = step - 1 }
+            }
+            if step < 3 {
+                Button(label("下一步", "Next")) { model.onboardingStep = step + 1 }
+                    .buttonStyle(.borderedProminent)
+            } else {
+                Button {
+                    model.completeOnboarding(nodeName: nodeName, localOnly: true)
+                } label: {
+                    HStack(spacing: 6) {
+                        if model.onboardingSaving {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(label("完成", "Finish"))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.onboardingSaving)
+            }
+        }
+    }
+}
+
 // MARK: - Menu content
 
 struct MenuBarContent: View {
@@ -7606,6 +8225,49 @@ struct MenuBarContent: View {
                     .foregroundStyle(.secondary)
             }
 
+            if let onboarding = model.onboarding, onboarding.available {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Label(label("开箱即用", "Out of the box"), systemImage: "shippingbox")
+                            .font(.caption)
+                        Spacer(minLength: 4)
+                        Text(onboarding.completed
+                             ? label("已就绪", "ready")
+                             : label("待完成引导", "tour pending"))
+                            .font(.caption2)
+                            .foregroundStyle(onboarding.completed ? Color.green : Color.orange)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(onboarding.readyCapabilities) { capability in
+                                Text(language.text(zh: capability.titleZh, en: capability.titleEn))
+                                    .font(.system(size: 9))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Color.green.opacity(0.10)))
+                                    .overlay(Capsule().stroke(Color.green.opacity(0.30)))
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        Button(label("显示配对二维码", "Show Pairing QR")) {
+                            model.onboardingStep = 3
+                            model.showOnboarding()
+                        }
+                        Button(label("重新打开新手引导", "Reopen First-Run Tour")) {
+                            model.onboardingStep = 1
+                            model.showOnboarding()
+                        }
+                    }
+                    .controlSize(.small)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.05)))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor.opacity(0.16)))
+            }
+
             if !pendingCards.isEmpty {
                 pendingApprovals
             }
@@ -7764,9 +8426,13 @@ struct MenuBarContent: View {
                 .foregroundStyle(.secondary)
         }
 
-        Toggle(label("开机自启", "Launch at Login"), isOn: Binding(
+        Toggle(label("登录时自动启动", "Launch at Login"), isOn: Binding(
             get: { model.loginItemEnabled },
             set: { model.setLaunchAtLogin($0) }
+        ))
+        .help(label(
+            "使用 macOS 的登录项（SMAppService）注册；在非 .app 运行时会安全降级并在下方报错。",
+            "Registers through the macOS login-items service (SMAppService); a non-.app run degrades safely and reports the error below."
         ))
 
         if let error = model.lastError {

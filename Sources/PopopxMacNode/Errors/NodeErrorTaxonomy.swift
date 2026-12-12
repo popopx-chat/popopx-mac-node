@@ -733,7 +733,7 @@ extension WEBConsoleError: NodeStructuredError {
         case .payloadTooLarge, .oversizedHead, .agentConflict: return .resourceExhausted
         case .notListening, .alreadyListening, .writerClosed: return .nonRetryable
         case .sendFailed, .connectionClosed, .agentFailed, .agentUnavailable, .meshUnavailable,
-             .papUnavailable: return .externalDependency
+             .papUnavailable, .onboardingUnavailable: return .externalDependency
         }
     }
 }

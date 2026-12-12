@@ -54,18 +54,24 @@ extension TenBusinessEngines {
         return rate
     }
 
-    /// The node secret used as an HKDF salt. If the pairing bridge has not
-    /// minted one yet, this creates it — mesh returns must stay decryptable
-    /// across a restart, so the file is durable, not per-run.
+    /// The node secret used as an HKDF salt. It has its own file since the
+    /// out-of-the-box round: sharing `node.key` meant an identity migration
+    /// rewrote the salt and every prior mesh return stopped decrypting. Legacy
+    /// installs are adopted by copying the old bytes once, so returns encrypted
+    /// before this change stay readable.
     static func nodeSalt() -> Data {
-        if let existing = try? Data(contentsOf: AppPaths.nodeKeyFile), existing.count >= 16 {
+        if let existing = try? Data(contentsOf: AppPaths.nodeSaltFile), existing.count >= 16 {
             return Data(existing.prefix(64))
         }
+        if let legacy = try? Data(contentsOf: AppPaths.nodeKeyFile), legacy.count >= 16 {
+            let adopted = Data(legacy.prefix(64))
+            _ = SBStore.writeRaw(adopted, to: AppPaths.nodeSaltFile, fileProtection: true)
+            return adopted
+        }
         let generated = ENGFiles.randomBytes(32)
-        try? AppPaths.fileManager.createDirectory(at: AppPaths.nodeKeyFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         // Same class as the pairing key writer: this file is read on the next
         // launch, so Complete would strand it while the session is locked.
-        try? generated.write(to: AppPaths.nodeKeyFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        _ = SBStore.writeRaw(generated, to: AppPaths.nodeSaltFile, fileProtection: true)
         return generated
     }
 
