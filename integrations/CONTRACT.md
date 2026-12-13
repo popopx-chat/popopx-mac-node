@@ -17,7 +17,7 @@ producer: if this file and `Sources/` disagree, `Sources/` is right and this fil
 | --- | --- |
 | contract id | `popopx-bridge-contract` |
 | contract version | `1.0.0` (semantic; this document) |
-| host node version | `1.0.3` (`NodeVersion.current`, `MacNodeModels.swift:182`) |
+| host node version | `1.1.0` (`NodeVersion.current`, `MacNodeModels.swift:182`) |
 | compatibility | consumers accept **minor** upgrades within major 1; a **major** bump is a breaking change |
 | machine-readable checker | `Sources/PopopxMacNode/Agent/IntegrationContract.swift` — `ContractVersion`, `IntegrationContractValidator`, `IntegrationCompatibilityChecker`, `IntegrationRegistry` |
 

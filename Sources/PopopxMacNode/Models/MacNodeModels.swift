@@ -179,7 +179,7 @@ public struct NodeVersion: Codable, Sendable, Equatable, CustomStringConvertible
         self.channel = channel
     }
 
-    public static let current = NodeVersion(major: 1, minor: 0, patch: 3)
+    public static let current = NodeVersion(major: 1, minor: 1, patch: 0)
 
     /// Anything that must survive a restart but may legitimately change.
     public static let schemaRevision = 3

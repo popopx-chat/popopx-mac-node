@@ -16,7 +16,7 @@
 | --- | --- |
 | 契约 id | `popopx-bridge-contract` |
 | 契约版本 | `1.0.0`（语义化；即本文件） |
-| 宿主节点版本 | `1.0.3`（`NodeVersion.current`，`MacNodeModels.swift:182`） |
+| 宿主节点版本 | `1.1.0`（`NodeVersion.current`，`MacNodeModels.swift:182`） |
 | 兼容规则 | 消费方接受 major 1 内的 **minor** 升级；**major** 变更是破坏性变更 |
 | 机器可执行校验器 | `Sources/PopopxMacNode/Agent/IntegrationContract.swift` — `ContractVersion`、`IntegrationContractValidator`、`IntegrationCompatibilityChecker`、`IntegrationRegistry` |
 

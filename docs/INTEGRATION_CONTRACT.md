@@ -4,7 +4,7 @@
 > Tests: `Tests/PopopxMacNodeTests/IntegrationVersioningTests.swift` (7 tests).
 > The human contract for the bridge plugins now carries the matching header in
 > `integrations/CONTRACT.md` / `integrations/CONTRACT.zh-CN.md` §0
-> (`popopx-bridge-contract` v1.0.0, host `1.0.3`).
+> (`popopx-bridge-contract` v1.0.0, host `1.1.0`).
 
 ## What is versioned
 
