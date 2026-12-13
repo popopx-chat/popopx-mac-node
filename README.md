@@ -52,7 +52,7 @@ Commands for the 10 Discover businesses arrive from the iOS client over **your o
 
 ## Install in one minute
 
-1. Grab **`POPOPX-Mac-Node-Universal.dmg`** (or the `.zip`) and **`SHA256SUMS.txt`** from the **latest** [Releases](https://github.com/popopx-chat/popopx-mac-node/releases) entry (**v1.0.3** is the latest stable release) — same folder.
+1. Grab **`POPOPX-Mac-Node-Universal.dmg`** (or the `.zip`) and **`SHA256SUMS.txt`** from the **latest** [Releases](https://github.com/popopx-chat/popopx-mac-node/releases) entry (**v1.1.0** is the latest stable release) — same folder.
 2. Verify what you downloaded:
 
    ```sh
@@ -113,10 +113,10 @@ bash Scripts/build_dmg.sh   # local ad-hoc Universal DMG + sha256
 #            dist/POPOPX-Mac-Node-Universal.dmg.sha256
 
 # repackage without recompiling:
-bash Scripts/build_dmg.sh --skip-build --output dist --version 1.0.3 --build 5
+bash Scripts/build_dmg.sh --skip-build --output dist --version 1.1.0 --build 6
 
 # distributable build: Developer ID + Apple notarization + stapling
-bash Scripts/build-release.sh --output dist --version 1.0.3 --build 5
+bash Scripts/build-release.sh --output dist --version 1.1.0 --build 6
 # outputs ->  dist/POPOPX-Mac-Node-Universal.dmg
 #            dist/POPOPX-Mac-Node-Universal.zip
 #            dist/SHA256SUMS.txt
@@ -460,12 +460,12 @@ In one line: **every byte of code on this chain is AGPL-3.0 and self-hostable; t
 
 ## Roadmap
 
-- **v1.0 (now; latest stable release v1.0.3)** — menu-bar host, `NWListener` three-step wizard, SMP pairing with a public-key whitelist, hardware probe + one-click engine deployment, all 10 engines executing locally, Universal DMG + ZIP + SHA256SUMS, Developer ID signed and notarized, fully automated GitHub Actions releases.
-- **post-v1.0.3, on branch `feat/runtime-production-wiring` (pending macOS CI + human review; not in v1.0.3, no new tag or release)** — production wiring of the unified execution runtime: every engine entry (phone `NODE_CMD`, console invoke/drawer, HTTP console, Agent, PAP, Solo) runs through one `NodeExecutionCoordinator` funnel with a verified-execution-principal gate, the node-level `ZeroTrustDecisionPoint`, digest-gated approvals and the `SentinelEventCollector` (exact rules win over wildcards; audit-unwritable refuses high-risk work), `ExecutionTaskRuntime` as the single task authority with four-phase cancellation (`cancellation_requested` → `execution_stopping` → `execution_terminated` / `cancellation_failed`), SIGTERM→grace→SIGKILL for child processes, honest `engineMayKeepRunning` for in-process Ollama/MLX inference that cannot be physically interrupted, `sentinel.webhookSecret` moved into the Keychain (rollback-safe), and a real runtime status card on the web console fed only by `/api/runtime/status`. Status honestly: host tests green; live-phone and real two-Mac interop are still unwitnessed, and the mesh transport stays unavailable (see below).
-- **v1.1** — per-engine usage dashboard on the local console only (real token/s and watts per tier, so the estimates on this page can be replaced with your own measurements), task timelines with failure causes surfaced back in iOS, human proof-read catalogs for the remaining 15 regions (`zh-Hant` already ships in v1.0, derived from Simplified).
-- **v1.2** — hardened `edge_compute_mesh` isolation (dedicated throwaway containers, per-task keys, automatic post-run sandbox shredding), a local compute-points earnings ledger with exportable statements.
-- **v1.3** — multi-heir sharded custody and a wider time-lock primitive matrix for `chrono_ark`; more supported lab-report layouts for `health_sentinel` (still completely offline).
-- **v1.4** — Mac App Store evaluation, additional `LTX-2.5` resolution/duration tiers.
+- **v1.0** — menu-bar host, `NWListener` three-step wizard, SMP pairing with a public-key whitelist, hardware probe + one-click engine deployment, all 10 engines executing locally, Universal DMG + ZIP + SHA256SUMS, Developer ID signed and notarized, fully automated GitHub Actions releases. Last v1.0 release: **v1.0.3**.
+- **v1.1 (now; latest stable release v1.1.0)** — production wiring of the unified execution runtime: every engine entry (phone `NODE_CMD`, console invoke/drawer, HTTP console, Agent, PAP, Solo) runs through one `NodeExecutionCoordinator` funnel with a verified-execution-principal gate, the node-level `ZeroTrustDecisionPoint`, digest-gated approvals and the `SentinelEventCollector` (exact rules win over wildcards; audit-unwritable refuses high-risk work), `ExecutionTaskRuntime` as the single task authority with four-phase cancellation (`cancellation_requested` → `execution_stopping` → `execution_terminated` / `cancellation_failed`), SIGTERM→grace→SIGKILL for child processes, honest `engineMayKeepRunning` for in-process Ollama/MLX inference that cannot be physically interrupted, `sentinel.webhookSecret` moved into the Keychain (rollback-safe), and a real runtime status card on the web console fed only by `/api/runtime/status`. Also shipped in v1.1.0: zero-terminal first-run onboarding (Keychain identity, port fallback, three-tier memory guidance, pairing URI/QR), PAP v1 (signed envelopes and digest-only callbacks; cross-product interop still BLOCKED), Sparkle 2 signed auto-update with a drain guard (real online update still unwitnessed), and a single-source pinned daemon install guide. Status honestly: host tests green; live-phone and real two-Mac interop are still unwitnessed, and the mesh transport stays unavailable (see below).
+- **v1.2** — per-engine usage dashboard on the local console only (real token/s and watts per tier, so the estimates on this page can be replaced with your own measurements), task timelines with failure causes surfaced back in iOS, human proof-read catalogs for the remaining 15 regions (`zh-Hant` already ships in v1.0, derived from Simplified).
+- **v1.3** — hardened `edge_compute_mesh` isolation (dedicated throwaway containers, per-task keys, automatic post-run sandbox shredding), a local compute-points earnings ledger with exportable statements.
+- **v1.4** — multi-heir sharded custody and a wider time-lock primitive matrix for `chrono_ark`; more supported lab-report layouts for `health_sentinel` (still completely offline).
+- **v1.5** — Mac App Store evaluation, additional `LTX-2.5` resolution/duration tiers.
 - **What we will never do** — telemetry, cloud accounts, uploading any local material to our servers, or letting an LLM decide what `phantom_sentinel` does.
 
 ---
@@ -492,7 +492,7 @@ Releasing:
 Releasing through CI requires five repository secrets: `APPLE_DEVELOPER_ID_P12_BASE64`, `APPLE_DEVELOPER_ID_P12_PASSWORD`, `APPLE_TEAM_ID`, `NOTARY_APPLE_ID` and `NOTARY_APP_SPECIFIC_PASSWORD`. The workflow fails closed before packaging if any is missing, never publishes an ad-hoc build, and asserts the tag against both `DEFAULT_VERSION` and `NodeVersion.current`. Bump `DEFAULT_VERSION`, `DEFAULT_BUILD` and `NodeVersion.current` in one commit before tagging.
 
 ```sh
-git tag v1.0.3 && git push origin v1.0.3   # triggers .github/workflows/release.yml
+git tag v1.1.0 && git push origin v1.1.0   # triggers .github/workflows/release.yml
 ```
 
 ---

@@ -4,7 +4,7 @@ name: Release · POPOPX Mac Node
 # Build, test, Developer ID sign, notarize, package and publish a GitHub Release.
 #
 # 触发方式 / Triggers:
-#   1) 推送 v* 标签:  git tag v1.0.3 && git push origin v1.0.3
+#   1) 推送 v* 标签:  git tag v1.1.0 && git push origin v1.1.0
 #   2) Actions 页面手动运行 (workflow_dispatch)，可指定版本号（必须与源码中的版本一致）；手动运行只构建，不发布
 #
 # 必需的仓库 Secrets / Required repository secrets
@@ -580,15 +580,23 @@ jobs:
 
             ### 本版本包含 / What is in this build
 
-            - 菜单栏常驻宿主（SwiftUI `MenuBarExtra`）+ `NWListener` 本地零配置 Web 控制台（仅回环、动态 Token）
-            - `popopx-chat --chat-server-port 5225` 本地信令守护进程与配对公钥白名单
+            - 统一执行运行时：手机、控制台、HTTP、Agent、PAP、Solo 全部经唯一的 `NodeExecutionCoordinator` 与 12 态 `ExecutionTaskRuntime`；四相取消、已验证执行主体、节点级零信任决策点、哨兵结构化事件采集。
+            - 零命令行首次引导：Keychain 身份、端口自动回退、三档内存建议、5 项零下载能力与 3 个确认后模型包、配对 URI/QR。
+            - PAP v1 执行面：签名信封、仅摘要回调、`message_id` 去重与回调 outbox（at-least-once）；Sparkle 2 签名在线自动更新与运行时排空守卫。
+            - 固定标签 `v1.2.0` + 实测 SHA-256 + `SHA256SUMS.txt` 的 `popopx-chat` 安装指引（`DaemonInstallGuide` 单一文案源）。
             - 10 大本地执行引擎 actor 队列：`shadow_cos`、`zero_trust_warroom`、`zerotrace_studio`、`solo_autopilot`、`edge_compute_mesh`、`morning_tv`、`phantom_sentinel`、`chrono_ark`、`health_sentinel`、`creator_paywall_hub`
-            - Apple Silicon 三档内存引导建议（≤16 GB / 17–31 GB / ≥32 GB），与「5 项零下载能力 / 3 个确认后可选模型包」双列对照
+            - 菜单栏常驻宿主（SwiftUI `MenuBarExtra`）+ `NWListener` 本地零配置 Web 控制台（仅回环、动态 Token）
+            - Apple Silicon 三档内存引导建议（≤16 GB / 17–31 GB / ≥32 GB），与「5 项零下载能力 / 3 个确认后模型包」双列对照
             - 构建产物已通过零绝对开发机路径审计：发布二进制内不含编译机 `$HOME` 前缀
 
             ### 已知限制 / Known limitations
 
             - 首次启动要求 macOS 14+；不支持更早系统。
+            - **干净 Mac 首启未见证（L3）**：DMG 在从未安装过的 Mac 上的真实首次启动未在本轮记录。
+            - **线上自动更新未验证（R-63）**：Sparkle 验签与延迟安装有测试，但真实签名公证包的线上更新链路未见证；未配置 Ed25519 私钥时本版本不附带签名 appcast。
+            - **PAP 跨产品互通仍为 BLOCKED**：当前发现策略是「配置 URL + 钉扎公钥」，没有 mDNS/Bonjour 广播。
+            - **Mesh 远程插件传输 BLOCKED（R-36 / R-40）**：不提供伪通道。
+            - **回调语义为 at-least-once**：重投不重跑任务，但不是 exactly-once。
             - ≤16 GB 统一内存的机器建议把重型视频渲染交给边缘算力共享节点；具体模型包仍按控制台逐任务内存准入裁决。
 
             ---

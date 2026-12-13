@@ -52,7 +52,7 @@ iOS 客户端「发现」里 10 个业务的指令，通过 **你自己的 popop
 
 ## 一分钟极速安装
 
-1. 到 [Releases](https://github.com/popopx-chat/popopx-mac-node/releases) 的**最新**发布（当前最新稳定版为 **v1.0.3**）下载 **`POPOPX-Mac-Node-Universal.dmg`**（或 `.zip`）和 **`SHA256SUMS.txt`** —— 放在同一个目录。
+1. 到 [Releases](https://github.com/popopx-chat/popopx-mac-node/releases) 的**最新**发布（当前最新稳定版为 **v1.1.0**）下载 **`POPOPX-Mac-Node-Universal.dmg`**（或 `.zip`）和 **`SHA256SUMS.txt`** —— 放在同一个目录。
 2. 先校验完整性，再谈安装：
 
    ```sh
@@ -103,10 +103,10 @@ bash Scripts/build_dmg.sh   # 本机 Ad-hoc Universal DMG + sha256
 #          dist/POPOPX-Mac-Node-Universal.dmg.sha256
 
 # 只重打包、不重编译：
-bash Scripts/build_dmg.sh --skip-build --output dist --version 1.0.3 --build 5
+bash Scripts/build_dmg.sh --skip-build --output dist --version 1.1.0 --build 6
 
 # 可分发构建：Developer ID 签名 + Apple 公证 + 装订
-bash Scripts/build-release.sh --output dist --version 1.0.3 --build 5
+bash Scripts/build-release.sh --output dist --version 1.1.0 --build 6
 # 产物 ->  dist/POPOPX-Mac-Node-Universal.dmg
 #          dist/POPOPX-Mac-Node-Universal.zip
 #          dist/SHA256SUMS.txt
@@ -433,12 +433,12 @@ shasum -a 256 LICENSE ../popopxmq/LICENSE ../popopx-chat/LICENSE
 
 ## 路线图
 
-- **v1.0（当前；最新稳定版 v1.0.3）** —— 菜单栏宿主、`NWListener` 本地控制台三步向导、SMP 配对与公钥白名单、硬件体检 + 一键引擎部署、10 大引擎本地执行、Universal DMG + ZIP + SHA256SUMS、Developer ID 签名与 Apple 公证、GitHub Actions 全自动发布。
-- **v1.0.3 之后，分支 `feat/runtime-production-wiring`（等待 macOS CI 与人工审核；**不在** v1.0.3 内，未创建新 Tag 或 Release）** —— 统一执行运行时接入生产：所有引擎入口（手机 `NODE_CMD`、控制台 invoke/抽屉、HTTP 控制台、Agent、PAP、Solo）收敛到唯一的 `NodeExecutionCoordinator` 漏斗，前置已验证执行主体门、节点级 `ZeroTrustDecisionPoint`、绑定摘要的审批与 `SentinelEventCollector`（精确规则优先于通配；审计不可写即拒绝高风险操作）；`ExecutionTaskRuntime` 为唯一任务权威，四相取消（`cancellation_requested` → `execution_stopping` → `execution_terminated` / `cancellation_failed`），子进程 SIGTERM→宽限→SIGKILL，进程内 Ollama/MLX 推理无法物理中断时如实上报 `engineMayKeepRunning`；`sentinel.webhookSecret` 迁入 Keychain（回滚安全）；Web 控制台新增运行时状态卡，数据只来自 `/api/runtime/status`。如实状态：宿主测试全绿；真机手机与真实双 Mac 联调仍**未见证**，mesh 传输保持不可用（见下文）。
-- **v1.1** —— 引擎级用量仪表盘（只在本机控制台呈现，每档内存的实际 token/s 与瓦特，把本页的估算值换成你的实测值）、任务时间线与失败原因回传 iOS、其余 15 个区域的人工校对文案（`zh-Hant` 已在 v1.0 由简转繁派生）。
-- **v1.2** —— `edge_compute_mesh` 沙箱隔离强化（独立临时容器、逐任务密钥、执行后自动粉碎）、算力点收益明细本地账本与可导出报表。
-- **v1.3** —— `chrono_ark` 多继承人分片托管与更长的时间锁原语矩阵；`health_sentinel` 支持的体检报告版式扩展（仍然完全离线）。
-- **v1.4** —— Mac App Store 评估、更多 `LTX-2.5` 分辨率 / 时长档位适配。
+- **v1.0** —— 菜单栏宿主、`NWListener` 本地控制台三步向导、SMP 配对与公钥白名单、硬件体检 + 一键引擎部署、10 大引擎本地执行、Universal DMG + ZIP + SHA256SUMS、Developer ID 签名与 Apple 公证、GitHub Actions 全自动发布。最后一个 v1.0 版本为 **v1.0.3**。
+- **v1.1（当前；最新稳定版 v1.1.0）** —— 统一执行运行时接入生产：所有引擎入口（手机 `NODE_CMD`、控制台 invoke/抽屉、HTTP 控制台、Agent、PAP、Solo）收敛到唯一的 `NodeExecutionCoordinator` 漏斗，前置已验证执行主体门、节点级 `ZeroTrustDecisionPoint`、绑定摘要的审批与 `SentinelEventCollector`（精确规则优先于通配；审计不可写即拒绝高风险操作）；`ExecutionTaskRuntime` 为唯一任务权威，四相取消（`cancellation_requested` → `execution_stopping` → `execution_terminated` / `cancellation_failed`），子进程 SIGTERM→宽限→SIGKILL，进程内 Ollama/MLX 推理无法物理中断时如实上报 `engineMayKeepRunning`；`sentinel.webhookSecret` 迁入 Keychain（回滚安全）；Web 控制台新增运行时状态卡，数据只来自 `/api/runtime/status`。v1.1.0 同时发布：零命令行首次引导（Keychain 身份、端口回退、三档内存建议、配对 URI/QR）、PAP v1（签名信封与仅摘要回调；跨产品互通仍 BLOCKED）、Sparkle 2 签名在线自动更新与排空守卫（真实线上更新仍未见证）、单一事实源的固定标签守护进程安装指引。如实状态：宿主测试全绿；真机手机与真实双 Mac 联调仍**未见证**，mesh 传输保持不可用（见下文）。
+- **v1.2** —— 引擎级用量仪表盘（只在本机控制台呈现，每档内存的实际 token/s 与瓦特，把本页的估算值换成你的实测值）、任务时间线与失败原因回传 iOS、其余 15 个区域的人工校对文案（`zh-Hant` 已在 v1.0 由简转繁派生）。
+- **v1.3** —— `edge_compute_mesh` 沙箱隔离强化（独立临时容器、逐任务密钥、执行后自动粉碎）、算力点收益明细本地账本与可导出报表。
+- **v1.4** —— `chrono_ark` 多继承人分片托管与更长的时间锁原语矩阵；`health_sentinel` 支持的体检报告版式扩展（仍然完全离线）。
+- **v1.5** —— Mac App Store 评估、更多 `LTX-2.5` 分辨率 / 时长档位适配。
 - **不做的事** —— 遥测、云账号、把任何本地素材上传到我们的服务器、把 `phantom_sentinel` 交给大模型决策。
 
 ---
@@ -465,7 +465,7 @@ bash Scripts/build_dmg.sh --output dist --version 0.0.0-dev
 通过 CI 发布需要五个仓库 secret：`APPLE_DEVELOPER_ID_P12_BASE64`、`APPLE_DEVELOPER_ID_P12_PASSWORD`、`APPLE_TEAM_ID`、`NOTARY_APPLE_ID` 与 `NOTARY_APP_SPECIFIC_PASSWORD`。缺任意一个，工作流会在打包前失败；它绝不会发布 ad-hoc 构建，并会把 tag 与 `DEFAULT_VERSION`、`NodeVersion.current` 三方对齐校验。打 tag 前请在同一个提交里同时递增 `DEFAULT_VERSION`、`DEFAULT_BUILD` 和 `NodeVersion.current`。
 
 ```sh
-git tag v1.0.3 && git push origin v1.0.3   # 触发 .github/workflows/release.yml
+git tag v1.1.0 && git push origin v1.1.0   # 触发 .github/workflows/release.yml
 ```
 
 ---

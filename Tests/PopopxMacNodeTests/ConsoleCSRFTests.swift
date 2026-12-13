@@ -16,8 +16,13 @@ final class ConsoleCSRFTests: XCTestCase {
         let server = LocalWebConsoleServer(facade: facade, port: port)
         try await server.start()
         let token = await server.token
-        defer { Task { await server.stop() } }
-        try await body(server, token)
+        do {
+            try await body(server, token)
+        } catch {
+            await server.stop()
+            throw error
+        }
+        await server.stop()
     }
 
     private func pageBody(token: String) throws -> Reply {

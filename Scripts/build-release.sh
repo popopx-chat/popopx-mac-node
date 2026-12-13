@@ -145,7 +145,7 @@ Environment overrides:
 
 Examples:
     bash Scripts/build-release.sh
-    bash Scripts/build-release.sh --version 1.1.0 --build 4
+    bash Scripts/build-release.sh --version 1.1.0 --build 6
     bash Scripts/build-release.sh --single-arch arm64
     bash Scripts/build-release.sh --skip-notary
 
