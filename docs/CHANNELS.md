@@ -34,7 +34,7 @@ Hard rules this module keeps:
 |  mirror registry   |  <---- mirror announcement (Ed25519) ---------------+
 +--------------------+
         ^                                                           ^
-        |  manifest coordination (mirror list, LAN -> direct -> relay)
+        |  manifest coordination (mirror list, LAN -> relay -> opt-in direct)
         +---------------------------+-------------------------------+
                                     |
                       +------------------------------+
@@ -102,13 +102,21 @@ Segment bytes are never rewritten in place: a publish materialises under
 
 1. Owner imports (or drops into `inbox/`) a video file.
 2. `ChannelTranscoder` (AVFoundation; no external binary) probes duration and size,
-   picks a rendition ladder capped by the source height
-   (1080p/720p/480p; at least one rendition for tiny sources), and writes fragmented
-   MP4 via `AVAssetWriter` with `outputFileTypeProfile = .mpeg4AppleHLS` and its
-   `AVAssetWriterDelegate` segment callbacks — the same byte layout an HLS fMP4 packager
-   produces: one `init.mp4` plus media segments that start on sync samples.
-3. A cover JPEG is grabbed with `AVAssetImageGenerator` (10 % into the timeline,
-   maximum 640 px).
+   picks the dual-tier mobile golden ladder capped by the source height
+   (standard data-saver: 720p class, long edge ≤1280 px, ≤1.8 Mbps, 30 fps;
+   HD adaptive: 1080p class, long edge ≤1920 px, ≤4.5 Mbps, 30/60 fps), and writes
+   fragmented MP4 via `AVAssetWriter` with `outputFileTypeProfile = .mpeg4AppleHLS`
+   and its `AVAssetWriterDelegate` segment callbacks — the same byte layout an HLS
+   fMP4 packager produces: one `init.mp4` plus media segments that start on sync
+   samples. The video track is H.264 High Profile @ Level 4.1 (`avc1.640029`),
+   8-bit yuv420p, with a VideoToolbox hardware-encoder preference, BT.709 SDR
+   colour tags (HDR HLG/PQ/wide-gamut sources are tone-mapped in composition),
+   fixed 2-second GOP (keyframe every 60 frames at 30 fps, 120 at 60 fps, no
+   reordering, no dynamic GOP lengthening), and faststart packaging. Audio is
+   AAC-LC (`mp4a.40.2`), 48 kHz stereo 128 kbps — no AC-3/DTS/PCM.
+3. A compressed cover JPEG is grabbed with `AVAssetImageGenerator` (10 % into the
+   timeline by default, or an explicit second; long edge ≤720 px, stepped JPEG
+   quality until ≤80 KB).
 4. The publisher generates a fresh 32-byte ChaCha20-Poly1305 **content key**, encrypts
    every segment as `nonce || ciphertext || tag` (`ChaChaPoly.SealedBox.combined`), and
    computes `SHA-256` over the stored ciphertext.
@@ -454,9 +462,34 @@ own channels.
   `mirror`, `channel`, `video`, `segmentsDigest` (SHA-256 of the sorted segment-name
   list), `endpointsDigest`, `issuedAt`, `expiresAt`. Announcements older than `ttl`
   (default 10 minutes) are ignored; an unknown or untrusted key is refused.
+- **Relay-first IP masking (default).** Every endpoint is classified by
+  `ChannelEndpointPolicy`: same-LAN cabin (`localhost`, `::1`, `.local`, RFC1918,
+  link-local, ULA/link-local IPv6), POPOPX encrypted relay (`relay.popopx.im` and
+  `*.relay.popopx.im`), public direct (`direct`), or `refused` (non-http(s),
+  credentials in URL). `selectEndpoint` ranks LAN 0, relay 1, direct 2, and the
+  public direct class is skipped unless the channel owner explicitly enables
+  `set_direct_connect`. Coordination lists only allowed endpoints (LAN then relay,
+  then opt-in direct), each with a `transport` field (`lan` / `relay` / `direct`).
+  Cross-network assistance therefore forwards sealed ciphertext through the relay
+  or same-Wi-Fi cabin and never exposes the creator's or fan's real public IP to
+  public DHT or unauthenticated nodes.
+- `announce_mirror` refuses any endpoint whose host is a public literal IPv4/IPv6
+  address (LAN literals are allowed); announcements are Ed25519-signed and expire.
 - `GET /api/channels/manifest` answers the signed manifest inside a coordination
-  wrapper: `mirrors` is a list of `{mirror, scope, endpoint, segments, lastSeen}` sorted
-  LAN first, then direct, then relay, then by coverage and recency.
+  wrapper: allowed `mirrors` are `{mirror, scope, endpoint, transport, segments,
+  lastSeen}` sorted LAN first, then relay, then opt-in direct, then by coverage and
+  recency.
+- **Mirror assist scope.** `popopx.channel.mirror.assist.v1` (`ChannelService.mirrorAssist`)
+  requires an active follower subscription token bound to the named channel; a
+  token for another channel, an unknown video, an empty/malformed token or a
+  revoked follower is refused. The answer carries only trusted mirror entries for
+  that one channel/video, never cross-channel subscriber lists or signing keys.
+- **Relay cache.** Verified relay proof outputs are stored as sealed ciphertext
+  only in `ChannelRelayCache`, keyed by the SHA-256 hex of the stored bytes
+  (`<key>.bin`, 0600, directory 0700); plaintext is never stored. Capacity is
+  64 MiB with LRU eviction and a 6-hour TTL checked on every mutation, fetch and
+  the app's periodic sweep. A digest mismatch, tampered file or malformed key is
+  dropped and counted as a miss.
 - Mirrors only ever hold ciphertext. The client verifies every fetched segment against
   the signed Merkle tree before decrypting, so a mirror cannot tamper; without a
   content-key envelope it cannot decrypt either (the envelope is sealed to the
@@ -464,6 +497,54 @@ own channels.
 - `ingestMirrorSegment` on the mirror side verifies the announced hash before caching;
   a mismatch is refused and audited. Serving is the same Range-capable segment route,
   so a mirror is byte-identical to the origin.
+
+## 6.1 Mobile golden encode
+
+- The contract constants live in `ChannelMobileEncode`: `avc1.640029`
+  (H.264 High Profile @ Level 4.1), `AVVideoProfileLevelH264High41`, 8-bit
+  `420v` pixel buffers, `AVVideoEncoderSpecificationKey` enabling the hardware
+  encoder, BT.709 primaries/transfer/matrix, fixed GOP of `2.0 s`
+  (`keyFrameIntervalFrames` = 60 @30 fps, 120 @60 fps) with frame reordering off
+  and HLS faststart (`shouldOptimizeForNetworkUse`), audio `mp4a.40.2` (AAC-LC)
+  stereo 48 kHz 128 kbps.
+- Dual adaptive tiers: standard data-saver (long edge ≤1280 px, bitrate ≤1.8 Mbps,
+  30 fps) and HD adaptive (long edge ≤1920 px, bitrate ≤4.5 Mbps, 30/60 fps);
+  `fitLongEdge` never upscales and always returns even dimensions.
+- HDR detection covers HLG, PQ and Rec.2020 primaries; composition renders those
+  sources into SDR BT.709 before encoding.
+- Covers are JPEG, long edge ≤720 px, ≤80 KB (`ChannelLimits.maximumCoverBytes`),
+  fit for both portrait and landscape (generator `maximumSize` square box).
+
+## 6.2 External video ingest and watched folders
+
+- Supported families: `.mp4`, `.mov`, `.m4v`, `.mkv`, `.webm`, `.avi`. Container
+  detection is magic-first (`ftyp` brand, EBML `webm`/`matroska`, RIFF `AVI`);
+  the extension only breaks ties inside one family.
+- Strategy (`ChannelExternalIngest.decide`): standard MP4-family container with
+  H.264/HEVC video and (if present) AAC audio → `fast_remux` (packet-for-packet
+  passthrough into the same init/segments/playlist layout, seconds, no re-encode);
+  anything else → `transcode` through VideoToolbox with the mobile golden encode
+  and compressed cover. MKV/WebM/AVI are recognised but refused with an honest
+  "needs a demuxer this node does not bundle" error.
+- Console panel (`发布新视频`): system file picker (`<input type=file>` opens the
+  macOS file chooser) or drag-and-drop; files are uploaded in 2 MiB base64 chunks
+  via `ingest_chunk` (`uploadId`, `uploadOffset`, `uploadTotal`, `uploadData`)
+  into a `.upload-<id>.part`/`.json` staging pair, re-checked for offset/name/total,
+  finalised into an `upload-<id>-<name>` source and published with Ed25519 signing.
+- `ChannelSourcePath` validates every external source: local file URL only,
+  no `..` traversal, plain filename grammar (no path separators, hidden names,
+  controls or colon), allowed extension, leaf must be a real regular file via
+  `lstat` (symlinks and directories refused), non-empty, within the 8 GiB ingest
+  cap, and — when a root is supplied — canonically contained inside it. Errors
+  never include filesystem paths.
+- Watched folder (zero-copy): `set_watched_folder` stores a Security-Scoped
+  Bookmark (0600 ledger; plain-bookmark fallback where the security scope is not
+  available) plus the folder's display name, never its path. `scan_watched_folder`
+  resolves the bookmark, validates each video file inside the folder, and publishes
+  it with `deleteSource: false` so the file stays on the external disk; imports are
+  de-duplicated by name in the channel ledger. The app scans every 15 seconds
+  (`ChannelLimits.watchedFolderScanIntervalSeconds`) and sweeps the relay cache.
+  `clear_watched_folder` unlinks the binding without touching the source files.
 
 ## 7. HTTP surface summary
 
@@ -486,7 +567,9 @@ No route exists outside `/api/`.
 
 `/api/channels/control` verbs (owner only):
 `create_channel`, `set_payout`, `set_access`, `set_receipt_issuer`, `link`, `publish`,
-`publish_inbox`, `subscribe`, `approve_subscriber`, `revoke_subscriber`, `renew_token`,
+`publish_inbox`, `ingest_chunk`, `set_watched_folder`, `scan_watched_folder`,
+`clear_watched_folder`, `set_direct_connect`, `announce_mirror`, `set_compute_tipping`,
+`subscribe`, `approve_subscriber`, `revoke_subscriber`, `renew_token`,
 `trust_mirror`, `publish_task`, `verify_task`, `credit_task` (alias of verify),
 `revoke_badge`, `open_folder`.
 
@@ -519,6 +602,13 @@ service is `503`, a stream that is not in the signed manifest is `404`.
 | tips.v1 frame replayed | refused as "already redeemed" | `ChannelPaymentsTests` |
 | Compute task published while the toggle is off | refused before any video lookup | `ChannelPaymentsTests` |
 | Keys or paths in API answers | absent (fingerprint only) | `ChannelRoutesTests` |
+| Public direct mirror listed by default | masked; only LAN + relay until `set_direct_connect` | `ChannelRoundCRelayPolicyTests`, `ChannelRoundCServiceTests` |
+| Public literal IP in a mirror announcement | refused before storage | `ChannelRoundCServiceTests` |
+| Cross-channel / revoked token on mirror assist | refused; one channel's follower scope only | `ChannelRoundCServiceTests` |
+| Relay cache entry tampered on disk | digest mismatch → dropped, counted as miss | `ChannelRoundCRelayCacheTests` |
+| External path traversal, symlink, directory or wrong extension | refused; no path in error | `ChannelRoundCIngestUnitTests` |
+| Chunk offset/total/name mismatch or bad base64 | refused; staging cleaned | `ChannelRoundCServiceTests` |
+| Mobile encode settings drift | pinned H.264 High@4.1, 2 s GOP, AAC-LC, BT.709, hardware preference, dual-tier caps, ≤80 KB cover | `ChannelRoundCMobileEncodeTests`, `ChannelRoundCServiceTests` |
 
 Honest limits:
 
@@ -530,6 +620,18 @@ Honest limits:
   decoding its output (codec, resolution, duration) plus the worker's hash commitment,
   not by byte-equality with a local re-encode.
 - Mirrors are trusted by pin; automatic reputation scoring is future work.
+- MKV, WebM and AVI are recognised from file magic but AVFoundation does not
+  demux them here; they are refused with an explicit "needs a demuxer this node
+  does not bundle" error rather than half-imported. MP4/MOV/M4V go through the
+  fast-remux or hardware-transcode path.
+- The console's external import uses the web file input (which opens the macOS
+  system file chooser) and drag-and-drop, not a native `NSOpenPanel` API; the
+  watched folder is linked by absolute path and stored as a Security-Scoped
+  Bookmark. Tests run unsandboxed (plain-bookmark fallback); access to a real
+  external volume under the sandbox is not witnessed in this round.
+- Relay-first masking is enforced locally (classification, coordination,
+  announcements, mirror-assist scope and ciphertext cache); no live POPOPX relay
+  deployment or cross-machine DHT was exercised in this round.
 - Protobuf field numbers are reserved in `channels.proto`; the wire in this release is
   canonical JSON.
 

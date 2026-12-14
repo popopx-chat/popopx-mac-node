@@ -28,6 +28,9 @@ public actor ChannelService {
     private let transport: (any ExternalIMTransport)?
     /// The POPOPX public BTCPay server, used when the owner does not name one.
     private let btcpayServer: String
+    /// Bounded ciphertext relay cache for verified relay segments; nil in
+    /// builds that never assemble a relay.
+    private let relayCache: ChannelRelayCache?
 
     public init(
         root: URL = AppPaths.channels,
@@ -41,6 +44,7 @@ public actor ChannelService {
         secrets: (any HubSecretStoring)? = nil,
         transport: (any ExternalIMTransport)? = nil,
         btcpayServer: String = "https://bpay.popopx.im",
+        relayCache: ChannelRelayCache? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.store = ChannelStore(
@@ -54,6 +58,7 @@ public actor ChannelService {
         self.secrets = secrets
         self.transport = transport
         self.btcpayServer = btcpayServer
+        self.relayCache = relayCache
         self.now = now
     }
 
@@ -76,6 +81,8 @@ public actor ChannelService {
                 subscriberCount: state.subscribers.filter { $0.channel == channel.id }.count,
                 openTaskCount: state.tasks.filter { $0.channel == channel.id && $0.status == "open" }.count,
                 computeTipping: channel.computeTipping ?? false,
+                allowPublicDirect: channel.allowPublicDirect ?? false,
+                watchedFolderName: channel.watchedFolder?.displayName,
                 createdAt: channel.createdAt
             )
         }
@@ -184,13 +191,24 @@ public actor ChannelService {
             return try await publish(
                 channelID: channelID, inboxName: inboxName,
                 requestedVideo: request.video, requestedTitle: request.title,
-                accessOverride: request.access, renditionOverride: nil
+                accessOverride: request.access, renditionOverride: nil,
+                coverAt: request.coverAt
             )
         case "publish_inbox":
             guard let channelID = request.channel else {
                 throw ChannelFailure.invalid("publish_inbox needs channel")
             }
             return try await publishInbox(channelID: channelID)
+        case "ingest_chunk":
+            return try await ingestChunk(request)
+        case "set_watched_folder":
+            return try await setWatchedFolder(request)
+        case "scan_watched_folder":
+            return try await scanWatchedFolderVerb(request)
+        case "clear_watched_folder":
+            return try await clearWatchedFolder(request)
+        case "set_direct_connect":
+            return try await setDirectConnect(request)
         case "trust_mirror":
             return try await trustMirror(request)
         case "announce_mirror":
@@ -628,7 +646,37 @@ public actor ChannelService {
         requestedVideo: String?,
         requestedTitle: String?,
         accessOverride: String?,
-        renditionOverride: ChannelRenditionPlan?
+        renditionOverride: ChannelRenditionPlan?,
+        coverAt: Double? = nil
+    ) async throws -> ChannelControlReport {
+        let sourceURL = try await store.inboxFile(channel: channelID, name: inboxName)
+        return try await publishSource(
+            channelID: channelID, sourceURL: sourceURL, displayName: inboxName,
+            requestedVideo: requestedVideo, requestedTitle: requestedTitle,
+            accessOverride: accessOverride, renditionOverride: renditionOverride,
+            coverAt: coverAt, deleteSource: true, decideStrategy: false,
+            reportVerb: "publish"
+        )
+    }
+
+    /// The one publication pipeline: transcode (or fast-remux for external
+    /// sources that already conform), 720 px cover, per-video content key
+    /// sealing, Merkle root, Ed25519-signed manifest and the signed update
+    /// frame. `displayName` is the single base name recorded in the ledger and
+    /// manifest — never a path. `deleteSource` is true only for inbox and
+    /// staged uploads; watched-folder sources are read in place.
+    private func publishSource(
+        channelID: String,
+        sourceURL: URL,
+        displayName: String,
+        requestedVideo: String?,
+        requestedTitle: String?,
+        accessOverride: String?,
+        renditionOverride: ChannelRenditionPlan?,
+        coverAt: Double?,
+        deleteSource: Bool,
+        decideStrategy: Bool,
+        reportVerb: String
     ) async throws -> ChannelControlReport {
         let at = now()
         let state = await store.current()
@@ -638,12 +686,11 @@ public actor ChannelService {
             throw ChannelFailure.tooLarge("this channel already holds the maximum number of videos")
         }
         let access = try Self.accessValue(accessOverride ?? channel.access)
-        let stem = (inboxName as NSString).deletingPathExtension
+        let stem = (displayName as NSString).deletingPathExtension
         let title = Self.cleanText(requestedTitle, limit: 160)
             ?? Self.cleanText(stem, limit: 160) ?? "Untitled"
         let videoID = try Self.videoID(requestedVideo, title: title)
 
-        let sourceURL = try await store.inboxFile(channel: channelID, name: inboxName)
         let channelDirectory = await store.channelDirectory(channelID)
         let videosDirectory = channelDirectory.appendingPathComponent("videos", isDirectory: true)
         try FileManager.default.createDirectory(
@@ -663,15 +710,17 @@ public actor ChannelService {
         )
 
         var moved = false
+        let prepared: (PreparedPublish, ChannelIngestStrategy)
         do {
-            let output = try await transcode(
+            prepared = try await transcode(
                 source: sourceURL, into: partial, channel: channel,
                 channelID: channelID, videoID: videoID, title: title, access: access,
-                at: at, override: renditionOverride
+                at: at, override: renditionOverride, coverAt: coverAt,
+                decideStrategy: decideStrategy
             )
             try await commit(
-                output: output, channel: channel, channelID: channelID, videoID: videoID,
-                title: title, access: access, sourceName: inboxName, at: at,
+                output: prepared.0, channel: channel, channelID: channelID, videoID: videoID,
+                title: title, access: access, sourceName: displayName, at: at,
                 partial: partial, final: final, moved: &moved
             )
         } catch {
@@ -681,7 +730,9 @@ public actor ChannelService {
             try? FileManager.default.removeItem(at: partial)
             throw error
         }
-        try? FileManager.default.removeItem(at: sourceURL)
+        if deleteSource {
+            try? FileManager.default.removeItem(at: sourceURL)
+        }
 
         guard let video = (await store.current()).videos.first(where: {
             $0.channel == channelID && $0.id == videoID
@@ -702,11 +753,424 @@ public actor ChannelService {
             Task { await sink.deliverChannelUpdate(frame, channel: channel) }
         }
         return ChannelControlReport(
-            ok: true, verb: "publish",
-            detail: "published \(video.segmentCount) sealed segments; the manifest is signed",
+            ok: true, verb: reportVerb,
+            detail: "published \(video.segmentCount) sealed segments via \(prepared.1.rawValue); the manifest is signed",
             channel: channelID, video: videoID,
+            status: "published",
             manifestDigest: video.manifestSha256, merkleRoot: video.merkleRoot
         )
+    }
+
+    // MARK: - External multi-format ingest
+
+    private struct ChannelIngestMeta: Codable, Sendable {
+        var name: String
+        var total: Int
+        var title: String?
+        var coverAt: Double?
+    }
+
+    /// Chunked external upload over the existing control route: each chunk is
+    /// base64 in `uploadData`, appended at its exact `uploadOffset`; the final
+    /// chunk renames the staged file to its real name and runs the same
+    /// publication pipeline, choosing fast remux vs mobile transcode from the
+    /// probed container/codecs.
+    private func ingestChunk(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel, let name = request.name,
+              let uploadId = request.uploadId,
+              let offset = request.uploadOffset, let total = request.uploadTotal,
+              let encoded = request.uploadData else {
+            throw ChannelFailure.invalid(
+                "ingest_chunk needs channel, name, uploadId, uploadOffset, uploadTotal and uploadData")
+        }
+        guard uploadId.range(of: "^[A-Za-z0-9_-]{8,64}$", options: .regularExpression) != nil else {
+            throw ChannelFailure.invalid("uploadId must be 8–64 alphanumerics, underscore or hyphen")
+        }
+        let displayName: String
+        do {
+            displayName = try ChannelSourcePath.displayName(name)
+        } catch let failure as ChannelMediaError {
+            switch failure {
+            case let .unreadable(detail): throw ChannelFailure.invalid(detail)
+            case let .refused(detail): throw ChannelFailure.refused(detail)
+            case let .writer(detail): throw ChannelFailure.failed(detail)
+            }
+        }
+        guard total > 0, total <= ChannelLimits.maximumIngestBytes else {
+            throw ChannelFailure.tooLarge("uploadTotal is outside the ingest size cap")
+        }
+        guard offset >= 0, offset < total else {
+            throw ChannelFailure.invalid("uploadOffset is outside the declared total")
+        }
+        guard let data = Data(base64Encoded: encoded), !data.isEmpty else {
+            throw ChannelFailure.invalid("uploadData must carry non-empty base64 bytes")
+        }
+        guard data.count <= ChannelLimits.maximumIngestChunkBytes else {
+            throw ChannelFailure.tooLarge("a chunk exceeds the per-request ingest cap")
+        }
+        guard offset + data.count <= total else {
+            throw ChannelFailure.invalid("the chunk extends past uploadTotal")
+        }
+        let state = await store.current()
+        _ = try Self.channel(channelID, in: state)
+
+        let directory: URL
+        do {
+            directory = try await store.ensureIngestDirectory(channelID)
+        } catch let failure as ChannelFailure {
+            throw failure
+        } catch {
+            throw ChannelFailure.failed("the ingest staging directory is unavailable")
+        }
+        let partURL = await store.ingestPartURL(channel: channelID, uploadId: uploadId)
+        let metaURL = await store.ingestMetaURL(channel: channelID, uploadId: uploadId)
+
+        if offset == 0 {
+            let meta = ChannelIngestMeta(
+                name: displayName, total: total,
+                title: Self.cleanText(request.title, limit: 160),
+                coverAt: request.coverAt
+            )
+            do {
+                try data.write(to: partURL, options: [.atomic])
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: 0o600], ofItemAtPath: partURL.path
+                )
+                try NodeJSON.encoder().encode(meta).write(to: metaURL, options: [.atomic])
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: 0o600], ofItemAtPath: metaURL.path
+                )
+            } catch {
+                try? FileManager.default.removeItem(at: partURL)
+                try? FileManager.default.removeItem(at: metaURL)
+                throw ChannelFailure.failed("the first chunk could not be staged")
+            }
+        } else {
+            let meta: ChannelIngestMeta
+            do {
+                let raw = try Data(contentsOf: metaURL)
+                guard let decoded = NodeJSON.decode(ChannelIngestMeta.self, from: raw) else {
+                    throw ChannelFailure.invalid("no staged upload matches that uploadId")
+                }
+                meta = decoded
+            } catch let failure as ChannelFailure {
+                throw failure
+            } catch {
+                throw ChannelFailure.invalid("no staged upload matches that uploadId")
+            }
+            guard meta.total == total, meta.name == displayName else {
+                throw ChannelFailure.refused("the chunk does not match the staged upload")
+            }
+            guard let staged = try? Data(contentsOf: partURL), staged.count == offset else {
+                throw ChannelFailure.refused("the chunk offset does not match the staged bytes")
+            }
+            do {
+                let handle = try FileHandle(forWritingTo: partURL)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: data)
+            } catch {
+                throw ChannelFailure.failed("the chunk could not be appended to the staged upload")
+            }
+        }
+        let stagedSize = ChannelSourcePath.size(of: partURL)
+        guard stagedSize == Int64(offset + data.count) else {
+            throw ChannelFailure.failed("the staged upload size is inconsistent")
+        }
+        if offset + data.count < total {
+            return ChannelControlReport(
+                ok: true, verb: "ingest_chunk",
+                detail: "staged \(offset + data.count) of \(total) bytes",
+                channel: channelID, status: "staging"
+            )
+        }
+        // Final chunk: move the staged file to a real name carrying the
+        // validated extension, then run the publication pipeline.
+        let meta: ChannelIngestMeta
+        do {
+            let raw = try Data(contentsOf: metaURL)
+            guard let decoded = NodeJSON.decode(ChannelIngestMeta.self, from: raw) else {
+                throw ChannelFailure.failed("the staged upload metadata is unreadable")
+            }
+            meta = decoded
+        } catch let failure as ChannelFailure {
+            throw failure
+        } catch {
+            throw ChannelFailure.failed("the staged upload metadata is unreadable")
+        }
+        guard meta.total == total, meta.name == displayName, stagedSize == Int64(total) else {
+            throw ChannelFailure.failed("the staged upload is incomplete")
+        }
+        let finalSource = directory.appendingPathComponent("upload-\(uploadId)-\(displayName)")
+        do {
+            try? FileManager.default.removeItem(at: finalSource)
+            try FileManager.default.moveItem(at: partURL, to: finalSource)
+        } catch {
+            throw ChannelFailure.failed("the staged upload could not be finalised")
+        }
+        do {
+            let report = try await publishSource(
+                channelID: channelID, sourceURL: finalSource, displayName: displayName,
+                requestedVideo: request.video, requestedTitle: meta.title,
+                accessOverride: request.access, renditionOverride: nil,
+                coverAt: meta.coverAt, deleteSource: true, decideStrategy: true,
+                reportVerb: "ingest_chunk"
+            )
+            try? FileManager.default.removeItem(at: metaURL)
+            return report
+        } catch {
+            try? FileManager.default.removeItem(at: finalSource)
+            try? FileManager.default.removeItem(at: metaURL)
+            throw error
+        }
+    }
+
+    /// Explicit switch for cross-network public direct mirror endpoints. Off
+    /// by default: coordination lists only same-LAN and relay endpoints.
+    private func setDirectConnect(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel, let enabled = request.enabled else {
+            throw ChannelFailure.invalid("set_direct_connect needs channel and enabled")
+        }
+        let at = now()
+        let state = await store.current()
+        _ = try Self.channel(channelID, in: state)
+        try await store.update { state in
+            guard let index = state.channels.firstIndex(where: { $0.id == channelID }) else {
+                throw ChannelFailure.notFound("no channel named \(channelID)")
+            }
+            state.channels[index].allowPublicDirect = enabled
+            state.channels[index].updatedAt = at.ppxISO8601
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: channelID,
+                action: "set_direct_connect", outcome: enabled ? "on" : "off"
+            ))
+        }
+        return ChannelControlReport(
+            ok: true, verb: request.verb,
+            detail: enabled
+                ? "public direct acceleration is on; public direct mirror endpoints are listed after LAN and relay"
+                : "relay-first masking is on; only same-LAN and relay mirror endpoints are listed",
+            channel: channelID, status: enabled ? "on" : "off"
+        )
+    }
+
+    // MARK: - Watched folder (zero-copy external import)
+
+    private func setWatchedFolder(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel, let rawPath = request.path else {
+            throw ChannelFailure.invalid("set_watched_folder needs channel and path")
+        }
+        guard !rawPath.isEmpty, rawPath.count <= 1024, !rawPath.contains("\0") else {
+            throw ChannelFailure.invalid("the watched folder path is invalid")
+        }
+        let at = now()
+        let state = await store.current()
+        let channel = try Self.channel(channelID, in: state)
+        guard rawPath.hasPrefix("/") else {
+            throw ChannelFailure.invalid("the watched folder must be an absolute path")
+        }
+        let selected = URL(fileURLWithPath: rawPath).resolvingSymlinksInPath().standardizedFileURL
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: selected.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            throw ChannelFailure.notFound("the selected watched folder is not a directory")
+        }
+        let displayName = Self.cleanText(selected.lastPathComponent, limit: 120)
+            ?? Self.cleanText(channelID, limit: 120) ?? "folder"
+        let bookmark: String
+        do {
+            bookmark = try ChannelWatchedBookmark.make(for: selected)
+        } catch let failure as ChannelMediaError {
+            switch failure {
+            case let .refused(detail): throw ChannelFailure.refused(detail)
+            case let .unreadable(detail): throw ChannelFailure.invalid(detail)
+            case let .writer(detail): throw ChannelFailure.failed(detail)
+            }
+        }
+        let previousImported = channel.watchedFolder?.imported ?? []
+        try await store.update { state in
+            guard let index = state.channels.firstIndex(where: { $0.id == channelID }) else {
+                throw ChannelFailure.notFound("no channel named \(channelID)")
+            }
+            state.channels[index].watchedFolder = ChannelWatchedFolder(
+                displayName: displayName, bookmark: bookmark,
+                addedAt: at.ppxISO8601, lastScanAt: nil, imported: previousImported
+            )
+            state.channels[index].updatedAt = at.ppxISO8601
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: channelID,
+                action: "set_watched_folder", outcome: "ok"
+            ))
+        }
+        return ChannelControlReport(
+            ok: true, verb: request.verb,
+            detail: "watched folder '\(displayName)' linked; files are read in place and signed on scan",
+            channel: channelID, status: "linked"
+        )
+    }
+
+    private func clearWatchedFolder(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel else {
+            throw ChannelFailure.invalid("clear_watched_folder needs channel")
+        }
+        let at = now()
+        let state = await store.current()
+        _ = try Self.channel(channelID, in: state)
+        try await store.update { state in
+            guard let index = state.channels.firstIndex(where: { $0.id == channelID }) else {
+                throw ChannelFailure.notFound("no channel named \(channelID)")
+            }
+            state.channels[index].watchedFolder = nil
+            state.channels[index].updatedAt = at.ppxISO8601
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: channelID,
+                action: "clear_watched_folder", outcome: "ok"
+            ))
+        }
+        return ChannelControlReport(
+            ok: true, verb: request.verb,
+            detail: "watched folder unlinked; already published videos stay available",
+            channel: channelID, status: "unlinked"
+        )
+    }
+
+    private func scanWatchedFolderVerb(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel else {
+            throw ChannelFailure.invalid("scan_watched_folder needs channel")
+        }
+        let outcome = try await scanWatchedFolder(channelID: channelID)
+        return ChannelControlReport(
+            ok: true, verb: request.verb, detail: outcome.detail,
+            channel: channelID, status: "scanned", issued: outcome.issued
+        )
+    }
+
+    private struct WatchedScanOutcome {
+        var issued: Int
+        var detail: String
+    }
+
+    private func scanWatchedFolder(channelID: String) async throws -> WatchedScanOutcome {
+        let at = now()
+        let state = await store.current()
+        let channel = try Self.channel(channelID, in: state)
+        guard let folder = channel.watchedFolder else {
+            throw ChannelFailure.invalid("no watched folder is linked to that channel")
+        }
+        let resolved: (url: URL, stale: Bool)
+        do {
+            resolved = try ChannelWatchedBookmark.resolve(folder.bookmark)
+        } catch let failure as ChannelMediaError {
+            switch failure {
+            case let .refused(detail): throw ChannelFailure.refused(detail)
+            case let .unreadable(detail): throw ChannelFailure.invalid(detail)
+            case let .writer(detail): throw ChannelFailure.failed(detail)
+            }
+        }
+        let scoped = resolved.url.startAccessingSecurityScopedResource()
+        defer { if scoped { resolved.url.stopAccessingSecurityScopedResource() } }
+        let root = resolved.url.resolvingSymlinksInPath().standardizedFileURL
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            throw ChannelFailure.notFound("the watched folder is no longer available")
+        }
+        let entries: [URL]
+        do {
+            entries = try FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+            ).sorted { $0.lastPathComponent < $1.lastPathComponent }
+        } catch {
+            throw ChannelFailure.failed("the watched folder cannot be listed")
+        }
+        var imported = folder.imported
+        var importedNow = 0
+        var firstFailure: String?
+        for entry in entries {
+            let ext = entry.pathExtension.lowercased()
+            guard ChannelExternalIngest.allowedExtensions.contains(ext) else { continue }
+            let name = entry.lastPathComponent
+            guard !imported.contains(where: { $0.name == name }) else { continue }
+            let validated: URL
+            do {
+                validated = try ChannelSourcePath.validate(entry, containedIn: root)
+            } catch let failure as ChannelMediaError {
+                if firstFailure == nil { firstFailure = "skipped \(name): \(failure.description)" }
+                continue
+            }
+            do {
+                let report = try await publishSource(
+                    channelID: channelID, sourceURL: validated, displayName: name,
+                    requestedVideo: nil, requestedTitle: nil,
+                    accessOverride: nil, renditionOverride: nil,
+                    coverAt: 0, deleteSource: false, decideStrategy: true,
+                    reportVerb: "scan_watched_folder"
+                )
+                guard let videoID = report.video else { continue }
+                imported.append(ChannelWatchedFile(
+                    name: name, size: ChannelSourcePath.size(of: validated),
+                    modifiedAtMs: ChannelSourcePath.modifiedAtMs(validated),
+                    video: videoID, importedAt: now().ppxISO8601
+                ))
+                if imported.count > ChannelLimits.watchedFolderImportedRows {
+                    imported.removeFirst(imported.count - ChannelLimits.watchedFolderImportedRows)
+                }
+                importedNow += 1
+                let snapshotRows = imported
+                try await store.update { state in
+                    guard let index = state.channels.firstIndex(where: { $0.id == channelID }) else { return }
+                    state.channels[index].watchedFolder?.imported = snapshotRows
+                    state.channels[index].watchedFolder?.lastScanAt = now().ppxISO8601
+                    state.channels[index].updatedAt = now().ppxISO8601
+                }
+            } catch {
+                if firstFailure == nil {
+                    let reason: String
+                    if let failure = error as? ChannelFailure {
+                        reason = failure.description
+                    } else {
+                        reason = Self.describe(error)
+                    }
+                    firstFailure = "\(name): \(reason)"
+                }
+            }
+        }
+        let snapshotRows = imported
+        try await store.update { state in
+            guard let index = state.channels.firstIndex(where: { $0.id == channelID }) else { return }
+            state.channels[index].watchedFolder?.imported = snapshotRows
+            state.channels[index].watchedFolder?.lastScanAt = now().ppxISO8601
+            state.channels[index].updatedAt = now().ppxISO8601
+            state.audit.append(ChannelAuditRow(
+                at: now().ppxISO8601, channel: channelID,
+                action: "scan_watched_folder", outcome: "imported \(importedNow)"
+            ))
+        }
+        _ = at
+        if importedNow == 0, let firstFailure {
+            throw ChannelFailure.failed("no watched-folder video could be published: \(firstFailure)")
+        }
+        let detail: String
+        if importedNow == 0 {
+            detail = "no new files in the watched folder"
+        } else {
+            detail = "imported \(importedNow) file(s) from the watched folder in place"
+                + (firstFailure.map { "; first failure: \($0)" } ?? "")
+        }
+        return WatchedScanOutcome(issued: importedNow, detail: detail)
+    }
+
+    /// Poller entry point: scans every channel with a linked watched folder.
+    /// Errors stay per-channel and never block other channels.
+    public func scanWatchedFolders() async -> Int {
+        let state = await store.current()
+        var total = 0
+        for channel in state.channels where channel.watchedFolder != nil {
+            if let outcome = try? await scanWatchedFolder(channelID: channel.id) {
+                total += outcome.issued
+            }
+        }
+        return total
     }
 
     private struct PreparedPublish {
@@ -718,18 +1182,39 @@ public actor ChannelService {
         var segmentCount: Int
         var segmentBytes: Int
         var durationMs: Int
+        var strategy: ChannelIngestStrategy
     }
 
     private func transcode(
         source: URL, into partial: URL, channel: ChannelRecord,
         channelID: String, videoID: String, title: String, access: String,
-        at: Date, override: ChannelRenditionPlan?
-    ) async throws -> PreparedPublish {
+        at: Date, override: ChannelRenditionPlan?,
+        coverAt: Double? = nil, decideStrategy: Bool = false
+    ) async throws -> (PreparedPublish, ChannelIngestStrategy) {
+        var strategy = ChannelIngestStrategy.transcode
+        if decideStrategy, override == nil {
+            do {
+                let probe = try await ChannelExternalIngest.probe(url: source)
+                strategy = ChannelExternalIngest.decide(probe: probe)
+            } catch let failure as ChannelMediaError {
+                switch failure {
+                case let .unreadable(detail): throw ChannelFailure.invalid(detail)
+                case let .refused(detail): throw ChannelFailure.refused(detail)
+                case let .writer(detail): throw ChannelFailure.failed(detail)
+                }
+            } catch {
+                throw ChannelFailure.failed("the source could not be probed (\(Self.describe(error)))")
+            }
+        }
         let output: ChannelTranscodeOutput
         do {
-            output = try await transcoder.transcode(
-                sourceURL: source, into: partial, renditionOverride: override
-            )
+            if strategy == .fastRemux {
+                output = try await transcoder.remux(sourceURL: source, into: partial)
+            } else {
+                output = try await transcoder.transcode(
+                    sourceURL: source, into: partial, renditionOverride: override
+                )
+            }
         } catch let failure as ChannelMediaError {
             switch failure {
             case let .unreadable(detail): throw ChannelFailure.invalid(detail)
@@ -744,7 +1229,11 @@ public actor ChannelService {
         }
         let coverData: Data
         do {
-            guard let data = try await ChannelTranscoder.coverJPEG(sourceURL: source) else {
+            guard let data = try await ChannelTranscoder.coverJPEG(
+                sourceURL: source,
+                maximumLongEdge: CGFloat(ChannelMobileEncode.coverLongEdge),
+                atSecond: coverAt
+            ) else {
                 throw ChannelFailure.failed("a cover frame could not be rendered")
             }
             coverData = data
@@ -799,13 +1288,15 @@ public actor ChannelService {
                 segments: segmentRows
             ))
         }
-        return PreparedPublish(
+        let prepared = PreparedPublish(
             renditionRows: renditionRows,
             merkleRoot: ChannelCrypto.merkleRoot(leaves: leaves),
             coverRef: coverRef, coverBytes: coverData.count,
             playlistBytes: playlistBytes, segmentCount: segmentCount,
-            segmentBytes: segmentBytes, durationMs: output.durationMs
+            segmentBytes: segmentBytes, durationMs: output.durationMs,
+            strategy: strategy
         )
+        return (prepared, strategy)
     }
 
     private func commit(
@@ -934,7 +1425,7 @@ public actor ChannelService {
 
     public func coordination(channel channelID: String, video videoID: String) async throws -> ChannelCoordination {
         let state = await store.current()
-        _ = try Self.channel(channelID, in: state)
+        let channel = try Self.channel(channelID, in: state)
         guard state.videos.contains(where: { $0.channel == channelID && $0.id == videoID }) else {
             throw ChannelFailure.notFound("no such video")
         }
@@ -944,26 +1435,71 @@ public actor ChannelService {
             throw ChannelFailure.notFound("the video manifest is unavailable")
         }
         let at = now()
+        let allowDirect = channel.allowPublicDirect ?? false
         var entries: [ChannelMirrorEntry] = []
         var seen = Set<String>()
         for announcement in state.announcements where
             announcement.channel == channelID && announcement.video == videoID {
             guard let expires = Date.ppxFromISO8601(announcement.expiresAt), expires > at,
-                  let endpoint = announcement.endpoints.first,
-                  seen.insert(announcement.mirror).inserted else { continue }
+                  seen.insert(announcement.mirror).inserted,
+                  let picked = ChannelEndpointPolicy.selectEndpoint(
+                      from: announcement.endpoints, allowPublicDirect: allowDirect
+                  ) else { continue }
             entries.append(ChannelMirrorEntry(
-                mirror: announcement.mirror, scope: "video", endpoint: endpoint,
-                segmentsDigest: announcement.segmentsDigest, lastSeen: announcement.issuedAt
+                mirror: announcement.mirror, scope: "video",
+                endpoint: picked.endpoint,
+                segmentsDigest: announcement.segmentsDigest, lastSeen: announcement.issuedAt,
+                transport: picked.transport
             ))
         }
+        func rank(_ endpoint: String) -> Int {
+            switch ChannelEndpointPolicy.classify(endpoint) {
+            case .cabinLAN: return 0
+            case .relay: return 1
+            case .publicDirect: return 2
+            case .refused: return 3
+            }
+        }
         entries.sort { left, right in
-            let leftLocal = Self.isLocalEndpoint(left.endpoint)
-            let rightLocal = Self.isLocalEndpoint(right.endpoint)
-            if leftLocal != rightLocal { return leftLocal }
+            let leftRank = rank(left.endpoint)
+            let rightRank = rank(right.endpoint)
+            if leftRank != rightRank { return leftRank < rightRank }
             return left.lastSeen > right.lastSeen
         }
         return ChannelCoordination(manifest: manifest, mirrors: entries,
                                    servedAt: at.ppxISO8601)
+    }
+
+    /// `popopx.channel.mirror.assist.v1`: mirror entries for one video, only
+    /// for an active follower of the same channel presenting a valid access
+    /// token. Other channels and every other subscriber record stay invisible.
+    public func mirrorAssist(
+        channel channelID: String, video videoID: String, token: String
+    ) async throws -> ChannelMirrorAssist {
+        let at = now()
+        let state = await store.current()
+        _ = try Self.channel(channelID, in: state)
+        guard !token.isEmpty,
+              let accessKey = try? await store.accessKey(),
+              let claims = ChannelCrypto.verifyAccessToken(token, accessKey: accessKey, now: at),
+              claims.channel == channelID,
+              let subscriber = state.subscribers.first(where: {
+                  $0.channel == channelID
+                      && $0.fingerprint == claims.subscriberFingerprint
+                      && $0.publicKey == claims.subscriberKey
+              }),
+              subscriber.status == "active" else {
+            throw ChannelFailure.refused(
+                "mirror assistance is limited to active followers of this channel")
+        }
+        guard state.videos.contains(where: { $0.channel == channelID && $0.id == videoID }) else {
+            throw ChannelFailure.notFound("no such video")
+        }
+        let coordination = try await coordination(channel: channelID, video: videoID)
+        return ChannelMirrorAssist(
+            channel: channelID, video: videoID, mirrors: coordination.mirrors,
+            servedAt: coordination.servedAt
+        )
     }
 
     public func segment(
@@ -1431,6 +1967,9 @@ public actor ChannelService {
                 outcome: "verified", subjectFingerprint: subscriber.fingerprint
             ))
         }
+        if task.kind == .relaySegment, let relayCache {
+            try? await relayCache.store(key: Digest.sha256Hex(payload), data: payload)
+        }
         if task.rewardDays > 0 {
             await deliverKeyGrant(
                 channelID: task.channel, subscriberKey: proof.worker,
@@ -1485,6 +2024,13 @@ public actor ChannelService {
         guard (1...8).contains(endpoints.count),
               endpoints.allSatisfy(Self.validEndpoint) else {
             throw ChannelFailure.invalid("a mirror announcement lists 1–8 http(s) endpoints")
+        }
+        for endpoint in endpoints {
+            if let host = ChannelEndpointPolicy.host(of: endpoint),
+               ChannelEndpointPolicy.isPublicLiteralIP(host: host) {
+                throw ChannelFailure.refused(
+                    "a mirror announcement must not publish a public literal IP address")
+            }
         }
         let at = now()
         let announcement = ChannelMirrorAnnouncement(

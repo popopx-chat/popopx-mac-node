@@ -874,13 +874,30 @@ final class ChannelServiceTests: XCTestCase {
         _ = try await announce(remote, endpoints: ["https://mirror.example.com"],
                                segmentsDigest: manifest.merkleRoot)
 
-        let coordination = try await service.coordination(channel: "demo", video: "clip")
-        XCTAssertEqual(coordination.mirrors.count, 2)
-        XCTAssertEqual(coordination.mirrors.first?.endpoint, "http://192.168.1.9:9000")
-        XCTAssertEqual(coordination.manifest.signature, manifest.signature)
+        // Relay-first masking is the default: the public direct endpoint is
+        // stored as a signed announcement but never handed to followers.
+        let masked = try await service.coordination(channel: "demo", video: "clip")
+        XCTAssertEqual(masked.mirrors.count, 1)
+        XCTAssertEqual(masked.mirrors.first?.endpoint, "http://192.168.1.9:9000")
+        XCTAssertEqual(masked.mirrors.first?.transport, "lan")
         let snapshot = await service.snapshot()
         XCTAssertEqual(snapshot.mirrors.count, 2)
         XCTAssertEqual(snapshot.mirrors.compactMap(\.announcements).reduce(0, +), 2)
+        XCTAssertEqual(snapshot.channels.first?.allowPublicDirect, false)
+
+        // Explicit opt-in unmasks public direct acceleration after LAN and relay.
+        let enabled = try await service.control(request("set_direct_connect") {
+            $0.channel = "demo"
+            $0.enabled = true
+        })
+        XCTAssertEqual(enabled.status, "on")
+        let direct = try await service.coordination(channel: "demo", video: "clip")
+        XCTAssertEqual(direct.mirrors.count, 2)
+        XCTAssertEqual(direct.mirrors.first?.endpoint, "http://192.168.1.9:9000")
+        XCTAssertEqual(direct.mirrors.first?.transport, "lan")
+        XCTAssertEqual(direct.mirrors.last?.endpoint, "https://mirror.example.com")
+        XCTAssertEqual(direct.mirrors.last?.transport, "direct")
+        XCTAssertEqual(direct.manifest.signature, manifest.signature)
     }
 
     // MARK: Refusals

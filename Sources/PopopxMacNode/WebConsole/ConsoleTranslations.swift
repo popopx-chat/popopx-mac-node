@@ -1577,6 +1577,36 @@ obMemory	Memória
 obDisk	Disco livre
 obTier	Nível recomendado
 obNoQR	O QR ainda não está pronto
+chChannelNeeded	Preencha o canal primeiro
+chIngestTitle	Importação de vídeo externo
+chIngestHelp	Suporta .mp4/.mov/.m4v/.mkv/.webm/.avi: contêineres padrão com H.264/HEVC + AAC fazem remux sem perda em segundos; outros codecs passam por transcode de hardware VideoToolbox, codificação móvel ideal e assinatura Ed25519.
+chIngestPick	Escolher arquivo de vídeo
+chIngestDrop	Ou solte um vídeo aqui (escolher ou arrastar e soltar)
+chIngestCoverLabel	Segundo do quadro de capa (vazio = automático)
+chIngestUnsupported	Somente arquivos de vídeo mp4, mov, m4v, mkv, webm e avi são suportados
+chIngestUploading	Enviando
+chIngestUploaded	Importado e publicado
+chIngestFailed	Falha na importação do vídeo externo
+chWatchTitle	Pasta monitorada de vídeos (cópia zero)
+chWatchHelp	Informe o caminho de uma pasta local para conceder um bookmark com escopo de segurança; novos vídeos são identificados no local, assinados com Ed25519 e adicionados ao canal sem cópia para o disco do sistema. Varredura a cada 15 segundos.
+chWatchPathLabel	Caminho da pasta monitorada
+chWatchSet	Vincular pasta monitorada
+chWatchScan	Varrer agora
+chWatchClear	Desvincular pasta monitorada
+chWatchLinked	Pasta monitorada vinculada
+chWatchScanned	Pasta monitorada varrida
+chWatchCleared	Pasta monitorada desvinculada
+chWatchNeedPath	Informe primeiro o caminho absoluto de uma pasta local
+chWatchBadge	Monitorada
+chDirectTitle	Conexão direta P2P e mascaramento por relay
+chDirectHelp	Relay primeiro por padrão: a assistência entre redes encaminha cifras apenas pelo relay criptografado POPOPX e nunca expõe IPs públicos reais a DHT pública ou nós não autenticados; o Cabin em LAN no mesmo Wi-Fi funciona por proximidade. Espelhos diretos públicos só são aceitos após ativar Permitir aceleração direta pública.
+chDirectLabel	Permitir aceleração direta pública
+chDirectOn	Ligado
+chDirectOff	Desligado
+chDirectSave	Salvar interruptor de conexão direta
+chDirectSaved	Política de conexão direta atualizada
+chDirectStateDefault	Relay primeiro (IPs públicos mascarados)
+chDirectStateOn	Aceleração direta pública permitida
 """#
 
     /// 한국어 — translated in full 2026-11-27.
@@ -3119,6 +3149,36 @@ obMemory	메모리
 obDisk	여유 디스크
 obTier	권장 등급
 obNoQR	QR 코드가 아직 준비되지 않았습니다
+chChannelNeeded	먼저 채널을 입력하세요
+chIngestTitle	외부 동영상 가져오기
+chIngestHelp	지원 형식 .mp4/.mov/.m4v/.mkv/.webm/.avi: 표준 컨테이너에 H.264/HEVC + AAC이면 무손실 고속 리먹싱; 그 외 코덱은 VideoToolbox 하드웨어 트랜스코드, 모바일 골든 인코딩과 Ed25519 서명을 거칩니다.
+chIngestPick	동영상 파일 선택
+chIngestDrop	또는 여기로 동영상을 끌어다 놓으세요 (파일 선택 또는 끌어다 놓기)
+chIngestCoverLabel	커버 프레임 초 (비움 = 자동)
+chIngestUnsupported	mp4, mov, m4v, mkv, webm, avi 동영상 파일만 지원합니다
+chIngestUploading	업로드 중
+chIngestUploaded	가져오기 및 게시 완료
+chIngestFailed	외부 동영상 가져오기 실패
+chWatchTitle	외부 동영상 감시 폴더 (제로 카피)
+chWatchHelp	로컬 디렉터리 경로를 입력해 보안 범위 북마크를 부여하세요. 새 동영상은 제자리에서 식별되고 Ed25519로 서명되어 시스템 디스크 복사 없이 채널에 추가됩니다. 15초마다 자동 스캔합니다.
+chWatchPathLabel	감시 폴더 경로
+chWatchSet	감시 폴더 연결
+chWatchScan	지금 스캔
+chWatchClear	감시 폴더 연결 해제
+chWatchLinked	감시 폴더 연결됨
+chWatchScanned	감시 폴더 스캔 완료
+chWatchCleared	감시 폴더 연결 해제됨
+chWatchNeedPath	먼저 로컬 폴더의 절대 경로를 입력하세요
+chWatchBadge	감시 중
+chDirectTitle	P2P 직접 연결 및 릴레이 마스킹
+chDirectHelp	기본값은 릴레이 우선입니다. 네트워크 간 지원은 POPOPX 암호화 릴레이를 통해서만 암호문을 전달하며 공용 DHT나 미인증 노드에 실제 공용 IP를 노출하지 않습니다. 같은 Wi-Fi LAN의 Cabin은 근거리 직접 연결을 사용합니다. 공용 직접 미러는 공용 직접 가속 허용을 켠 뒤에만 수락됩니다.
+chDirectLabel	공용 직접 가속 허용
+chDirectOn	켜짐
+chDirectOff	꺼짐
+chDirectSave	직접 연결 스위치 저장
+chDirectSaved	직접 연결 정책이 업데이트되었습니다
+chDirectStateDefault	릴레이 우선 (공용 IP 마스킹됨)
+chDirectStateOn	공용 직접 가속 허용됨
 """#
 
     /// العربية — translated in full 2026-11-27; the page flips to `dir="rtl"` for this catalog.
@@ -4661,5 +4721,35 @@ obMemory	الذاكرة
 obDisk	القرص المتاح
 obTier	الفئة الموصى بها
 obNoQR	رمز QR ليس جاهزًا بعد
+chChannelNeeded	املأ القناة أولاً
+chIngestTitle	استيراد فيديو خارجي
+chIngestHelp	يدعم .mp4/.mov/.m4v/.mkv/.webm/.avi: الحاويات القياسية بترميز H.264/HEVC + AAC تُعيد التغليف دون خسارة خلال ثوانٍ؛ أما الترميزات الأخرى فتمر عبر ترميز عتاد VideoToolbox والترميز المحمول المثالي وتوقيع Ed25519.
+chIngestPick	اختر ملف فيديو
+chIngestDrop	أو أسقط مقطع فيديو هنا (اختيار أو سحب وإفلات)
+chIngestCoverLabel	ثانية إطار الغلاف (فارغ = تلقائي)
+chIngestUnsupported	ملفات الفيديو المدعومة فقط هي mp4 و mov و m4v و mkv و webm و avi
+chIngestUploading	جارٍ الرفع
+chIngestUploaded	تم الاستيراد والنشر
+chIngestFailed	فشل استيراد الفيديو الخارجي
+chWatchTitle	مجلد مراقبة الفيديو (بدون نسخ)
+chWatchHelp	أدخل مسار مجلد محلي لمنح إشارة مرجعية محمية النطاق؛ تُكتشف الفيديوهات الجديدة في مكانها وتُوقَّع بـ Ed25519 وتُضاف إلى القناة دون نسخ إلى قرص النظام. يُمسح كل 15 ثانية.
+chWatchPathLabel	مسار مجلد المراقبة
+chWatchSet	ربط مجلد المراقبة
+chWatchScan	امسح الآن
+chWatchClear	إلغاء ربط مجلد المراقبة
+chWatchLinked	تم ربط مجلد المراقبة
+chWatchScanned	تم مسح مجلد المراقبة
+chWatchCleared	تم إلغاء ربط مجلد المراقبة
+chWatchNeedPath	أدخل أولاً مسارًا مطلقًا لمجلد محلي
+chWatchBadge	مراقب
+chDirectTitle	الاتصال المباشر P2P وإخفاء المرحّل
+chDirectHelp	المرحّل أولاً افتراضيًا: تمر المساعدة بين الشبكات بالشيفرة عبر مرحّل POPOPX المشفر فقط ولا تكشف عناوين IP العامة الحقيقية لأي DHT عامة أو عقد غير موثقة؛ ويعمل Cabin على شبكة Wi-Fi المحلية نفسها اتصالاً قريبًا. لا تُقبل المرايا العامة المباشرة إلا بعد تفعيل السماح بتسريع الاتصال المباشر العام.
+chDirectLabel	السماح بتسريع الاتصال المباشر العام
+chDirectOn	مفعّل
+chDirectOff	معطّل
+chDirectSave	حفظ مفتاح الاتصال المباشر
+chDirectSaved	تم تحديث سياسة الاتصال المباشر
+chDirectStateDefault	المرحّل أولاً (عناوين IP العامة مخفية)
+chDirectStateOn	تسريع الاتصال المباشر العام مسموح
 """#
 }

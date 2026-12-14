@@ -354,7 +354,10 @@ public actor NodeConsole: NodeConsoleFacade {
     /// The zero-server settlement heartbeat: no webhook can reach a Mac behind
     /// NAT, so the node polls each bound BTCPay store once a minute and fulfils
     /// whatever settled. Failures skip the tick; they never stop the loop.
+    /// The same loop sweeps the watched folders and expires relay-cache rows.
     private var channelsInvoicePoller: Task<Void, Never>?
+    /// Bounded ciphertext relay cache for verified relay segments (LRU + TTL).
+    private var channelsRelayCache: ChannelRelayCache?
     /// The BTCPay store API keys for channel payouts. Same store as every
     /// bridge: the Keychain in the bundled app, process memory in a bare run —
     /// a key that cannot be persisted is reported, never written to disk.
@@ -2366,6 +2369,12 @@ public actor NodeConsole: NodeConsoleFacade {
     private func configureChannels() async {
         guard channels == nil else { return }
         let nodeID = nodeReference.isEmpty ? "local" : nodeReference
+        let relayCache = ChannelRelayCache(
+            root: AppPaths.channels.appendingPathComponent(".relay-cache", isDirectory: true),
+            maxBytes: ChannelLimits.relayCacheMaxBytes,
+            ttlSeconds: ChannelLimits.relayCacheTTLSeconds
+        )
+        channelsRelayCache = relayCache
         channels = ChannelService(
             sink: ChannelPhoneSink({ [weak self] frame, channel in
                 await self?.deliverChannelUpdate(frame, channel: channel)
@@ -2374,7 +2383,8 @@ public actor NodeConsole: NodeConsoleFacade {
             }),
             nodeID: nodeID,
             secrets: channelsSecrets,
-            transport: URLSessionExternalIMTransport()
+            transport: URLSessionExternalIMTransport(),
+            relayCache: relayCache
         )
         startChannelInvoicePolling()
         await hub.publish(
@@ -2388,13 +2398,22 @@ public actor NodeConsole: NodeConsoleFacade {
     private func startChannelInvoicePolling() {
         guard channelsInvoicePoller == nil, let service = channels else { return }
         channelsInvoicePoller = Task {
+            var lastInvoiceSync = Date.distantPast
+            let tick = ChannelLimits.watchedFolderScanIntervalSeconds
             while !Task.isCancelled {
-                try? await Task.sleep(
-                    nanoseconds: UInt64(ChannelLimits.btcpayInvoicePollIntervalSeconds * 1_000_000_000))
+                try? await Task.sleep(nanoseconds: UInt64(tick * 1_000_000_000))
                 guard !Task.isCancelled else { break }
-                let bound = await service.snapshot().btcpay.map(\.channel)
-                for channel in bound {
-                    _ = try? await service.syncInvoices(channel: channel)
+                _ = await service.scanWatchedFolders()
+                if let relayCache = self.channelsRelayCache {
+                    _ = await relayCache.sweep()
+                }
+                if Date().timeIntervalSince(lastInvoiceSync)
+                    >= ChannelLimits.btcpayInvoicePollIntervalSeconds {
+                    lastInvoiceSync = Date()
+                    let bound = await service.snapshot().btcpay.map(\.channel)
+                    for channel in bound {
+                        _ = try? await service.syncInvoices(channel: channel)
+                    }
                 }
             }
         }

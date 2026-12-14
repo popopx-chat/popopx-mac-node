@@ -77,7 +77,15 @@ public enum ChannelLimits {
     public static let maximumVideosPerChannel = 512
     public static let maximumSubscribersPerChannel = 4_096
     public static let maximumSegmentsPerVideo = 20_000
-    public static let maximumCoverBytes = 65_536
+    public static let maximumCoverBytes = 80 * 1024
+    public static let maximumIngestBytes = 8 * 1024 * 1024 * 1024
+    /// Decoded bytes per `ingest_chunk` request; the route body cap is 8 MiB
+    /// and the chunk travels base64-encoded inside JSON.
+    public static let maximumIngestChunkBytes = 2 * 1024 * 1024
+    public static let watchedFolderImportedRows = 512
+    public static let watchedFolderScanIntervalSeconds: TimeInterval = 15
+    public static let relayCacheMaxBytes = 64 * 1024 * 1024
+    public static let relayCacheTTLSeconds: TimeInterval = 6 * 60 * 60
     public static let receiptReferenceSeconds: TimeInterval = 7 * 24 * 60 * 60
     public static let receiptFutureToleranceSeconds: TimeInterval = 5 * 60
     public static let accessTokenLifetimeSeconds: TimeInterval = 24 * 60 * 60
@@ -822,14 +830,42 @@ public struct ChannelMirrorEntry: Codable, Sendable, Equatable {
     public var endpoint: String
     public var segmentsDigest: String
     public var lastSeen: String
+    /// `lan` / `relay` / `direct` — how the endpoint is reached.
+    public var transport: String? = nil
 
     public init(mirror: String, scope: String, endpoint: String,
-                segmentsDigest: String, lastSeen: String) {
+                segmentsDigest: String, lastSeen: String, transport: String? = nil) {
         self.mirror = mirror
         self.scope = scope
         self.endpoint = endpoint
         self.segmentsDigest = segmentsDigest
         self.lastSeen = lastSeen
+        self.transport = transport
+    }
+}
+
+/// `popopx.channel.mirror.assist.v1` — mirror entries for one video, scoped to
+/// the followers of the same channel only. The bearer access token is the
+/// gate; no cross-channel subscriber list is ever included.
+public struct ChannelMirrorAssist: Codable, Sendable, Equatable {
+    public var schema: String
+    public var channel: String
+    public var video: String
+    public var audience: String
+    public var mirrors: [ChannelMirrorEntry]
+    public var servedAt: String
+
+    public init(
+        schema: String = "popopx.channel.mirror.assist.v1",
+        channel: String, video: String, audience: String = "channel-followers",
+        mirrors: [ChannelMirrorEntry], servedAt: String
+    ) {
+        self.schema = schema
+        self.channel = channel
+        self.video = video
+        self.audience = audience
+        self.mirrors = mirrors
+        self.servedAt = servedAt
     }
 }
 
@@ -854,6 +890,47 @@ public struct ChannelCoordination: Codable, Sendable, Equatable {
 
 // MARK: - Ledger records (node-local truth)
 
+public struct ChannelWatchedFile: Codable, Sendable, Equatable {
+    /// The external file's plain base name — never a path.
+    public var name: String
+    public var size: Int64
+    public var modifiedAtMs: Int64
+    public var video: String
+    public var importedAt: String
+
+    public init(name: String, size: Int64, modifiedAtMs: Int64,
+                video: String, importedAt: String) {
+        self.name = name
+        self.size = size
+        self.modifiedAtMs = modifiedAtMs
+        self.video = video
+        self.importedAt = importedAt
+    }
+}
+
+/// Watched external folder bound to one channel through a Security-Scoped
+/// Bookmark. Files are read in place (zero-copy: the source is never copied
+/// into the node's inbox or deleted) and recorded by name so a rescan never
+/// imports the same file twice.
+public struct ChannelWatchedFolder: Codable, Sendable, Equatable {
+    public var displayName: String
+    public var bookmark: String
+    public var addedAt: String
+    public var lastScanAt: String?
+    public var imported: [ChannelWatchedFile]
+
+    public init(
+        displayName: String, bookmark: String, addedAt: String,
+        lastScanAt: String? = nil, imported: [ChannelWatchedFile] = []
+    ) {
+        self.displayName = displayName
+        self.bookmark = bookmark
+        self.addedAt = addedAt
+        self.lastScanAt = lastScanAt
+        self.imported = imported
+    }
+}
+
 public struct ChannelRecord: Codable, Sendable, Equatable {
     public var id: String
     public var title: String
@@ -867,6 +944,13 @@ public struct ChannelRecord: Codable, Sendable, Equatable {
     /// Optional so ledgers written before the switch existed keep decoding;
     /// `nil` means off.
     public var computeTipping: Bool?
+    /// Explicit opt-in for cross-network public direct mirror endpoints.
+    /// `nil`/false keeps relay-first masking: public direct endpoints are
+    /// never advertised. Optional for older ledgers.
+    public var allowPublicDirect: Bool?
+    /// External watched-folder binding for zero-copy ingest. Optional so older
+    /// ledgers keep decoding.
+    public var watchedFolder: ChannelWatchedFolder?
     public var createdAt: String
     public var updatedAt: String
 
@@ -874,6 +958,7 @@ public struct ChannelRecord: Codable, Sendable, Equatable {
         id: String, title: String, description: String = "", access: String,
         publicKey: String, fingerprint: String, payout: ChannelPayoutRecord? = nil,
         receiptIssuers: [String] = [], computeTipping: Bool? = nil,
+        allowPublicDirect: Bool? = nil, watchedFolder: ChannelWatchedFolder? = nil,
         createdAt: String, updatedAt: String
     ) {
         self.id = id
@@ -885,6 +970,8 @@ public struct ChannelRecord: Codable, Sendable, Equatable {
         self.payout = payout
         self.receiptIssuers = receiptIssuers
         self.computeTipping = computeTipping
+        self.allowPublicDirect = allowPublicDirect
+        self.watchedFolder = watchedFolder
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -1185,6 +1272,8 @@ public struct ChannelChannelCard: Codable, Sendable, Equatable {
     public var subscriberCount: Int
     public var openTaskCount: Int
     public var computeTipping: Bool = false
+    public var allowPublicDirect: Bool = false
+    public var watchedFolderName: String?
     public var createdAt: String
 }
 
@@ -1347,6 +1436,15 @@ public struct ChannelControlRequest: Codable, Sendable, Equatable {
     public var segmentsDigest: String?
     public var expiresAt: String?
     public var enabled: Bool?
+    /// Watched-folder path supplied by the owner (set_watched_folder).
+    public var path: String?
+    /// Chunked external ingest: upload id, byte offset, total size, base64 data.
+    public var uploadId: String?
+    public var uploadOffset: Int?
+    public var uploadTotal: Int?
+    public var uploadData: String?
+    /// Cover frame position in seconds (nil = automatic).
+    public var coverAt: Double?
 
     public init(verb: String) {
         self.verb = verb
