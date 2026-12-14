@@ -144,6 +144,9 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
             ("ScheduleNegotiationError.invalidFrame", ScheduleNegotiationError.invalidFrame("round"), .userInput),
             ("ScheduleNegotiationError.queueFull", ScheduleNegotiationError.queueFull, .resourceExhausted),
             ("ScheduleNegotiationError.sessionClosed", ScheduleNegotiationError.sessionClosed, .nonRetryable),
+            ("ChannelFailure.range", ChannelFailure.range("bytes=999999-"), .userInput),
+            ("ChannelFailure.refused", ChannelFailure.refused("subscription token"), .permission),
+            ("ChannelMediaError.writer", ChannelMediaError.writer("segment"), .nonRetryable),
 
             ("ComputeError.invalidTaskID", ComputeError.invalidTaskID, .userInput),
             ("ComputeError.symlinkRefused", ComputeError.symlinkRefused, .securityViolation),
@@ -316,6 +319,8 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
         "Sources/PopopxMacNode/Assistant/MailTransport.swift::MailTransportError",
         "Sources/PopopxMacNode/Backup/NodeBackupModels.swift::BackupError",
         "Sources/PopopxMacNode/CalendarNegotiation/ScheduleNegotiationFrames.swift::ScheduleNegotiationError",
+        "Sources/PopopxMacNode/Channels/ChannelModels.swift::ChannelFailure",
+        "Sources/PopopxMacNode/Channels/ChannelTranscoder.swift::ChannelMediaError",
         "Sources/PopopxMacNode/Compute/ComputeJobJournal.swift::ComputeJobJournalError",
         "Sources/PopopxMacNode/Compute/ComputeProfile.swift::ComputeError",
         "Sources/PopopxMacNode/Compute/ComputeReceiptLedger.swift::ComputeReceiptLedgerError",

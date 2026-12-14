@@ -166,6 +166,69 @@ bkColBytes	Tamanho
 bkColCreated	Criado em
 bkColActions	Ações
 bkExcludedNote	Os instantâneos excluem as chaves de emparelhamento, a lista de revogação de dispositivos, o token do console, o banco do assistente, os arquivos dos motores e as chaves de malha; uma restauração nunca pode desfazer uma revogação.
+chTitle	Privados canais de vídeo descentralizados
+chDesc	Transcodificação e segmentação locais, SHA-256 por segmento, manifestos Ed25519 assinados pelo criador e chaves de conteúdo por assinante; os arquivos de vídeo e as chaves ficam neste Mac.
+chPrivacyNote	As chaves do canal e de conteúdo ficam apenas no cofre; manifestos, recibos e links são verificados antes de guardados; o nó nunca custodiará fundos.
+chRefresh	Atualizar canais
+chCreateTitle	Criar um canal
+chIdLabel	ID do canal (3–40 minúsculas)
+chNameLabel	Nome do canal
+chAccessLabel	Acesso padrão
+chAccessFree	Aberto
+chAccessMembers	Membros
+chDescLabel	Descrição
+chCreate	Criar canal
+chPublishTitle	Publicar a partir da caixa de entrada
+chChannelLabel	Canal
+chInboxLabel	Nome do arquivo na caixa de entrada
+chVideoTitleLabel	Título do vídeo
+chPublish	Publicar arquivo
+chPublishInbox	Publicar toda a caixa de entrada
+chPublishHelp	O arquivo precisa estar na caixa de entrada desse canal; a transcodificação, a segmentação, a cifragem e a assinatura acontecem localmente antes de arquivar.
+chSubsTitle	Assinantes
+chSubscriberKeyLabel	Chave pública Ed25519 do assinante
+chApprove	Aprovar
+chRevoke	Revogar
+chReceiptTitle	Resgatar um recibo BTCPay v2
+chReceiptLabel	Token ou JSON do recibo
+chRedeem	Resgatar token
+chSatsNote	As linhas de ganhos mantêm sats em 0: o dinheiro liquida diretamente no BTCPay; este nó registra apenas o recibo assinado e o prazo.
+chTasksTitle	Tarefas de computação
+chTasksHelp	Os participantes enviam o SHA-256 da saída com uma assinatura do trabalhador para /api/channels/proof; emblemas ou dias de recompensa são registrados após a verificação.
+chMirrorsTitle	Enxame de espelhos
+chMirrorNodeLabel	Nome do espelho
+chMirrorKeyLabel	Chave pública Ed25519 do espelho
+chTrustMirror	Confiar no espelho
+chStatChannels	Canais
+chStatVideos	Vídeos
+chStatSubscribers	Assinantes
+chStatBytes	Tamanho do texto cifrado
+chStatOpenTasks	Tarefas abertas
+chStatTips	Gorjetas
+chUnavailable	O serviço de canais não está montado neste nó
+chError	A requisição do canal falhou
+chEmpty	Ainda não há canais
+chNoVideos	Ainda não há vídeos
+chNoSubs	Ainda não há assinantes
+chNoEarnings	Ainda não há recibo registrado
+chNoTasks	Ainda não há tarefas de computação
+chNoMirrors	Ainda não há espelhos confiáveis
+chCreated	Canal criado
+chLinkMinted	Link de assinatura emitido (válido por 7 dias)
+chLinkCopy	Copiar link
+chQR	Código QR
+chQRFailed	O código QR não está disponível
+chPublished	Publicado
+chPublishFailed	A publicação falhou
+chSubActed	Assinante atualizado
+chSubActFailed	A ação do assinante falhou
+chRedeemed	Recibo resgatado
+chReceiptFailed	O recibo foi recusado
+chMemberUntil	Membro até
+chKind	Tipo
+chEnvelopes	Envelopes de chave
+chMirrorTrusted	Espelho confiável
+chLinkTitle	Link de assinatura e QR
 mtTitle	Métricas de execução (contadores somente leitura)
 mtDesc	Contagens cumulativas reais de tarefas, fluxos de trabalho e recibos dos motores, mais uma amostra de aprovações e profundidade de fila a cada 60 segundos; os números ficam neste Mac.
 mtRefresh	Atualizar métricas
@@ -1600,6 +1663,69 @@ bkColBytes	크기
 bkColCreated	생성 시각
 bkColActions	작업
 bkExcludedNote	스냅샷에는 페어링 키, 장치 철회 목록, 콘솔 토큰, 어시스턴트 데이터베이스, 엔진 파일, 메시 키가 포함되지 않습니다. 복원으로 장치 철회를 되돌릴 수는 없습니다.
+chTitle	분산형 프라이빗 비디오 채널
+chDesc	로컬 트랜스코딩과 분할, 구간별 SHA-256, 창작자가 서명한 Ed25519 매니페스트, 구독자별 콘텐츠 키를 사용하며 비디오 파일과 키는 이 Mac에만 머뭅니다.
+chPrivacyNote	채널 키와 콘텐츠 키는 금고에만 보관됩니다. 매니페스트, 영수증, 링크는 검증 후에만 저장되며 노드는 자금을 보관하지 않습니다.
+chRefresh	채널 새로고침
+chCreateTitle	채널 만들기
+chIdLabel	채널 ID(소문자 3–40자)
+chNameLabel	채널 이름
+chAccessLabel	기본 액세스
+chAccessFree	공개
+chAccessMembers	멤버
+chDescLabel	소개
+chCreate	채널 생성
+chPublishTitle	받은 편지함에서 게시
+chChannelLabel	채널
+chInboxLabel	받은 편지함 파일 이름
+chVideoTitleLabel	비디오 제목
+chPublish	파일 게시
+chPublishInbox	받은 편지함 전체 게시
+chPublishHelp	파일은 해당 채널의 받은 편지함에 있어야 하며 트랜스코딩, 분할, 암호화, 서명이 모두 로컬에서 끝난 뒤에 보관됩니다.
+chSubsTitle	구독자
+chSubscriberKeyLabel	구독자 Ed25519 공개 키
+chApprove	승인
+chRevoke	철회
+chReceiptTitle	BTCPay v2 영수증 사용
+chReceiptLabel	영수증 토큰 또는 JSON
+chRedeem	토큰 사용
+chSatsNote	수익 행의 sats는 항상 0입니다. 결제는 BTCPay에서 직접 정산되며 이 노드는 서명된 영수증과 기간만 기록합니다.
+chTasksTitle	컴퓨트 작업
+chTasksHelp	참여자는 작업자 서명과 함께 출력 SHA-256을 /api/channels/proof로 제출하며 배지나 보상 일수는 검증 후 기록됩니다.
+chMirrorsTitle	미러 스웜
+chMirrorNodeLabel	미러 이름
+chMirrorKeyLabel	미러 Ed25519 공개 키
+chTrustMirror	미러 신뢰
+chStatChannels	채널
+chStatVideos	비디오
+chStatSubscribers	구독자
+chStatBytes	암호문 크기
+chStatOpenTasks	열린 작업
+chStatTips	팁
+chUnavailable	이 노드에 채널 서비스가 구성되지 않았습니다
+chError	채널 요청 실패
+chEmpty	아직 채널이 없습니다
+chNoVideos	아직 비디오가 없습니다
+chNoSubs	아직 구독자가 없습니다
+chNoEarnings	아직 영수증 기록이 없습니다
+chNoTasks	아직 컴퓨트 작업이 없습니다
+chNoMirrors	아직 신뢰하는 미러가 없습니다
+chCreated	채널 생성됨
+chLinkMinted	구독 링크 발급됨(7일 유효)
+chLinkCopy	링크 복사
+chQR	QR 코드
+chQRFailed	QR 코드를 사용할 수 없습니다
+chPublished	게시됨
+chPublishFailed	게시 실패
+chSubActed	구독자 상태 갱신됨
+chSubActFailed	구독자 작업 실패
+chRedeemed	영수증 사용됨
+chReceiptFailed	영수증이 거부되었습니다
+chMemberUntil	멤버 만료
+chKind	유형
+chEnvelopes	키 봉투
+chMirrorTrusted	미러 신뢰됨
+chLinkTitle	구독 링크와 QR
 mtTitle	실행 지표(읽기 전용 카운터)
 mtDesc	작업, 워크플로, 엔진 영수증의 실제 누적 카운터와 60초마다 기록되는 승인 및 스케줄러 대기열 샘플입니다. 숫자는 이 Mac에만 남습니다.
 mtRefresh	지표 새로 고치기
@@ -3034,6 +3160,69 @@ bkColBytes	الحجم
 bkColCreated	أُنشئت في
 bkColActions	الإجراءات
 bkExcludedNote	لا تتضمن اللقطات مفاتيح الاقتران وقائمة إلغاء الأجهزة ورمز وحدة التحكم وقاعدة بيانات المساعد وملفات المحركات ومفاتيح الشبكة؛ ولا يمكن للاستعادة أن تلغي إلغاء جهاز أبدًا.
+chTitle	قنوات فيديو خاصة لامركزية
+chDesc	ترميز وتقطيع محليان، وSHA-256 لكل مقطع، وبيانات وصفية Ed25519 موقعة من المنشئ، ومفاتيح محتوى لكل مشترك؛ تبقى ملفات الفيديو والمفاتيح على هذا الجهاز.
+chPrivacyNote	مفاتيح القناة والمحتوى في الخزنة فقط؛ ولا تُخزَّن البيانات الوصفية والإيصالات والروابط إلا بعد التحقق؛ ولا تحتفظ العقدة بأي أموال أبدًا.
+chRefresh	تحديث القنوات
+chCreateTitle	إنشاء قناة
+chIdLabel	معرّف القناة (3–40 حرفًا صغيرًا)
+chNameLabel	اسم القناة
+chAccessLabel	الوصول الافتراضي
+chAccessFree	مفتوح
+chAccessMembers	أعضاء
+chDescLabel	الوصف
+chCreate	إنشاء القناة
+chPublishTitle	النشر من صندوق الوارد
+chChannelLabel	القناة
+chInboxLabel	اسم ملف صندوق الوارد
+chVideoTitleLabel	عنوان الفيديو
+chPublish	نشر الملف
+chPublishInbox	نشر صندوق الوارد كله
+chPublishHelp	يجب أن يكون الملف في صندوق وارد هذه القناة؛ ويكتمل الترميز والتقطيع والتشفير والتوقيع محليًا قبل الأرشفة.
+chSubsTitle	المشتركون
+chSubscriberKeyLabel	مفتاح Ed25519 العام للمشترك
+chApprove	موافقة
+chRevoke	إلغاء
+chReceiptTitle	استبدال إيصال BTCPay v2
+chReceiptLabel	رمز الإيصال أو JSON
+chRedeem	استبدال الرمز
+chSatsNote	تبقى قيم sats في صفوف الأرباح صفرًا: تُسوَّى المدفوعات مباشرة في BTCPay، ولا تسجل هذه العقدة سوى الإيصال الموقّع ومدة العضوية.
+chTasksTitle	مهام الحوسبة
+chTasksHelp	يرسل المشاركون SHA-256 للمخرجات مع توقيع العامل إلى /api/channels/proof، وتُسجَّل الشارات أو أيام المكافأة بعد التحقق.
+chMirrorsTitle	سرب المرايا
+chMirrorNodeLabel	اسم المرآة
+chMirrorKeyLabel	مفتاح Ed25519 العام للمرآة
+chTrustMirror	الوثوق بالمرآة
+chStatChannels	القنوات
+chStatVideos	الفيديوهات
+chStatSubscribers	المشتركون
+chStatBytes	حجم النص المشفّر
+chStatOpenTasks	المهام المفتوحة
+chStatTips	الإكراميات
+chUnavailable	خدمة القنوات غير مجمّعة على هذه العقدة
+chError	فشل طلب القناة
+chEmpty	لا توجد قنوات بعد
+chNoVideos	لا توجد فيديوهات بعد
+chNoSubs	لا يوجد مشتركون بعد
+chNoEarnings	لا توجد إيصالات مسجلة بعد
+chNoTasks	لا توجد مهام حوسبة بعد
+chNoMirrors	لا توجد مرايا موثوقة بعد
+chCreated	تم إنشاء القناة
+chLinkMinted	أُصدر رابط الاشتراك (صالح 7 أيام)
+chLinkCopy	نسخ الرابط
+chQR	رمز QR
+chQRFailed	رمز QR غير متاح
+chPublished	تم النشر
+chPublishFailed	فشل النشر
+chSubActed	تم تحديث المشترك
+chSubActFailed	فشل إجراء المشترك
+chRedeemed	تم استبدال الإيصال
+chReceiptFailed	رُفض الإيصال
+chMemberUntil	عضو حتى
+chKind	النوع
+chEnvelopes	مغلفات المفاتيح
+chMirrorTrusted	تم الوثوق بالمرآة
+chLinkTitle	رابط الاشتراك ورمز QR
 mtTitle	مقاييس التشغيل (عدادات للقراءة فقط)
 mtDesc	عدادات تراكمية حقيقية للمهام وسير العمل وإيصالات المحركات، مع عينة واحدة كل 60 ثانية لطلبات الموافقة وعمق قائمة الجدولة؛ تبقى الأرقام على هذا الجهاز.
 mtRefresh	تحديث المقاييس

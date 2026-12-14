@@ -734,6 +734,7 @@ extension WEBConsoleError: NodeStructuredError {
         case .notListening, .alreadyListening, .writerClosed: return .nonRetryable
         case .sendFailed, .connectionClosed, .agentFailed, .agentUnavailable, .meshUnavailable,
              .papUnavailable, .onboardingUnavailable: return .externalDependency
+        case .channels(let failure): return failure.category
         }
     }
 }

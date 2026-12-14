@@ -3519,6 +3519,17 @@ public enum AppPaths {
     /// plaintext token ever reaches this file — only its SHA-256 digest.
     public static var agentLeaseLedgerFile: URL { ledger.appendingPathComponent("agent-leases.json") }
 
+    // Channels: local private video channels. Media and the one ledger live
+    // under `channels/`; every signing, content and token seed lives under
+    // `vault/channels/` so the media tree can be handed to a backup tool
+    // without ever including a key.
+    public static var channels: URL { root.appendingPathComponent("channels", isDirectory: true) }
+    public static var channelLedgerFile: URL { channels.appendingPathComponent("index.json") }
+    public static var channelKeyDirectory: URL { vault.appendingPathComponent("channels", isDirectory: true) }
+    public static var channelContentKeyDirectory: URL {
+        channelKeyDirectory.appendingPathComponent("content", isDirectory: true)
+    }
+
     // P3.1 mesh runtime stores. The private seed lives under `mesh/keys/`
     // (0600, O_NOFOLLOW); every ledger below holds public metadata only.
     public static var meshRuntime: URL { root.appendingPathComponent("mesh", isDirectory: true) }
@@ -3615,7 +3626,8 @@ public enum AppPaths {
             root, engines, ltxWorkspace, weights, logs, config, vault, sealed,
             pairing, popopx, outbox, sandboxes, ledger, output, quarantine,
             updates, updateStaging, discover, compute, computeWorkspaces,
-            cctv, cctvWorkspaces, backups
+            cctv, cctvWorkspaces, backups, channels,
+            channelKeyDirectory, channelContentKeyDirectory
         ]
         for url in directories {
             try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
@@ -5129,6 +5141,38 @@ public protocol NodeConsoleFacade: Sendable {
     /// shared runtime — the owner sees the node actually work before any
     /// model package exists.
     func onboardingDemo() async -> OnboardingDemoReport
+
+    // MARK: POPOPX Channels
+
+    /// The owner panel's whole read model: channels, videos, subscribers,
+    /// receipt-derived earnings, compute tasks and mirrors. A facade without a
+    /// channel service answers `available: false`, never an invented channel.
+    func channelsSnapshot() async -> ChannelOwnerSnapshot
+    /// One owner verb (`create_channel`, `publish`, `link`, `subscribe`,
+    /// `approve_subscriber`, `revoke_subscriber`, payout records, receipt
+    /// issuer pins, compute tasks, mirrors). Every mutation is
+    /// validate-then-write inside the service; refusals keep their class.
+    func channelControl(_ request: ChannelControlRequest) async -> Result<ChannelControlReport, ChannelFailure>
+    /// The signed `popopx.channel.update.v1` frames for one channel, oldest
+    /// first — the follower feed and the panel's video list share this.
+    func channelFeed(channel: String) async -> Result<[ChannelUpdateFrame], ChannelFailure>
+    /// The subscription-link QR. A link that does not verify answers nil,
+    /// never a QR for an unverified payload.
+    func channelLinkQR(link: String, pixelSize: Int) async -> QRAsset?
+    /// The signed manifest plus live mirror hints for one video.
+    func channelCoordination(channel: String, video: String) async -> Result<ChannelCoordination, ChannelFailure>
+    /// One manifest-listed file. Playlists are public; init and media
+    /// segments require a subscriber token. `Range` slices the ciphertext and
+    /// the answer carries the 206/416 facts.
+    func channelSegment(channel: String, video: String, name: String,
+                        rangeHeader: String?, token: String?) async -> Result<ChannelSegmentAsset, ChannelFailure>
+    /// The signed cover JPEG.
+    func channelCover(channel: String, video: String) async -> Result<ChannelSegmentAsset, ChannelFailure>
+    /// Redeems one BTCPay v2 channel receipt for a subscriber of the channel.
+    func channelReceipt(_ text: String, channel: String,
+                        subscriberKey: String) async -> Result<ChannelReceiptOutcome, ChannelFailure>
+    /// One Proof-of-Compute submission for an open task.
+    func channelProof(_ proof: ChannelProofRequest) async -> Result<ChannelProofOutcome, ChannelFailure>
 }
 
 /// Facade-level answer when no mesh runtime is assembled or the runtime
@@ -5588,6 +5632,44 @@ public extension NodeConsoleFacade {
             onboarding: .unavailable
         )
     }
+
+    // MARK: POPOPX Channels
+
+    /// A facade with no channel service is honest about it: the card renders
+    /// 「未装配」 and every route answers 503 instead of inventing data.
+    func channelsSnapshot() async -> ChannelOwnerSnapshot { ChannelOwnerSnapshot() }
+
+    func channelControl(_ request: ChannelControlRequest) async -> Result<ChannelControlReport, ChannelFailure> {
+        .failure(.unavailable("本地频道服务未装配 / no channel service is assembled"))
+    }
+
+    func channelFeed(channel: String) async -> Result<[ChannelUpdateFrame], ChannelFailure> {
+        .failure(.unavailable("本地频道服务未装配 / no channel service is assembled"))
+    }
+
+    func channelLinkQR(link: String, pixelSize: Int) async -> QRAsset? { nil }
+
+    func channelCoordination(channel: String, video: String) async -> Result<ChannelCoordination, ChannelFailure> {
+        .failure(.unavailable("本地频道服务未装配 / no channel service is assembled"))
+    }
+
+    func channelSegment(channel: String, video: String, name: String,
+                        rangeHeader: String?, token: String?) async -> Result<ChannelSegmentAsset, ChannelFailure> {
+        .failure(.unavailable("本地频道服务未装配 / no channel service is assembled"))
+    }
+
+    func channelCover(channel: String, video: String) async -> Result<ChannelSegmentAsset, ChannelFailure> {
+        .failure(.unavailable("本地频道服务未装配 / no channel service is assembled"))
+    }
+
+    func channelReceipt(_ text: String, channel: String,
+                        subscriberKey: String) async -> Result<ChannelReceiptOutcome, ChannelFailure> {
+        .failure(.unavailable("本地频道服务未装配 / no channel service is assembled"))
+    }
+
+    func channelProof(_ proof: ChannelProofRequest) async -> Result<ChannelProofOutcome, ChannelFailure> {
+        .failure(.unavailable("本地频道服务未装配 / no channel service is assembled"))
+    }
 }
 
 // MARK: - Console API paths
@@ -5842,6 +5924,23 @@ public enum ConsoleRoute {
     public static let onboardingStatus = "/api/onboarding/status"
     public static let onboardingQR = "/api/onboarding/qr.png"
 
+    // MARK: POPOPX Channels
+    //
+    // The owner snapshot and the feed are GETs (a poll must never spend
+    // channel state). Control, receipt redemption and proofs are POSTs. The
+    // media GETs carry the subscriber token as `st`; the console bearer still
+    // gates the transport, and playlists stay public like the frame contract.
+
+    public static let channelsSnapshot = "/api/channels"
+    public static let channelControl = "/api/channels/control"
+    public static let channelFeed = "/api/channels/feed"
+    public static let channelLinkQR = "/api/channels/link.png"
+    public static let channelManifest = "/api/channels/manifest"
+    public static let channelSegment = "/api/channels/segment"
+    public static let channelCover = "/api/channels/cover"
+    public static let channelReceipt = "/api/channels/receipt"
+    public static let channelProof = "/api/channels/proof"
+
     /// `/v1/tools/{domain}/proposals/{id}/{verb}` — the approval gate, addressed by
     /// proposal id.
     public static func proposalDecision(_ domain: String, id: String, verb: String) -> String {
@@ -5884,7 +5983,9 @@ public enum ConsoleRoute {
         papCapabilities, papStatus, papTasks, papRegistryTasks, papRegistration,
         runtimeStatus, runtimeCancel, runtimeSolo,
         sparkleStatus, sparkleCheck, sparklePolicy, sparkleForce,
-        onboardingStatus, onboardingQR
+        onboardingStatus, onboardingQR,
+        channelsSnapshot, channelControl, channelFeed, channelLinkQR,
+        channelManifest, channelSegment, channelCover, channelReceipt, channelProof
     ]
 
     /// The tool endpoints, kept out of `all` because `all` is the SPA surface the
