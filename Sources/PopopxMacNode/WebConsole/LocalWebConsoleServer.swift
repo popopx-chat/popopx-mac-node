@@ -2501,6 +2501,47 @@ input:focus,select:focus,textarea:focus{
     <p class="field__note" data-i18n="chPublishHelp"></p>
     <div id="ch-videos"></div>
     <hr class="hair">
+    <span class="field__label" data-i18n="chIngestTitle"></span>
+    <p class="field__note" data-i18n="chIngestHelp"></p>
+    <div class="field-row">
+      <label class="field">
+        <span class="field__label" data-i18n="chChannelLabel"></span>
+        <input id="ch-ingest-channel" type="text" dir="ltr" spellcheck="false">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chVideoTitleLabel"></span>
+        <input id="ch-ingest-title" type="text" maxlength="120">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chIngestCoverLabel"></span>
+        <input id="ch-ingest-cover" type="number" min="0" step="0.1" dir="ltr" placeholder="0">
+      </label>
+    </div>
+    <input type="file" id="ch-ingest-file" accept=".mp4,.mov,.m4v,.mkv,.webm,.avi,video/*" data-ppx-style="display:none" data-ppx-change="PPX.channelIngestFile(this)">
+    <div class="btn-row">
+      <button class="btn btn--mini" id="ch-ingest-pick" data-ppx-click="PPX.channelIngestPick()" data-i18n="chIngestPick"></button>
+    </div>
+    <div id="ch-ingest-drop" data-ppx-style="border:1px dashed var(--hair-strong);border-radius:10px;padding:12px;text-align:center;margin-top:8px"><span class="field__note" data-i18n="chIngestDrop"></span></div>
+    <p class="field__note" id="ch-ingest-note" hidden></p>
+    <hr class="hair">
+    <span class="field__label" data-i18n="chWatchTitle"></span>
+    <p class="field__note" data-i18n="chWatchHelp"></p>
+    <div class="field-row">
+      <label class="field">
+        <span class="field__label" data-i18n="chChannelLabel"></span>
+        <input id="ch-watch-channel" type="text" dir="ltr" spellcheck="false">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chWatchPathLabel"></span>
+        <input id="ch-watch-path" type="text" dir="ltr" spellcheck="false" placeholder="/Volumes/External/clips">
+      </label>
+    </div>
+    <div class="btn-row">
+      <button class="btn btn--mini" data-ppx-click="PPX.channelWatchSet()" data-i18n="chWatchSet"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.channelWatchScan()" data-i18n="chWatchScan"></button>
+      <button class="btn btn--ghost" data-ppx-click="PPX.channelWatchClear()" data-i18n="chWatchClear"></button>
+    </div>
+    <hr class="hair">
     <span class="field__label" data-i18n="chSubsTitle"></span>
     <div class="field-row">
       <label class="field">
@@ -2555,6 +2596,23 @@ input:focus,select:focus,textarea:focus{
       <button class="btn btn--tiny" data-ppx-click="PPX.channelTrustMirror()" data-i18n="chTrustMirror"></button>
     </div>
     <div id="ch-mirrors"></div>
+    <hr class="hair">
+    <span class="field__label" data-i18n="chDirectTitle"></span>
+    <p class="field__note" data-i18n="chDirectHelp"></p>
+    <div class="field-row">
+      <label class="field">
+        <span class="field__label" data-i18n="chChannelLabel"></span>
+        <input id="ch-direct-channel" type="text" dir="ltr" spellcheck="false">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chDirectLabel"></span>
+        <select id="ch-direct-enabled">
+          <option value="off" data-i18n="chDirectOff"></option>
+          <option value="on" data-i18n="chDirectOn"></option>
+        </select>
+      </label>
+      <button class="btn btn--tiny" data-ppx-click="PPX.channelDirectSave()" data-i18n="chDirectSave"></button>
+    </div>
     <hr class="hair">
     <span class="field__label" data-i18n="chPayTitle"></span>
     <p class="panel__sub" data-i18n="chPayDesc"></p>
@@ -3126,6 +3184,36 @@ var I18N = {
   chComputeSave: { zh: "保存开关", en: "Save switch" },
   chComputeSaved: { zh: "算力打赏已更新", en: "Compute tipping updated" },
   chComputeHelp: { zh: "开启后订阅者可用转发、转码、字幕等算力劳动换取观看时长；工作票据按 popopx.tips.compute.v1 验签后才写入徽章或会员天数。", en: "When on, subscribers trade relay, transcode or subtitle work for viewing time; work tickets are recorded as badges or reward days only after popopx.tips.compute.v1 verification." },
+  chChannelNeeded: { zh: "先填写频道", en: "Fill in the channel first" },
+  chIngestTitle: { zh: "外部视频导入", en: "External video import" },
+  chIngestHelp: { zh: "支持 .mp4/.mov/.m4v/.mkv/.webm/.avi：标准容器且为 H.264/HEVC + AAC 时秒级无损重封装；其他编码自动走 VideoToolbox 硬件转码、移动端黄金编码与 Ed25519 签名。", en: "Supports .mp4/.mov/.m4v/.mkv/.webm/.avi: standard containers with H.264/HEVC + AAC remux losslessly in seconds; other codecs go through VideoToolbox hardware transcode, the mobile golden encode and Ed25519 signing." },
+  chIngestPick: { zh: "选择视频文件", en: "Choose video file" },
+  chIngestDrop: { zh: "或将视频拖放到此处（点选文件或拖拽均可）", en: "Or drop a video here (pick or drag and drop)" },
+  chIngestCoverLabel: { zh: "封面取帧秒数（留空自动）", en: "Cover frame second (blank = auto)" },
+  chIngestUnsupported: { zh: "仅支持 mp4、mov、m4v、mkv、webm、avi 视频文件", en: "Only mp4, mov, m4v, mkv, webm and avi video files are supported" },
+  chIngestUploading: { zh: "上传中", en: "Uploading" },
+  chIngestUploaded: { zh: "导入并发布完成", en: "Imported and published" },
+  chIngestFailed: { zh: "外部视频导入失败", en: "The external video import failed" },
+  chWatchTitle: { zh: "外部视频监听目录（零拷贝）", en: "Watched video folder (zero-copy)" },
+  chWatchHelp: { zh: "填写本机目录路径并授权安全书签；目录内新增视频被就地识别、Ed25519 签名并加入频道列表，不复制到系统盘。每 15 秒自动扫描一次。", en: "Enter a local directory path to grant a security-scoped bookmark; new videos are identified in place, signed with Ed25519 and added to the channel without copying to the system disk. Scanned every 15 seconds." },
+  chWatchPathLabel: { zh: "监听目录路径", en: "Watched folder path" },
+  chWatchSet: { zh: "绑定监听目录", en: "Link watched folder" },
+  chWatchScan: { zh: "立即扫描", en: "Scan now" },
+  chWatchClear: { zh: "解除监听", en: "Unlink watched folder" },
+  chWatchLinked: { zh: "监听目录已绑定", en: "Watched folder linked" },
+  chWatchScanned: { zh: "监听目录已扫描", en: "Watched folder scanned" },
+  chWatchCleared: { zh: "监听目录已解除", en: "Watched folder unlinked" },
+  chWatchNeedPath: { zh: "先填写本机目录绝对路径", en: "Fill in an absolute local folder path first" },
+  chWatchBadge: { zh: "监听中", en: "Watched" },
+  chDirectTitle: { zh: "P2P 直连与中继掩蔽", en: "P2P direct connect & relay masking" },
+  chDirectHelp: { zh: "默认中继优先：跨公网只经 POPOPX 加密中继盲转密文，不向公共 DHT 或未认证节点暴露真实公网 IP；同 Wi-Fi 局域网 Cabin 可近场直连。仅在明确开启「允许公网直连加速」后才接受公网直连镜像。", en: "Relay-first by default: cross-network assist forwards ciphertext only through the POPOPX encrypted relay and never exposes real public IPs to public DHT or unauthenticated nodes; same-Wi-Fi LAN Cabin works near-field. Public direct mirrors are accepted only after enabling Allow public direct acceleration." },
+  chDirectLabel: { zh: "允许公网直连加速", en: "Allow public direct acceleration" },
+  chDirectOn: { zh: "开启", en: "On" },
+  chDirectOff: { zh: "关闭", en: "Off" },
+  chDirectSave: { zh: "保存直连开关", en: "Save direct switch" },
+  chDirectSaved: { zh: "直连策略已更新", en: "Direct-connect policy updated" },
+  chDirectStateDefault: { zh: "中继优先（已掩蔽公网 IP）", en: "Relay-first (public IPs masked)" },
+  chDirectStateOn: { zh: "允许公网直连加速", en: "Public direct acceleration allowed" },
   mtTitle: { zh: "运行指标（只读计数）", en: "Runtime metrics (read-only counters)" },
   mtDesc: { zh: "任务、工作流与引擎回执的真实累计计数，加上每 60 秒一条的审批与调度队列采样；数字只存在本机。", en: "Real cumulative counts from tasks, workflows and engine receipts, plus one approval and queue-depth sample every 60 seconds; the numbers stay on this Mac." },
   mtRefresh: { zh: "刷新指标", en: "Refresh metrics" },
@@ -6985,6 +7073,8 @@ function renderChannelsPanel() {
         h("span", { cls: "mono", text: id }),
         h("strong", { text: String(card.title || id) }),
         h("span", { cls: "tag", text: card.access === "members" ? t("chAccessMembers") : t("chAccessFree") }),
+        h("span", { cls: "tag" + (card.allowPublicDirect ? " tag--off" : " tag--ok"), text: card.allowPublicDirect ? t("chDirectStateOn") : t("chDirectStateDefault") }),
+        card.watchedFolderName ? h("span", { cls: "mono mute", text: t("chWatchBadge") + " " + String(card.watchedFolderName) }) : null,
         h("span", { cls: "mono mute", text: chShort(card.fingerprint) }),
         h("span", { cls: "mute", text: t("chStatVideos") + " " + fmt(card.videoCount, 0)
           + " · " + t("chStatSubscribers") + " " + fmt(card.subscriberCount, 0)
@@ -7244,6 +7334,133 @@ function channelTrustMirror() {
   var name = chInput("ch-mirror-node");
   if (name) { fields.displayName = name; }
   channelSend(fields, "chMirrorTrusted");
+}
+/* ------------------------------------ external video ingest & watched folder */
+function chIngestNote(message) {
+  var note = el("ch-ingest-note");
+  if (!note) { return; }
+  note.hidden = !message;
+  note.textContent = message ? String(message) : "";
+}
+function channelIngestPick() {
+  var input = el("ch-ingest-file");
+  if (input) { input.click(); }
+}
+function channelIngestFile(input) {
+  var file = input && input.files && input.files[0] ? input.files[0] : null;
+  if (input) { input.value = ""; }
+  if (file) { channelIngestUpload(file); }
+}
+function chIngestAllowed(name) {
+  var lower = String(name || "").toLowerCase();
+  return [".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"].some(function (ext) {
+    return lower.length > ext.length && lower.slice(-ext.length) === ext;
+  });
+}
+function chIngestBase64(buffer) {
+  var bytes = new Uint8Array(buffer);
+  var pieces = [];
+  var step = 0x4000;
+  for (var index = 0; index < bytes.length; index += step) {
+    pieces.push(String.fromCharCode.apply(null, bytes.subarray(index, index + step)));
+  }
+  return btoa(pieces.join(""));
+}
+function channelIngestUpload(file) {
+  if (!file) { return; }
+  var channel = chInput("ch-ingest-channel");
+  if (!channel) { toast("warn", t("chChannelNeeded")); return; }
+  if (!chIngestAllowed(file.name)) { toast("warn", t("chIngestUnsupported")); return; }
+  var total = Math.floor(Number(file.size));
+  if (!(total > 0)) { toast("warn", t("chIngestFailed")); return; }
+  var chunkSize = 2 * 1024 * 1024;
+  var uploadId = "up" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  var title = chInput("ch-ingest-title");
+  var coverRaw = chInput("ch-ingest-cover");
+  var cover = coverRaw === "" ? undefined : Number(coverRaw);
+  if (cover !== undefined && (isNaN(cover) || cover < 0)) { toast("warn", t("chIngestFailed")); return; }
+  var offset = 0;
+  function progress() {
+    var pct = total > 0 ? Math.min(100, Math.round((offset / total) * 100)) : 100;
+    chIngestNote(t("chIngestUploading") + " · " + String(pct) + "% · " + String(file.name || ""));
+  }
+  function sendChunk() {
+    if (offset >= total) { return Promise.resolve(null); }
+    var end = Math.min(total, offset + chunkSize);
+    var start = offset;
+    return file.slice(start, end).arrayBuffer().then(function (buffer) {
+      var fields = {
+        verb: "ingest_chunk",
+        channel: channel,
+        name: String(file.name || ""),
+        uploadId: uploadId,
+        uploadOffset: start,
+        uploadTotal: total,
+        uploadData: chIngestBase64(buffer)
+      };
+      if (title) { fields.title = title; }
+      if (cover !== undefined) { fields.coverAt = cover; }
+      return api(ROUTE.channelControl, { method: "POST", json: fields });
+    }).then(function (report) {
+      offset = end;
+      progress();
+      if (offset >= total) { return report; }
+      return sendChunk();
+    });
+  }
+  progress();
+  sendChunk().then(function (report) {
+    chIngestNote(report && report.detail ? String(report.detail) : t("chIngestUploaded"));
+    toast("ok", t("chIngestUploaded"));
+    fetchChannels(true);
+  }).catch(function (error) {
+    chIngestNote(error && error.message ? String(error.message) : String(error));
+    fail("chIngestFailed", error);
+  });
+}
+function wireChannelDrop() {
+  var zone = el("ch-ingest-drop");
+  if (!zone || zone.getAttribute("data-wired") === "1") { return; }
+  zone.setAttribute("data-wired", "1");
+  zone.addEventListener("dragover", function (event) {
+    event.preventDefault();
+    zone.style.borderColor = "var(--accent)";
+  });
+  zone.addEventListener("dragleave", function () {
+    zone.style.borderColor = "";
+  });
+  zone.addEventListener("drop", function (event) {
+    event.preventDefault();
+    zone.style.borderColor = "";
+    var files = event.dataTransfer && event.dataTransfer.files ? event.dataTransfer.files : null;
+    if (files && files.length) { channelIngestUpload(files[0]); }
+  });
+}
+function channelWatchSet() {
+  var channel = chInput("ch-watch-channel");
+  var path = chInput("ch-watch-path");
+  if (!channel) { toast("warn", t("chChannelNeeded")); return; }
+  if (!path) { toast("warn", t("chWatchNeedPath")); return; }
+  channelSend({ verb: "set_watched_folder", channel: channel, path: path }, "chWatchLinked");
+}
+function channelWatchScan() {
+  var channel = chInput("ch-watch-channel");
+  if (!channel) { toast("warn", t("chChannelNeeded")); return; }
+  channelSend({ verb: "scan_watched_folder", channel: channel }, "chWatchScanned");
+}
+function channelWatchClear() {
+  var channel = chInput("ch-watch-channel");
+  if (!channel) { toast("warn", t("chChannelNeeded")); return; }
+  channelSend({ verb: "clear_watched_folder", channel: channel }, "chWatchCleared");
+}
+function channelDirectSave() {
+  var channel = chInput("ch-direct-channel");
+  if (!channel) { toast("warn", t("chChannelNeeded")); return; }
+  channelSend({
+    verb: "set_direct_connect",
+    channel: channel,
+    enabled: chInput("ch-direct-enabled") !== "off"
+  }, "chDirectSaved");
 }
 /* ------------------------------------------- payout settings (BTCPay) */
 /* Every request carries the channel and one action; the node refuses before
@@ -12337,6 +12554,7 @@ function boot() {
   if (S.booted) { return; }
   S.booted = true;
   hydratePpxStyles();
+  wireChannelDrop();
   document.addEventListener("click", function (event) { ppxDelegated(event, "data-ppx-click"); });
   document.addEventListener("change", function (event) { ppxDelegated(event, "data-ppx-change"); });
   watchSecurityAudit();
@@ -12457,6 +12675,12 @@ var PPX = {
   channelRevokeByKey: channelRevokeByKey,
   channelReceipt: channelReceipt,
   channelTrustMirror: channelTrustMirror,
+  channelIngestPick: channelIngestPick,
+  channelIngestFile: channelIngestFile,
+  channelWatchSet: channelWatchSet,
+  channelWatchScan: channelWatchScan,
+  channelWatchClear: channelWatchClear,
+  channelDirectSave: channelDirectSave,
   channelPayout: channelPayout,
   channelPayBind: channelPayBind,
   channelPayReplace: channelPayReplace,

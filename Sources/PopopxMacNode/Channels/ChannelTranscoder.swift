@@ -23,49 +23,72 @@ public struct ChannelRenditionPlan: Sendable, Equatable {
     public var height: Int
     public var bandwidth: Int
     public var codecs: String
+    /// Output frame rate; drives the 2-second GOP frame count and the
+    /// composition cadence (30 for the standard tier, 30/60 for HD).
+    public var frameRate: Int
 
-    public init(id: String, width: Int, height: Int, bandwidth: Int, codecs: String) {
+    public init(id: String, width: Int, height: Int, bandwidth: Int, codecs: String,
+                frameRate: Int = 30) {
         self.id = id
         self.width = width
         self.height = height
         self.bandwidth = bandwidth
         self.codecs = codecs
+        self.frameRate = frameRate
     }
 
-    /// Standard adaptive ladder, capped by the source. Each tier is chosen by
-    /// height and its width is derived from the source's own aspect ratio, so a
-    /// portrait or ultrawide source is never squashed into 16:9. A source below
-    /// 480p yields exactly one rendition at its own size — never an upscale.
-    public static func ladder(sourceWidth: Int, sourceHeight: Int, hasAudio: Bool) -> [ChannelRenditionPlan] {
-        let audio = hasAudio ? ",mp4a.40.2" : ""
-        let aspect = sourceHeight > 0 ? Double(sourceWidth) / Double(sourceHeight) : 16.0 / 9.0
-        let tiers: [(String, Int, Int)] = [
-            ("r1080", 1080, 5_000_000),
-            ("r720", 720, 2_800_000),
-            ("r480", 480, 1_200_000)
-        ]
-        var plans: [ChannelRenditionPlan] = []
-        for (id, targetHeight, bandwidth) in tiers {
-            guard sourceHeight >= targetHeight else { continue }
-            let height = targetHeight - targetHeight % 2
-            var width = Int((Double(height) * aspect).rounded())
-            width = min(width, sourceWidth - sourceWidth % 2)
-            width -= width % 2
-            guard width >= 16, height >= 16 else { continue }
-            let codecs = (id == "r1080" ? "avc1.64001f" : "avc1.4d401f") + audio
-            plans.append(ChannelRenditionPlan(id: id, width: width, height: height,
-                                              bandwidth: bandwidth, codecs: codecs))
+    /// Dual-tier adaptive ladder for mobile playback. A source with a long
+    /// edge above 1280 px yields two renditions — standard data-saver (long
+    /// edge ≤ 1280 px, ≤ 1.8 Mbps, 30 fps) and HD adaptive (long edge ≤ 1920 px,
+    /// ≤ 4.5 Mbps, 30/60 fps) — with the source aspect preserved and never
+    /// upscaled. Anything at or below the standard cap yields one rendition at
+    /// the source's own even dimensions. Every tier declares `avc1.640029`
+    /// (H.264 High@4.1) plus `mp4a.40.2` when audio is present.
+    public static func ladder(
+        sourceWidth: Int, sourceHeight: Int, hasAudio: Bool,
+        sourceFrameRate: Double = 30
+    ) -> [ChannelRenditionPlan] {
+        let audio = hasAudio ? ",\(ChannelMobileEncode.audioCodecString)" : ""
+        let codecs = ChannelMobileEncode.h264CodecString + audio
+        let width = max(2, sourceWidth)
+        let height = max(2, sourceHeight)
+        let longEdge = max(width, height)
+        if longEdge > ChannelMobileEncode.standardLongEdge {
+            let standard = ChannelMobileEncode.fitLongEdge(
+                sourceWidth: width, sourceHeight: height,
+                longEdgeCap: ChannelMobileEncode.standardLongEdge
+            )
+            let hd = ChannelMobileEncode.fitLongEdge(
+                sourceWidth: width, sourceHeight: height,
+                longEdgeCap: ChannelMobileEncode.hdLongEdge
+            )
+            let hdFPS = sourceFrameRate >= 50
+                ? ChannelMobileEncode.hdHighFrameRate
+                : ChannelMobileEncode.standardFrameRate
+            return [
+                ChannelRenditionPlan(
+                    id: "r720", width: standard.width, height: standard.height,
+                    bandwidth: ChannelMobileEncode.standardBitRateCap, codecs: codecs,
+                    frameRate: ChannelMobileEncode.standardFrameRate
+                ),
+                ChannelRenditionPlan(
+                    id: "r1080", width: hd.width, height: hd.height,
+                    bandwidth: ChannelMobileEncode.hdBitRateCap, codecs: codecs,
+                    frameRate: hdFPS
+                )
+            ]
         }
-        if plans.isEmpty {
-            // One rendition at the source's own even dimensions.
-            let width = max(2, sourceWidth - sourceWidth % 2)
-            let height = max(2, sourceHeight - sourceHeight % 2)
-            let bandwidth = max(200_000, min(5_000_000, width * height * 4))
-            plans = [ChannelRenditionPlan(id: "r\(height)p", width: width, height: height,
-                                          bandwidth: bandwidth,
-                                          codecs: "avc1.4d401f" + audio)]
-        }
-        return plans
+        let evenWidth = max(2, width - width % 2)
+        let evenHeight = max(2, height - height % 2)
+        let bandwidth = min(
+            ChannelMobileEncode.standardBitRateCap,
+            max(200_000, evenWidth * evenHeight * 4)
+        )
+        return [ChannelRenditionPlan(
+            id: "r\(evenHeight)p", width: evenWidth, height: evenHeight,
+            bandwidth: bandwidth, codecs: codecs,
+            frameRate: ChannelMobileEncode.standardFrameRate
+        )]
     }
 }
 
@@ -156,10 +179,12 @@ public actor ChannelTranscoder {
         }
         let sourceSize = try await Self.displaySize(of: videoTrack)
         let audioTrack = try await asset.loadTracks(withMediaType: .audio).first
+        let nominalFPS = (try? await videoTrack.load(.nominalFrameRate)) ?? 0
+        let sourceFPS = Double(nominalFPS) > 0.5 ? Double(nominalFPS) : 30
         let plans = renditionOverride.map { [$0] }
             ?? ChannelRenditionPlan.ladder(
                 sourceWidth: Int(sourceSize.width), sourceHeight: Int(sourceSize.height),
-                hasAudio: audioTrack != nil
+                hasAudio: audioTrack != nil, sourceFrameRate: sourceFPS
             )
         var outputs: [ChannelTranscodedRendition] = []
         for plan in plans {
@@ -193,9 +218,16 @@ public actor ChannelTranscoder {
         } catch {
             throw ChannelMediaError.unreadable("AVAssetReader could not open the source")
         }
-        let videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-        ])
+        let videoOutput = AVAssetReaderVideoCompositionOutput(
+            videoTracks: [videoTrack],
+            videoSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String:
+                    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            ]
+        )
+        videoOutput.videoComposition = try await Self.videoComposition(
+            for: asset, videoTrack: videoTrack, plan: plan
+        )
         videoOutput.alwaysCopiesSampleData = false
         guard reader.canAdd(videoOutput) else {
             throw ChannelMediaError.unreadable("the video track cannot be decoded")
@@ -215,17 +247,16 @@ public actor ChannelTranscoder {
 
         let writer = AVAssetWriter(contentType: UTType.mpeg4Movie)
         writer.outputFileTypeProfile = .mpeg4AppleHLS
+        writer.shouldOptimizeForNetworkUse = true
         writer.preferredOutputSegmentInterval = CMTime(seconds: segmentSeconds, preferredTimescale: 600)
         writer.initialSegmentStartTime = .zero
 
         let collector = ChannelSegmentCollector(directory: directory)
         writer.delegate = collector
 
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: plan.width,
-            AVVideoHeightKey: plan.height
-        ])
+        let videoInput = AVAssetWriterInput(
+            mediaType: .video, outputSettings: ChannelMobileEncode.videoSettings(for: plan)
+        )
         videoInput.expectsMediaDataInRealTime = false
         guard writer.canAdd(videoInput) else {
             throw ChannelMediaError.writer("the H.264 video input was refused")
@@ -234,12 +265,9 @@ public actor ChannelTranscoder {
 
         var audioInput: AVAssetWriterInput?
         if audioOutput != nil {
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 44_100,
-                AVNumberOfChannelsKey: 2,
-                AVEncoderBitRateKey: 128_000
-            ])
+            let input = AVAssetWriterInput(
+                mediaType: .audio, outputSettings: ChannelMobileEncode.audioSettings()
+            )
             input.expectsMediaDataInRealTime = false
             if writer.canAdd(input) {
                 writer.add(input)
@@ -281,8 +309,61 @@ public actor ChannelTranscoder {
         guard !collected.initData.isEmpty, collected.segments > 0 else {
             throw ChannelMediaError.writer("the writer produced no HLS segments")
         }
+        return try Self.finishRendition(
+            plan: plan, directory: directory, collected: collected
+        )
+    }
+
+    /// One composed SDR BT.709 frame stream at the plan's exact size and
+    /// cadence: the layer transform normalises the source's preferred
+    /// orientation and scales it into the rendition box, the 8-bit 420v output
+    /// format guarantees yuv420p, and the composition's BT.709 colour tags make
+    /// VideoToolbox tone-map HDR sources instead of clipping them.
+    private static func videoComposition(
+        for asset: AVURLAsset, videoTrack: AVAssetTrack, plan: ChannelRenditionPlan
+    ) async throws -> AVMutableVideoComposition {
+        let naturalSize: CGSize
+        let preferred: CGAffineTransform
+        let duration: CMTime
+        do {
+            naturalSize = try await videoTrack.load(.naturalSize)
+            preferred = try await videoTrack.load(.preferredTransform)
+            duration = try await asset.load(.duration)
+        } catch {
+            throw ChannelMediaError.unreadable("the source track geometry could not be read")
+        }
+        let oriented = CGRect(origin: .zero, size: naturalSize).applying(preferred)
+        let sourceWidth = max(abs(oriented.width), 1)
+        let sourceHeight = max(abs(oriented.height), 1)
+        let scaleX = CGFloat(plan.width) / sourceWidth
+        let scaleY = CGFloat(plan.height) / sourceHeight
+        let transform = preferred
+            .concatenating(CGAffineTransform(translationX: -oriented.origin.x,
+                                             y: -oriented.origin.y))
+            .concatenating(CGAffineTransform(scaleX: scaleX, y: scaleY))
+        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: videoTrack)
+        layer.setTransform(transform, at: .zero)
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+        instruction.layerInstructions = [layer]
+        let composition = AVMutableVideoComposition()
+        composition.renderSize = CGSize(width: plan.width, height: plan.height)
+        composition.frameDuration = CMTime(
+            value: 1, timescale: CMTimeScale(max(1, plan.frameRate))
+        )
+        composition.instructions = [instruction]
+        composition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+        composition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        composition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+        return composition
+    }
+
+    private static func finishRendition(
+        plan: ChannelRenditionPlan, directory: URL,
+        collected: (initData: Data, segments: Int, durationsMs: [Int])
+    ) throws -> ChannelTranscodedRendition {
         let durations = collected.durationsMs
-        let maximum = durations.max() ?? Int(segmentSeconds * 1000)
+        let maximum = durations.max() ?? 1000
         var playlist = """
         #EXTM3U
         #EXT-X-VERSION:7
@@ -312,7 +393,165 @@ public actor ChannelTranscoder {
         )
     }
 
-    private func append(from output: AVAssetReaderTrackOutput,
+    // MARK: Fast remux
+
+    /// Lossless fast remux for sources that already carry H.264/HEVC video and
+    /// AAC audio in an MP4-family container: compressed samples are copied
+    /// packet-for-packet into the same fMP4 HLS layout (init + segments +
+    /// playlist), with no decode or re-encode.
+    public func remux(
+        sourceURL: URL,
+        into directory: URL
+    ) async throws -> ChannelTranscodeOutput {
+        let asset = AVURLAsset(url: sourceURL)
+        let seconds = try await asset.load(.duration).seconds
+        guard seconds.isFinite, seconds > 0, seconds <= Self.maximumSourceSeconds else {
+            throw ChannelMediaError.unreadable("the source duration is outside 0–4h")
+        }
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
+            throw ChannelMediaError.unreadable("the source has no video track")
+        }
+        let audioTrack = try await asset.loadTracks(withMediaType: .audio).first
+        let sourceSize = try await Self.displaySize(of: videoTrack)
+        let width = max(2, Int(sourceSize.width) - Int(sourceSize.width) % 2)
+        let height = max(2, Int(sourceSize.height) - Int(sourceSize.height) % 2)
+        let videoCodec = try await Self.videoCodecString(of: videoTrack)
+        let codecs = videoCodec + (audioTrack != nil ? ",\(ChannelMobileEncode.audioCodecString)" : "")
+        let fileSize = (try? FileManager.default.attributesOfItem(atPath: sourceURL.path)[.size] as? Int) ?? 0
+        let estimatedBandwidth = max(
+            200_000, min(ChannelMobileEncode.hdBitRateCap,
+                         (fileSize * 8) / max(1, Int(seconds.rounded())))
+        )
+        let plan = ChannelRenditionPlan(
+            id: "r\(height)p", width: width, height: height,
+            bandwidth: estimatedBandwidth, codecs: codecs,
+            frameRate: ChannelMobileEncode.standardFrameRate
+        )
+        let renditionDirectory = directory.appendingPathComponent(plan.id, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: renditionDirectory, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        let rendition = try await remuxRendition(
+            asset: asset, videoTrack: videoTrack, audioTrack: audioTrack,
+            plan: plan, directory: renditionDirectory
+        )
+        return ChannelTranscodeOutput(
+            durationMs: Int((seconds * 1000).rounded()),
+            renditions: [rendition], hasAudio: audioTrack != nil
+        )
+    }
+
+    private func remuxRendition(
+        asset: AVURLAsset, videoTrack: AVAssetTrack, audioTrack: AVAssetTrack?,
+        plan: ChannelRenditionPlan, directory: URL
+    ) async throws -> ChannelTranscodedRendition {
+        let reader: AVAssetReader
+        do {
+            reader = try AVAssetReader(asset: asset)
+        } catch {
+            throw ChannelMediaError.unreadable("AVAssetReader could not open the source")
+        }
+        let videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
+        videoOutput.alwaysCopiesSampleData = false
+        guard reader.canAdd(videoOutput) else {
+            throw ChannelMediaError.unreadable("the video track cannot be passed through")
+        }
+        reader.add(videoOutput)
+        var audioOutput: AVAssetReaderTrackOutput?
+        if let audioTrack {
+            let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+            if reader.canAdd(output) {
+                reader.add(output)
+                audioOutput = output
+            }
+        }
+
+        let writer = AVAssetWriter(contentType: UTType.mpeg4Movie)
+        writer.outputFileTypeProfile = .mpeg4AppleHLS
+        writer.shouldOptimizeForNetworkUse = true
+        writer.preferredOutputSegmentInterval = CMTime(seconds: segmentSeconds, preferredTimescale: 600)
+        writer.initialSegmentStartTime = .zero
+        let collector = ChannelSegmentCollector(directory: directory)
+        writer.delegate = collector
+
+        let videoFormat = try? await videoTrack.load(.formatDescriptions).first
+        var audioFormat: CMFormatDescription?
+        if let audioTrack {
+            audioFormat = try? await audioTrack.load(.formatDescriptions).first
+        }
+        let videoInput = AVAssetWriterInput(
+            mediaType: .video, outputSettings: nil, sourceFormatHint: videoFormat
+        )
+        videoInput.expectsMediaDataInRealTime = false
+        guard writer.canAdd(videoInput) else {
+            throw ChannelMediaError.writer("the passthrough video input was refused")
+        }
+        writer.add(videoInput)
+        var audioInput: AVAssetWriterInput?
+        if audioOutput != nil {
+            let input = AVAssetWriterInput(
+                mediaType: .audio, outputSettings: nil, sourceFormatHint: audioFormat
+            )
+            input.expectsMediaDataInRealTime = false
+            if writer.canAdd(input) {
+                writer.add(input)
+                audioInput = input
+            }
+        }
+        guard writer.startWriting() else {
+            throw ChannelMediaError.writer("the remux writer refused to start: \(writer.error?.localizedDescription ?? "unknown")")
+        }
+        writer.startSession(atSourceTime: .zero)
+        guard reader.startReading() else {
+            writer.cancelWriting()
+            throw ChannelMediaError.unreadable("the remux reader refused to start")
+        }
+        while reader.status == .reading {
+            let appendedVideo = append(from: videoOutput, to: videoInput)
+            let appendedAudio = audioInput.map { append(from: audioOutput!, to: $0) } ?? true
+            if !appendedVideo && !appendedAudio && !videoInput.isReadyForMoreMediaData
+                && !(audioInput?.isReadyForMoreMediaData ?? true) {
+                try? await Task.sleep(nanoseconds: 2_000_000)
+            }
+            if reader.status != .reading { break }
+        }
+        videoInput.markAsFinished()
+        audioInput?.markAsFinished()
+        await withCheckedContinuation { continuation in
+            writer.finishWriting { continuation.resume() }
+        }
+        if reader.status == .failed {
+            writer.cancelWriting()
+            throw ChannelMediaError.unreadable("reading the source failed")
+        }
+        guard writer.status == .completed else {
+            throw ChannelMediaError.writer("remuxing failed: \(writer.error?.localizedDescription ?? "unknown")")
+        }
+        let collected = collector.finish()
+        guard !collected.initData.isEmpty, collected.segments > 0 else {
+            throw ChannelMediaError.writer("the remux produced no HLS segments")
+        }
+        return try Self.finishRendition(
+            plan: plan, directory: directory, collected: collected
+        )
+    }
+
+    static func videoCodecString(of track: AVAssetTrack) async throws -> String {
+        guard let format = try? await track.load(.formatDescriptions).first else {
+            return ChannelMobileEncode.h264CodecString
+        }
+        let subtype = CMFormatDescriptionGetMediaSubType(format)
+        if subtype == kCMVideoCodecType_H264 {
+            return ChannelExternalIngest.h264CodecString(from: format)
+        }
+        if subtype == kCMVideoCodecType_HEVC {
+            return ChannelExternalIngest.hevcCodecString
+        }
+        return ChannelMobileEncode.h264CodecString
+    }
+
+    private func append(from output: AVAssetReaderOutput,
                         to input: AVAssetWriterInput) -> Bool {
         guard input.isReadyForMoreMediaData else { return false }
         guard let sample = output.copyNextSampleBuffer() else { return false }
@@ -328,19 +567,32 @@ public actor ChannelTranscoder {
 
     // MARK: Cover
 
-    public static func coverJPEG(sourceURL: URL, maximumDimension: CGFloat = 640) async throws -> Data? {
+    /// Compressed cover at the 720 px long edge (portrait and landscape both
+    /// fit inside 720×720), at `atSecond` when given or ten percent into the
+    /// video, stepped down in JPEG quality until it fits the 80 KB cap.
+    public static func coverJPEG(
+        sourceURL: URL,
+        maximumLongEdge: CGFloat = CGFloat(ChannelMobileEncode.coverLongEdge),
+        atSecond: Double? = nil
+    ) async throws -> Data? {
         #if canImport(AppKit)
         let asset = AVURLAsset(url: sourceURL)
         let seconds = (try? await asset.load(.duration).seconds) ?? 0
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: maximumDimension, height: maximumDimension)
+        generator.maximumSize = CGSize(width: maximumLongEdge, height: maximumLongEdge)
         generator.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600)
         generator.requestedTimeToleranceAfter = CMTime(seconds: 1, preferredTimescale: 600)
-        let time = CMTime(seconds: max(0, min(seconds * 0.1, 5)), preferredTimescale: 600)
+        let requested: Double
+        if let atSecond, atSecond.isFinite {
+            requested = max(0, min(atSecond, max(0, seconds - 0.1)))
+        } else {
+            requested = max(0, min(seconds * 0.1, 5))
+        }
+        let time = CMTime(seconds: requested, preferredTimescale: 600)
         guard let image = try? await generator.image(at: time).image else { return nil }
         let representation = NSBitmapImageRep(cgImage: image)
-        for quality in [0.8, 0.55, 0.35] {
+        for quality in [0.82, 0.65, 0.5, 0.38, 0.28, 0.2, 0.12] {
             if let data = representation.representation(
                 using: .jpeg, properties: [.compressionFactor: quality]
             ), data.count <= ChannelLimits.maximumCoverBytes {

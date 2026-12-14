@@ -222,6 +222,33 @@ actor ChannelStore {
             .appendingPathComponent(".partial-\(video)", isDirectory: true)
     }
 
+    /// Staging area for chunked external ingests. The caller validates the
+    /// upload id (alphanumeric/underscore/hyphen) before building names.
+    func ingestDirectory(_ channelID: String) -> URL {
+        channelDirectory(channelID).appendingPathComponent("ingest", isDirectory: true)
+    }
+
+    func ensureIngestDirectory(_ channelID: String) throws -> URL {
+        let directory = ingestDirectory(channelID)
+        do {
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        } catch {
+            throw ChannelFailure.failed("could not create the ingest staging directory")
+        }
+        return directory
+    }
+
+    func ingestPartURL(channel: String, uploadId: String) -> URL {
+        ingestDirectory(channel).appendingPathComponent(".upload-\(uploadId).part")
+    }
+
+    func ingestMetaURL(channel: String, uploadId: String) -> URL {
+        ingestDirectory(channel).appendingPathComponent(".upload-\(uploadId).json")
+    }
+
     func ensureChannelLayout(_ channelID: String) throws {
         let directories = [
             channelDirectory(channelID),
@@ -268,7 +295,7 @@ actor ChannelStore {
             guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey]),
                   values.isRegularFile == true else { return false }
             let ext = url.pathExtension.lowercased()
-            return ["mp4", "mov", "m4v", "avi", "mkv"].contains(ext)
+            return ["mp4", "mov", "m4v", "avi", "mkv", "webm"].contains(ext)
         }.sorted { left, right in
             let leftDate = (try? left.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             let rightDate = (try? right.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
