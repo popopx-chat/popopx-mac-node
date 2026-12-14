@@ -336,9 +336,18 @@ Lightning tips: the `txId` field carries the 32-byte payment `preimage` as 64 he
 characters; when the receipt includes `paymentHash`, the verifier also checks
 `SHA-256(preimage) == paymentHash`. On-chain tips carry the txid.
 
-### 4.3 Self-custody payout configuration
+### 4.3 Self-custody payout configuration (three zero-server modes)
 
-Kinds and validation (`ChannelPayout.validate`):
+Every mode keeps funds out of the node; the console panel 「我的频道 → 收款设置」 drives all
+three and no mode ever asks the creator for a public server.
+
+| Mode | Console value | What the node stores | What it never stores |
+| --- | --- | --- | --- |
+| `direct_address` (default, recommended) | `bitcoin` / `lightning_address` / `lnurl` | the signed address in `channel.json`, digest in every manifest | nothing secret — an address is public data |
+| `btcpay` (watch-only store) | `bind` wizard below | store ID, store name, server origin, wallet kind + SHA-256 fingerprint, Keychain reference | the API key stays in the Keychain; the xpub/zpub itself is never written |
+| compute tipping | `set_compute_tipping` toggle | one boolean on the channel | – (rewards are badges + viewing time, no funds) |
+
+Direct-address kinds and validation (`ChannelPayout.validate`):
 
 - `bitcoin` — bech32/bech32m address (`bc1…`, `tb1…`, `bcrt1…`), checksum verified,
   length ≤ 90.
@@ -361,6 +370,13 @@ The signature and value are stored in `channel.json` and embedded in **every** m
 (`payout` + `payoutDigest` inside the manifest signing body), so a mirror or relay that
 swaps the address breaks the manifest signature. The node itself never pays anything —
 the address is display-and-verify data.
+
+A value shaped like a secret (extended **private** key `xprv/zprv/yprv/tprv/vprv/uprv…`,
+WIF, mnemonic phrase, 64-hex string, or text containing "private key"/"mnemonic"/"seed
+phrase") is refused at the payout form, at the BTCPay form and at the service boundary —
+before any network request — because a creator who pastes a private key into a payout
+field must be stopped, not helped. The BTCPay store binding, invoice settlement and the
+tips.v1/keygrant frames are specified in §10.
 
 ## 5. Compute tipping (Proof-of-Compute)
 
@@ -466,6 +482,7 @@ No route exists outside `/api/`.
 | GET | `/api/channels/cover` | cover JPEG (`st`) |
 | POST | `/api/channels/receipt` | submit BTCPay receipt / tip receipt (`st`) |
 | POST | `/api/channels/proof` | submit Proof-of-Compute (`st`) |
+| POST | `/api/channels/btcpay` | owner verbs: `bind`, `replace_wallet`, `unbind`, `preview`, `invoices`, `test_invoice` |
 
 `/api/channels/control` verbs (owner only):
 `create_channel`, `set_payout`, `set_access`, `set_receipt_issuer`, `link`, `publish`,
@@ -494,6 +511,13 @@ service is `503`, a stream that is not in the signed manifest is `404`.
 | Transcode proof with wrong resolution | rejected by decode check | `ChannelComputeTests` |
 | Worker on cellular in eligibility policy | not eligible | `ChannelComputeTests` |
 | Tipping updates earnings and badge | signed badge verifies, ledger row | `ChannelReceiptTests` |
+| Private-key-shaped wallet pasted into a form | refused before any request | `ChannelPaymentsTests` |
+| Store API key or raw zpub on disk / in errors | absent; reference name and fingerprint only | `ChannelPaymentsTests`, `ChannelBTCPayTests` |
+| Settled invoice replayed by the poller | processed once, second sync grants nothing | `ChannelPaymentsTests` |
+| Settled invoice for an unknown subscriber | recorded, never granted | `ChannelPaymentsTests` |
+| tips.v1 frame whose receipt was tampered | refused as "does not verify" | `ChannelPaymentsTests` |
+| tips.v1 frame replayed | refused as "already redeemed" | `ChannelPaymentsTests` |
+| Compute task published while the toggle is off | refused before any video lookup | `ChannelPaymentsTests` |
 | Keys or paths in API answers | absent (fingerprint only) | `ChannelRoutesTests` |
 
 Honest limits:
@@ -523,5 +547,150 @@ Honest limits:
 | `popopx.channel.proof.v1` | follower → node | `ppx-channel-poc-v1` |
 | `popopx.channel.mirror.v1` | mirror → node | `ppx-channel-mirror-v1` |
 | `popopx.channel.coordination.v1` | node → follower | – (wrapper; inner manifest keeps its signature) |
+| `popopx.channel.keygrant.v1` | node → follower (sink) | `ppx-channel-keygrant-v1` |
+| `popopx.tips.receipt.v1` | follower → node | `ppx-tips-receipt-v1` |
 
 Protobuf messages and reserved field numbers: `docs/channels.proto`.
+
+## 10. Zero-server payouts — BTCPay store, invoice settlement, tips frames
+
+This section is the creator-facing收款 engine behind the console panel 我的频道 →
+收款设置. The operator is the creator; followers never see any of it.
+
+### 10.1 One-click store provisioning (public non-custodial BTCPay)
+
+Binding calls a POPOPX-extension endpoint on the chosen BTCPay host (default
+`bpay.popopx.im`, custom `https://…` accepted only as a bare origin — no path, no
+credentials, no `http`):
+
+```
+POST {server}/api/v1/stores/provision        (no Authorization header)
+{ "name": "POPOPX <channel>", "derivationScheme": "<zpub|xpub|…>" }
+→ 200 { "storeId": "st_…", "apiKey": "…", "name": "…" }
+```
+
+The provisioning answer must carry a non-empty `apiKey`; a keyless answer is refused.
+The key is stored through `HubSecretStoring` under the reference
+`channels/<channel>/btcpay-key` (a name, never a secret); the ledger keeps only that
+reference, the store ID/name, the wallet kind and the SHA-256 (hex) fingerprint of the
+submitted scheme. When the store is the in-memory fallback (tests, CLI without an app
+bundle) the binding card reports `secretsPersistent: false` and the console says
+「memory only … leaves with this run」 instead of pretending otherwise.
+
+Watch-only wallet validation (`ChannelCrypto.validateWalletScheme`):
+
+- accepted prefixes `zpub/xpub/ypub/tpub/vpub/upub`, 78-byte Base58Check payload whose
+  key block starts with a compressed pubkey (`02`/`03`); the fingerprint is
+  SHA-256 of the submitted string, hex, and is the only wallet identifier on disk;
+- any private prefix, WIF, mnemonic, 64-hex or secret-shaped text is refused with a
+  typed error **before any HTTP request**, and that error never echoes the value.
+
+Steady-state Greenfield calls (all with `Authorization: token <apiKey>`):
+
+| Call | Path |
+| --- | --- |
+| replace wallet | `PUT /api/v1/stores/{id}/payment-methods/onchain/BTC/wallet` `{derivationScheme}` |
+| preview derived addresses | `GET /api/v1/stores/{id}/payment-methods/onchain/BTC/wallet/preview` (×3, rendered as QR) |
+| create invoice | `POST /api/v1/stores/{id}/invoices` `{amount, currency:"SATS", metadata}` |
+| list invoices | `GET /api/v1/stores/{id}/invoices?take=50` (accepts `{invoices:[…]}` or a bare array) |
+
+Invoice amounts normalise to sats: `SATS` passes through, `BTC` decimal × 1e8, fiat is
+refused (a USD invoice is not a sats invoice). Status classes: `401` → "re-bind the
+store" (the key may have been revoked), `404` → notFound, `429` → rate-limiting note,
+transport failures → "did not answer". No error body ever contains the API key.
+
+Invoice metadata keys (set by the checkout link the phone opens):
+`ppxChannel`, `ppxSku`, `ppxSubscriber` (Ed25519 public key, base64URL), `ppxQuantity`
+(numeric string), `ppxVideo`, `ppxTest=1` (dry-run).
+
+### 10.2 Settlement and auto-unlock
+
+`invoices` / `syncInvoices(channel:)` polls the bound store and fulfils **once**:
+
+- Rows are keyed by `(channel, invoiceID)`; `processedAt` is the idempotency latch, so a
+  replayed settled invoice credits nothing the second time.
+- `ppxTest=1` settlements are recorded with a "fulfillment skipped" note and never
+  credited.
+- `com.popopx.channel.sub.monthly|quarterly|annual` → `paidUntil =
+  max(existing, settledTime + plan.days × quantity × 86400)`, earnings row
+  (`kind: "membership"`, sats from the store's own amount), a signed `member` badge and a
+  key grant with `source: "invoice"`, `reference: <invoiceID>`.
+- `com.popopx.channel.tip` → earnings row `kind: "tip"` + signed `tip` badge (no grant).
+- Unknown SKU, unknown subscriber (not a follower of this channel) or revoked
+  subscriber → the row is still marked `processedAt`, carries an explanatory note, and
+  counts as "settled but not granted" in `lastSyncDetail`; nothing is credited.
+
+A key grant (`popopx.channel.keygrant.v1`) is an Ed25519-signed envelope carrying
+`memberUntil`, every accessible video's ChaCha20-Poly1305 content key sealed to the
+subscriber's sealing key, and `source`/`reference`. It is signed by the channel key over:
+
+```
+ppx-channel-keygrant-v1
+channel=…
+subscriber=…
+memberUntil=…
+envelopes=<digest>
+source=invoice|receipt|compute
+reference=<invoiceID|receipt nonce|task id>
+issuedAt=…
+publisherKey=…
+```
+
+Delivery is best-effort to the update sink; fulfilment is already durable in the ledger,
+so a carrier that is down is retried by the next tip or poll. With no accessible video
+there is nothing to seal, and the node sends no empty grant.
+
+Polling: the Mac app runs a background loop (`ChannelLimits.btcpayInvoicePollIntervalSeconds`,
+60 s) over every bound channel; failures are swallowed and retried next tick, and the
+console's 手动刷新 button calls the same `invoices` verb. The loop runs only while the
+app runs.
+
+### 10.3 tips.v1 frames from POPOPX E2E sessions
+
+`popopx.tips.receipt.v1` wraps a v2 channel receipt in a subscriber-signed envelope:
+`{schema, channel, subscriber, receipt, at, signature}`. The subscriber signs with its
+Ed25519 key over
+
+```
+ppx-tips-receipt-v1
+channel=…
+subscriber=…
+receipt=<the full popopx://btcpay?kind=receipt&v=2&… URI>
+at=<iso8601>
+```
+
+The node checks the freshness window (same lifetime as mirror announcements), verifies
+the envelope signature against the named subscriber, then redeems the inner receipt
+exactly like a console submission: P-256 receipt signature against the channel's pinned
+issuers, canonical v2 bytes, nonce/txId replay latch. **Algorithm separation is
+mandatory** — receipts are ECDSA P-256 (`e=` x9.63), channel documents (`channel.json`,
+`manifest.json`), badges, tips frames and key grants are Ed25519; the two are never
+mixed.
+
+### 10.4 Console panel inventory (我的频道 → 收款设置)
+
+1. 一键开通 / 更换收款钱包: the bind wizard defaults to `https://bpay.popopx.im` with a
+   collapsed custom-URL field; `replace_wallet` and a two-click `unbind` are adjacent.
+2. 派生收款地址核对: `preview` renders the three derived addresses with QR codes and a
+   copy affordance (base64 PNG data URLs — CSP `img-src 'self' data:` covers them, no
+   object URLs).
+3. 发票流水与核销: the invoice table shows status (New/Processing/Settled/Expired),
+   sats, SKU, processed/note; 刷新 now runs the same sync the poller runs; a settled
+   membership row reports how many key grants were queued.
+4. 一键验证收款链路: `test_invoice` creates a `ppxTest=1` invoice and renders its
+   checkout QR; the panel states plainly that a settled test invoice is never fulfilled.
+
+### 10.5 Honest limits
+
+- **BLOCKED — live revenue loop**: none of §10 was witnessed against a real
+  `bpay.popopx.im` deployment in this round; the client and settlement paths are proven
+  against a stub transport that answers in the documented Greenfield shapes
+  (`ChannelBTCPayTests`, `ChannelPaymentsTests`).
+- **BLOCKED — cross-product byte alignment**: the `popopx.channels.v1` + `popopx.tips.v1`
+  framing is shared by contract with the Android/iOS clients; the cross-product
+  interop test is not available to this repository and is not claimed. Canonical bodies
+  above are the reference.
+- The invoice poller exists only while the app process is alive; there is no launchd
+  helper for it.
+- Refresh-token / scoped API-key rotation for the store is future work; today an
+  invalidated key surfaces as the typed "re-bind" error.

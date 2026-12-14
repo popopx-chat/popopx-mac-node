@@ -20,6 +20,14 @@ public actor ChannelService {
     private let nodeID: String
     private let verifyWorkspace: URL
     private let now: @Sendable () -> Date
+    /// Where a store API key lives. Nil in builds that never bind a store; the
+    /// BTCPay verbs then refuse instead of inventing a credential store.
+    private let secrets: (any HubSecretStoring)?
+    /// The hardened HTTP seam the Greenfield client rides. Nil disables every
+    /// BTCPay verb for the same reason.
+    private let transport: (any ExternalIMTransport)?
+    /// The POPOPX public BTCPay server, used when the owner does not name one.
+    private let btcpayServer: String
 
     public init(
         root: URL = AppPaths.channels,
@@ -30,6 +38,9 @@ public actor ChannelService {
         sink: (any ChannelUpdateSink)? = nil,
         nodeID: String = "local",
         verifyWorkspace: URL = AppPaths.sandboxes,
+        secrets: (any HubSecretStoring)? = nil,
+        transport: (any ExternalIMTransport)? = nil,
+        btcpayServer: String = "https://bpay.popopx.im",
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.store = ChannelStore(
@@ -40,6 +51,9 @@ public actor ChannelService {
         self.sink = sink
         self.nodeID = nodeID
         self.verifyWorkspace = verifyWorkspace
+        self.secrets = secrets
+        self.transport = transport
+        self.btcpayServer = btcpayServer
         self.now = now
     }
 
@@ -61,6 +75,7 @@ public actor ChannelService {
                 videoCount: state.videos.filter { $0.channel == channel.id }.count,
                 subscriberCount: state.subscribers.filter { $0.channel == channel.id }.count,
                 openTaskCount: state.tasks.filter { $0.channel == channel.id && $0.status == "open" }.count,
+                computeTipping: channel.computeTipping ?? false,
                 createdAt: channel.createdAt
             )
         }
@@ -112,6 +127,15 @@ public actor ChannelService {
                 lastSeenAt: seen
             )
         }
+        let btcpayCards = state.btcpayBindings.map { binding in
+            ChannelBTCPayCard(
+                binding: binding,
+                invoices: Array(state.btcpayInvoices
+                    .filter { $0.channel == binding.channel }
+                    .suffix(50)
+                    .reversed())
+            )
+        }
         let totals = ChannelSnapshotTotals(
             channels: state.channels.count,
             videos: state.videos.count,
@@ -126,6 +150,7 @@ public actor ChannelService {
             warning: warning ?? (readOnly ? "the channels ledger is read-only; writes are blocked" : nil),
             channels: channelCards, videos: videoCards, subscribers: subscriberCards,
             earnings: earningsCards, tasks: taskCards, mirrors: mirrorCards,
+            btcpay: btcpayCards,
             eligibility: ChannelComputeEligibility(), totals: totals
         )
     }
@@ -172,9 +197,38 @@ public actor ChannelService {
             return try await ingestMirrorAnnouncement(request)
         case "publish_task":
             return try await publishTask(request)
+        case "set_compute_tipping":
+            return try await setComputeTipping(request)
         default:
             throw ChannelFailure.invalid("unknown channel verb: \(request.verb)")
         }
+    }
+
+    private func setComputeTipping(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel, let enabled = request.enabled else {
+            throw ChannelFailure.invalid("set_compute_tipping needs channel and enabled")
+        }
+        let at = now()
+        let state = await store.current()
+        _ = try Self.channel(channelID, in: state)
+        try await store.update { state in
+            guard let index = state.channels.firstIndex(where: { $0.id == channelID }) else {
+                throw ChannelFailure.notFound("no channel named \(channelID)")
+            }
+            state.channels[index].computeTipping = enabled
+            state.channels[index].updatedAt = at.ppxISO8601
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: channelID,
+                action: "set_compute_tipping", outcome: enabled ? "on" : "off"
+            ))
+        }
+        return ChannelControlReport(
+            ok: true, verb: request.verb,
+            detail: enabled
+                ? "compute tipping is on; fans may relay, transcode or subtitle for viewing time"
+                : "compute tipping is off; no new compute tasks will be published",
+            channel: channelID, status: enabled ? "on" : "off"
+        )
     }
 
     private func createChannel(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
@@ -1118,6 +1172,12 @@ public actor ChannelService {
         // The access token is stateless: an already-issued token picks up the
         // extended term on the next check, so redemption hands out envelopes only.
         let envelopes = await sealedEnvelopes(for: channelID, subscriber: updated, at: at)
+        if case .subscription = sku {
+            await deliverKeyGrant(
+                channelID: channelID, subscriberKey: subscriberKey,
+                source: "receipt", reference: receipt.nonce, at: at
+            )
+        }
         return ChannelReceiptOutcome(
             ok: true, channel: channelID, kind: earningKind, sats: 0,
             memberUntil: memberUntil ?? updated.paidUntil, badge: issuedBadge,
@@ -1137,6 +1197,10 @@ public actor ChannelService {
         let at = now()
         let state = await store.current()
         let channel = try Self.channel(channelID, in: state)
+        guard channel.computeTipping == true else {
+            throw ChannelFailure.refused(
+                "compute tipping is switched off for this channel; turn it on before publishing tasks")
+        }
         guard let video = state.videos.first(where: {
             $0.channel == channelID && $0.id == videoID
         }) else {
@@ -1231,6 +1295,11 @@ public actor ChannelService {
     }
 
     public func submitProof(_ proof: ChannelProofRequest) async throws -> ChannelProofOutcome {
+        let allowedSchemas = ["popopx.channel.proof.v1", "popopx.tips.compute.v1"]
+        guard allowedSchemas.contains(proof.schema) else {
+            throw ChannelFailure.invalid(
+                "a proof must carry schema popopx.channel.proof.v1 or popopx.tips.compute.v1")
+        }
         let at = now()
         let state = await store.current()
         guard let task = state.tasks.first(where: { $0.task == proof.task }) else {
@@ -1362,6 +1431,12 @@ public actor ChannelService {
                 outcome: "verified", subjectFingerprint: subscriber.fingerprint
             ))
         }
+        if task.rewardDays > 0 {
+            await deliverKeyGrant(
+                channelID: task.channel, subscriberKey: proof.worker,
+                source: "compute", reference: task.task, at: at
+            )
+        }
         return ChannelProofOutcome(
             ok: true, task: task.task, status: "verified", badge: issuedBadge,
             rewardDays: task.rewardDays,
@@ -1462,6 +1537,488 @@ public actor ChannelService {
                                     detail: "mirror announcement verified and recorded",
                                     channel: channelID, video: videoID,
                                     subject: announcement.mirror)
+    }
+
+    // MARK: - BTCPay (zero-server payouts)
+
+    /// One owner action from the console's 收款设置 panel. The API key never
+    /// appears in a report, an audit row or an error; only its Keychain
+    /// reference (a name, not a secret) is stored in the ledger.
+    public func btcpay(_ request: ChannelBTCPayRequest) async throws -> ChannelBTCPayOutcome {
+        switch request.action {
+        case "bind":
+            return try await bindBTCPay(request)
+        case "replace_wallet":
+            return try await replaceBTCPayWallet(request)
+        case "unbind":
+            return try await unbindBTCPay(request)
+        case "preview":
+            return try await previewBTCPayAddresses(request)
+        case "invoices":
+            return try await syncBTCPayInvoices(channel: request.channel, action: request.action)
+        case "test_invoice":
+            return try await createTestInvoice(request)
+        default:
+            throw ChannelFailure.invalid(
+                "unknown BTCPay action: \(request.action) (bind, replace_wallet, unbind, preview, invoices, test_invoice)")
+        }
+    }
+
+    /// Polls the bound store and fulfils whatever settled since last time.
+    /// Returns the merged invoice rows; safe to call on a timer.
+    public func syncInvoices(channel channelID: String) async throws -> ChannelBTCPayOutcome {
+        try await syncBTCPayInvoices(channel: channelID, action: "sync")
+    }
+
+    /// A money receipt arriving over a POPOPX E2E session. The subscriber's
+    /// Ed25519 signature proves the frame came from the follower; the receipt
+    /// inside is then verified exactly like a console-submitted one.
+    public func redeemTipsFrame(_ frame: ChannelTipsReceiptFrame) async throws -> ChannelReceiptOutcome {
+        guard frame.schema == "popopx.tips.receipt.v1" else {
+            throw ChannelFailure.invalid("the tips frame schema is not popopx.tips.receipt.v1")
+        }
+        let at = now()
+        let state = await store.current()
+        _ = try Self.channel(frame.channel, in: state)
+        guard state.subscribers.contains(where: {
+            $0.channel == frame.channel && $0.publicKey == frame.subscriber
+        }) else {
+            throw ChannelFailure.notFound("the tips frame must name a subscriber of this channel")
+        }
+        guard let sentAt = Date.ppxFromISO8601(frame.at),
+              abs(sentAt.timeIntervalSince(at)) <= ChannelLimits.announcementLifetimeSeconds else {
+            throw ChannelFailure.refused("the tips frame is outside its freshness window")
+        }
+        guard ChannelCrypto.verify(
+            body: ChannelCrypto.tipsReceiptSigningBody(frame),
+            signature: frame.signature, publicKey: frame.subscriber
+        ) else {
+            throw ChannelFailure.refused("the tips frame signature does not verify")
+        }
+        return try await redeemReceipt(
+            frame.receipt, channel: frame.channel, subscriberKey: frame.subscriber)
+    }
+
+    private func bindBTCPay(_ request: ChannelBTCPayRequest) async throws -> ChannelBTCPayOutcome {
+        let client = try greenfieldClient()
+        guard let secrets else {
+            throw ChannelFailure.unavailable(
+                "this build has no Keychain seam, so it cannot hold a store API key")
+        }
+        guard let raw = request.derivationScheme else {
+            throw ChannelFailure.invalid("bind needs the wallet's watch-only zpub/xpub")
+        }
+        let wallet = try ChannelCrypto.validateWalletScheme(raw)
+        let server = try ChannelCrypto.normalisedBTCPayServer(request.server ?? btcpayServer)
+        let state = await store.current()
+        _ = try Self.channel(request.channel, in: state)
+        guard !state.btcpayBindings.contains(where: { $0.channel == request.channel }) else {
+            throw ChannelFailure.conflict(
+                "this channel is already bound to a store; use replace_wallet to swap the wallet")
+        }
+        let provisioned = try await client.provision(
+            server: server, storeName: "POPOPX \(request.channel)", walletScheme: raw
+        )
+        let reference = HubSecrets.reference("channels", request.channel, "btcpay-key")
+        guard HubSecrets.isSafeReference(reference),
+              secrets.store(provisioned.apiKey, for: reference) else {
+            throw ChannelFailure.failed(
+                "the store was created but its API key could not be stored; binding aborted")
+        }
+        let at = now()
+        let binding = ChannelBTCPayBinding(
+            channel: request.channel, server: server,
+            storeID: provisioned.storeID, storeName: provisioned.storeName,
+            walletKind: wallet.kind, walletFingerprint: wallet.fingerprint,
+            apiKeyReference: reference, secretsPersistent: secrets.isPersistent,
+            addedAt: at.ppxISO8601, updatedAt: at.ppxISO8601
+        )
+        try await store.update { state in
+            guard !state.btcpayBindings.contains(where: { $0.channel == request.channel }) else {
+                throw ChannelFailure.conflict(
+                    "this channel is already bound to a store; use replace_wallet to swap the wallet")
+            }
+            state.btcpayBindings.append(binding)
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: request.channel,
+                action: "btcpay_bind", outcome: wallet.kind
+            ))
+        }
+        return ChannelBTCPayOutcome(
+            ok: true, action: request.action,
+            detail: secrets.isPersistent
+                ? "isolated store created; the watch-only wallet is bound and the API key lives in the Keychain"
+                : "isolated store created; the API key lives in memory only — it leaves with this run",
+            binding: ChannelBTCPayCard(binding: binding, invoices: [])
+        )
+    }
+
+    private func replaceBTCPayWallet(_ request: ChannelBTCPayRequest) async throws -> ChannelBTCPayOutcome {
+        let client = try greenfieldClient()
+        guard let raw = request.derivationScheme else {
+            throw ChannelFailure.invalid("replace_wallet needs the new watch-only zpub/xpub")
+        }
+        let wallet = try ChannelCrypto.validateWalletScheme(raw)
+        let state = await store.current()
+        guard let binding = state.btcpayBindings.first(where: { $0.channel == request.channel }) else {
+            throw ChannelFailure.notFound("this channel has no BTCPay binding to update")
+        }
+        let apiKey = try self.apiKey(for: binding)
+        try await client.replaceWallet(
+            server: binding.server, storeID: binding.storeID,
+            apiKey: apiKey, walletScheme: raw
+        )
+        let at = now()
+        try await store.update { state in
+            guard let index = state.btcpayBindings.firstIndex(where: {
+                $0.channel == request.channel
+            }) else { throw ChannelFailure.notFound("this channel has no BTCPay binding to update") }
+            state.btcpayBindings[index].walletKind = wallet.kind
+            state.btcpayBindings[index].walletFingerprint = wallet.fingerprint
+            state.btcpayBindings[index].updatedAt = at.ppxISO8601
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: request.channel,
+                action: "btcpay_replace_wallet", outcome: wallet.kind
+            ))
+        }
+        let updated = await store.current().btcpayBindings.first { $0.channel == request.channel }
+        return ChannelBTCPayOutcome(
+            ok: true, action: request.action,
+            detail: "the store now derives from the new watch-only wallet; past invoices stay in the ledger",
+            binding: updated.map {
+                ChannelBTCPayCard(
+                    binding: $0,
+                    invoices: Array(state.btcpayInvoices.filter { row in row.channel == request.channel }
+                        .suffix(50).reversed()))
+            }
+        )
+    }
+
+    private func unbindBTCPay(_ request: ChannelBTCPayRequest) async throws -> ChannelBTCPayOutcome {
+        let state = await store.current()
+        guard let binding = state.btcpayBindings.first(where: { $0.channel == request.channel }) else {
+            throw ChannelFailure.notFound("this channel has no BTCPay binding")
+        }
+        if let secrets, HubSecrets.isSafeReference(binding.apiKeyReference) {
+            secrets.delete(reference: binding.apiKeyReference)
+        }
+        let at = now()
+        try await store.update { state in
+            state.btcpayBindings.removeAll { $0.channel == request.channel }
+            state.btcpayInvoices.removeAll { $0.channel == request.channel }
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: request.channel,
+                action: "btcpay_unbind", outcome: "ok"
+            ))
+        }
+        return ChannelBTCPayOutcome(
+            ok: true, action: request.action,
+            detail: "binding removed; the API key is gone from the Keychain and the store itself is untouched"
+        )
+    }
+
+    private func previewBTCPayAddresses(_ request: ChannelBTCPayRequest) async throws -> ChannelBTCPayOutcome {
+        let client = try greenfieldClient()
+        let state = await store.current()
+        guard let binding = state.btcpayBindings.first(where: { $0.channel == request.channel }) else {
+            throw ChannelFailure.notFound("this channel has no BTCPay binding")
+        }
+        let apiKey = try self.apiKey(for: binding)
+        var previews: [ChannelBTCPayAddressPreview] = []
+        for _ in 0..<ChannelLimits.btcpayAddressPreviewCount {
+            let address = try await client.previewAddress(
+                server: binding.server, storeID: binding.storeID, apiKey: apiKey)
+            previews.append(ChannelBTCPayAddressPreview(
+                address: address,
+                qrPNGBase64: OnboardingQRCode.render(uri: "bitcoin:\(address)")?
+                    .png.base64EncodedString()
+            ))
+        }
+        return ChannelBTCPayOutcome(
+            ok: true, action: request.action,
+            detail: "the next \(previews.count) addresses this store will hand out; compare address 1 with the wallet's first receive address",
+            binding: nil, addresses: previews
+        )
+    }
+
+    private func createTestInvoice(_ request: ChannelBTCPayRequest) async throws -> ChannelBTCPayOutcome {
+        let client = try greenfieldClient()
+        let sats = request.amountSats ?? ChannelLimits.btcpayDefaultTestInvoiceSats
+        guard (1...10_000_000).contains(sats) else {
+            throw ChannelFailure.invalid("a test invoice is 1–10 000 000 sats")
+        }
+        let state = await store.current()
+        guard let binding = state.btcpayBindings.first(where: { $0.channel == request.channel }) else {
+            throw ChannelFailure.notFound("this channel has no BTCPay binding")
+        }
+        let apiKey = try self.apiKey(for: binding)
+        let invoice = try await client.createInvoice(
+            server: binding.server, storeID: binding.storeID, apiKey: apiKey,
+            amountSats: sats, metadata: [
+                "ppxChannel": request.channel,
+                "ppxSku": ChannelReceiptSKU.tipRawValue,
+                "ppxQuantity": "1",
+                "ppxTest": "1"
+            ]
+        )
+        let at = now()
+        let row = Self.invoiceRow(invoice, channel: request.channel)
+        try await store.update { state in
+            state.btcpayInvoices.append(ChannelBTCPayInvoiceRow(
+                channel: row.channel, invoiceID: row.invoiceID, status: row.status,
+                amountSats: row.amountSats, currency: row.currency, kind: "test",
+                sku: row.sku, quantity: row.quantity,
+                subscriberFingerprint: nil, checkoutLink: row.checkoutLink,
+                createdTime: row.createdTime, settledTime: row.settledTime,
+                processedAt: nil,
+                note: "dry-run test invoice; settlement is never fulfilled"
+            ))
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: request.channel,
+                action: "btcpay_test_invoice", outcome: "\(sats) sats"
+            ))
+        }
+        return ChannelBTCPayOutcome(
+            ok: true, action: request.action,
+            detail: "scan and pay \(sats) sats to close the loop; a test settlement is recorded but never unlocks anything",
+            binding: nil,
+            invoice: ChannelBTCPayInvoicePreview(
+                invoiceID: invoice.id, checkoutLink: invoice.checkoutLink ?? "",
+                qrPNGBase64: invoice.checkoutLink.flatMap {
+                    OnboardingQRCode.render(uri: $0)?.png.base64EncodedString()
+                }
+            )
+        )
+    }
+
+    private func syncBTCPayInvoices(
+        channel channelID: String, action: String
+    ) async throws -> ChannelBTCPayOutcome {
+        let client = try greenfieldClient()
+        let state = await store.current()
+        guard let binding = state.btcpayBindings.first(where: { $0.channel == channelID }) else {
+            throw ChannelFailure.notFound("this channel has no BTCPay binding")
+        }
+        guard let channel = state.channels.first(where: { $0.id == channelID }) else {
+            throw ChannelFailure.notFound("no channel named \(channelID)")
+        }
+        let apiKey = try self.apiKey(for: binding)
+        let invoices = try await client.listInvoices(
+            server: binding.server, storeID: binding.storeID, apiKey: apiKey, take: 50)
+        let at = now()
+        let signingKey = try await store.signingKey(channelID)
+        guard MeshCrypto.base64URL(signingKey.publicKey.rawRepresentation) == channel.publicKey else {
+            throw ChannelFailure.refused("the channel key file no longer matches the ledger")
+        }
+        var grants: [(subscriber: String, reference: String)] = []
+        var failures = 0
+        try await store.update { state in
+            for invoice in invoices {
+                let fresh = Self.invoiceRow(invoice, channel: channelID)
+                if let index = state.btcpayInvoices.firstIndex(where: {
+                    $0.channel == channelID && $0.invoiceID == invoice.id
+                }) {
+                    var row = state.btcpayInvoices[index]
+                    row.status = fresh.status
+                    row.amountSats = fresh.amountSats
+                    row.settledTime = fresh.settledTime ?? row.settledTime
+                    row.checkoutLink = fresh.checkoutLink ?? row.checkoutLink
+                    state.btcpayInvoices[index] = row
+                } else {
+                    state.btcpayInvoices.append(fresh)
+                }
+                guard invoice.status.lowercased() == "settled" else { continue }
+                guard let index = state.btcpayInvoices.firstIndex(where: {
+                    $0.channel == channelID && $0.invoiceID == invoice.id
+                }) else { continue }
+                guard state.btcpayInvoices[index].processedAt == nil else { continue }
+                let metadata = invoice.metadata
+                if metadata["ppxTest"] == "1" {
+                    state.btcpayInvoices[index].processedAt = at.ppxISO8601
+                    state.btcpayInvoices[index].note = "test invoice settled; fulfillment skipped"
+                    continue
+                }
+                guard let sku = ChannelReceiptSKU(rawValue: metadata["ppxSku"] ?? "") else {
+                    state.btcpayInvoices[index].processedAt = at.ppxISO8601
+                    state.btcpayInvoices[index].note = "settled with an unknown SKU; nothing granted"
+                    failures += 1
+                    continue
+                }
+                let subscriberKey = metadata["ppxSubscriber"] ?? ""
+                guard let subscriberIndex = state.subscribers.firstIndex(where: {
+                    $0.channel == channelID && $0.publicKey == subscriberKey
+                }) else {
+                    state.btcpayInvoices[index].processedAt = at.ppxISO8601
+                    state.btcpayInvoices[index].note =
+                        "settled but the invoice names no subscriber of this channel; nothing granted"
+                    failures += 1
+                    continue
+                }
+                guard state.subscribers[subscriberIndex].status != "revoked" else {
+                    state.btcpayInvoices[index].processedAt = at.ppxISO8601
+                    state.btcpayInvoices[index].note = "settled for a revoked subscriber; nothing granted"
+                    failures += 1
+                    continue
+                }
+                let subscriber = state.subscribers[subscriberIndex]
+                let txFingerprint = String(Digest.sha256Hex(invoice.id).prefix(16))
+                switch sku {
+                case .subscription(let plan):
+                    let quantity = max(1, metadata["ppxQuantity"].flatMap(Int.init) ?? 1)
+                    let base = invoice.settledTime.flatMap(Date.ppxFromISO8601) ?? at
+                    let current = state.subscribers[subscriberIndex].paidUntil
+                        .flatMap(Date.ppxFromISO8601) ?? base
+                    let until = max(current, base.addingTimeInterval(
+                        Double(plan.days * quantity) * 24 * 60 * 60))
+                    state.subscribers[subscriberIndex].paidUntil = until.ppxISO8601
+                    state.subscribers[subscriberIndex].status = "active"
+                    state.earnings.append(ChannelEarningsRow(
+                        channel: channelID, kind: "membership", sku: sku.rawValue,
+                        sats: invoice.amountSats, quantity: quantity,
+                        txFingerprint: txFingerprint,
+                        subjectFingerprint: subscriber.fingerprint, at: at.ppxISO8601,
+                        note: "btcpay invoice settlement · watch-only store"
+                    ))
+                    let badge = try self.makeBadge(
+                        channel: channel, key: signingKey, kind: "member",
+                        subjectKey: subscriberKey, video: nil, at: at
+                    )
+                    state.badges.append(badge)
+                    grants.append((subscriberKey, invoice.id))
+                case .tip:
+                    state.earnings.append(ChannelEarningsRow(
+                        channel: channelID, kind: "tip", sku: sku.rawValue,
+                        sats: invoice.amountSats, quantity: 1,
+                        txFingerprint: txFingerprint,
+                        subjectFingerprint: subscriber.fingerprint, at: at.ppxISO8601,
+                        note: "btcpay invoice tip · watch-only store"
+                    ))
+                    let badge = try self.makeBadge(
+                        channel: channel, key: signingKey, kind: "tip",
+                        subjectKey: subscriberKey, video: nil, at: at
+                    )
+                    state.badges.append(badge)
+                }
+                state.btcpayInvoices[index].processedAt = at.ppxISO8601
+                state.btcpayInvoices[index].note = "settled and credited locally; the node never held the funds"
+                state.audit.append(ChannelAuditRow(
+                    at: at.ppxISO8601, channel: channelID,
+                    action: "invoice_settled", outcome: sku.rawValue,
+                    subjectFingerprint: subscriber.fingerprint
+                ))
+            }
+            if let bindingIndex = state.btcpayBindings.firstIndex(where: {
+                $0.channel == channelID
+            }) {
+                state.btcpayBindings[bindingIndex].lastSyncedAt = at.ppxISO8601
+                state.btcpayBindings[bindingIndex].lastSyncDetail = failures == 0
+                    ? "\(invoices.count) invoices read"
+                    : "\(invoices.count) invoices read, \(failures) settled but not granted"
+            }
+        }
+        for grant in grants {
+            await deliverKeyGrant(
+                channelID: channelID, subscriberKey: grant.subscriber,
+                source: "invoice", reference: grant.reference, at: at
+            )
+        }
+        let updated = await store.current()
+        let rows = Array(updated.btcpayInvoices
+            .filter { $0.channel == channelID }.suffix(50).reversed())
+        let card = updated.btcpayBindings.first { $0.channel == channelID }.map {
+            ChannelBTCPayCard(binding: $0, invoices: rows)
+        }
+        return ChannelBTCPayOutcome(
+            ok: true, action: action,
+            detail: grants.isEmpty
+                ? "no new settled membership invoices"
+                : "\(grants.count) settled invoice(s): credited locally and the content keys were queued to their followers",
+            binding: card, invoices: rows, autoUnlocked: grants.count
+        )
+    }
+
+    private func greenfieldClient() throws -> ChannelGreenfieldClient {
+        guard let transport else {
+            throw ChannelFailure.unavailable(
+                "this build has no network seam, so it cannot talk to BTCPay")
+        }
+        return ChannelGreenfieldClient(transport: transport)
+    }
+
+    private func apiKey(for binding: ChannelBTCPayBinding) throws -> String {
+        guard let secrets else {
+            throw ChannelFailure.unavailable(
+                "this build has no Keychain seam, so the store API key cannot be read")
+        }
+        guard HubSecrets.isSafeReference(binding.apiKeyReference),
+              let key = secrets.secret(for: binding.apiKeyReference), !key.isEmpty else {
+            throw ChannelFailure.unavailable(
+                "the BTCPay API key is not in the Keychain; re-bind the store")
+        }
+        return key
+    }
+
+    /// Signs a key grant with the channel key and hands it to the sink. Never
+    /// throws: fulfilment already happened in the ledger, and a carrier that is
+    /// down is retried by the next tip or poll.
+    private func deliverKeyGrant(
+        channelID: String, subscriberKey: String,
+        source: String, reference: String, at: Date
+    ) async {
+        guard let sink else { return }
+        let state = await store.current()
+        guard let channel = state.channels.first(where: { $0.id == channelID }),
+              let subscriber = state.subscribers.first(where: {
+                  $0.channel == channelID && $0.publicKey == subscriberKey
+              }) else { return }
+        let envelopes = await sealedEnvelopes(for: channelID, subscriber: subscriber, at: at)
+        guard !envelopes.isEmpty else { return }
+        guard let key = try? await store.signingKey(channelID),
+              MeshCrypto.base64URL(key.publicKey.rawRepresentation) == channel.publicKey else {
+            return
+        }
+        var grant = ChannelKeyGrant(
+            channel: channelID, subscriber: subscriberKey,
+            memberUntil: subscriber.paidUntil ?? at.ppxISO8601,
+            envelopes: envelopes, source: source, reference: reference,
+            issuedAt: at.ppxISO8601, publisherKey: channel.publicKey, signature: ""
+        )
+        guard let signature = try? MeshCrypto.sign(
+            body: ChannelCrypto.keyGrantSigningBody(grant), key: key
+        ) else { return }
+        grant.signature = signature
+        await sink.deliverChannelKeyGrant(grant)
+    }
+
+    static func invoiceRow(
+        _ invoice: ChannelGreenfieldInvoice, channel: String
+    ) -> ChannelBTCPayInvoiceRow {
+        let metadata = invoice.metadata
+        let sku = metadata["ppxSku"] ?? ""
+        let kind: String
+        if metadata["ppxTest"] == "1" {
+            kind = "test"
+        } else if let sku = ChannelReceiptSKU(rawValue: sku) {
+            switch sku {
+            case .subscription: kind = "membership"
+            case .tip: kind = "tip"
+            }
+        } else {
+            kind = "unknown"
+        }
+        let subscriberFingerprint = (metadata["ppxSubscriber"]?.isEmpty == false)
+            ? MeshCrypto.fingerprint(publicKeyBase64URL: metadata["ppxSubscriber"] ?? "")
+            : nil
+        return ChannelBTCPayInvoiceRow(
+            channel: channel, invoiceID: invoice.id, status: invoice.status,
+            amountSats: invoice.amountSats, currency: invoice.currency,
+            kind: kind, sku: sku,
+            quantity: max(1, metadata["ppxQuantity"].flatMap(Int.init) ?? 1),
+            subscriberFingerprint: subscriberFingerprint,
+            checkoutLink: invoice.checkoutLink,
+            createdTime: invoice.createdTime, settledTime: invoice.settledTime,
+            processedAt: nil, note: ""
+        )
     }
 
     // MARK: - Helpers

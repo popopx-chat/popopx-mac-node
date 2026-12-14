@@ -229,6 +229,51 @@ chKind	Tipo
 chEnvelopes	Envelopes de chave
 chMirrorTrusted	Espelho confiável
 chLinkTitle	Link de assinatura e QR
+chPayTitle	Configurações de recebimento
+chPayDesc	Três modos de recebimento sem servidor: um endereço direto de autocustódia, uma loja BTCPay pública não custodial com carteira somente leitura e gorjetas por computação; o nó apenas mantém os livros e emite chaves — nunca custodia fundos.
+chPayPrivacy	Chaves privadas e frases mnemônicas são recusadas de imediato; a chave de API do BTCPay vai apenas para o Keychain do macOS (o livro guarda um nome de referência) e nunca aparece em disco, logs ou mensagens de erro.
+chPayoutKindLabel	Tipo de endereço
+chPayoutBitcoin	Endereço Bitcoin
+chPayoutLightning	Endereço Lightning
+chPayoutLnurl	LNURL (bech32)
+chPayoutAddressLabel	Endereço de recebimento
+chPayoutSave	Salvar recebimento direto
+chPayoutSaved	Recebimento direto assinado em todos os manifestos futuros
+chPayoutFailed	O recebimento direto foi recusado
+chPayBindTitle	Minha loja BTCPay e carteira somente leitura
+chPayBindHelp	Um clique abre uma loja isolada em bpay.popopx.im (deixe o servidor em branco para usá-la); apenas chaves públicas estendidas somente leitura como zpub/xpub passam — xprv/zprv e outras formas privadas são recusados.
+chPayWalletLabel	zpub/xpub somente leitura
+chPayServerLabel	Servidor (em branco = bpay.popopx.im)
+chPayBind	Abrir e vincular
+chPayReplace	Trocar carteira
+chPayUnbind	Desvincular
+chPayPreview	Pré-visualizar 3 endereços
+chPaySync	Sincronizar faturas
+chPayTest	Fatura de teste
+chPayBound	Loja BTCPay isolada vinculada
+chPayBoundTag	Vinculada
+chPayKeychain	Chave de API no Keychain
+chPayMemoryOnly	Somente memória (some com esta execução)
+chPayNeverSynced	Nunca sincronizada
+chPayNoBinding	Ainda sem vínculo BTCPay
+chPayChannelNeeded	Preencha o canal primeiro
+chPayWalletNeeded	Preencha o zpub/xpub somente leitura primeiro
+chPayFailed	A solicitação ao BTCPay falhou
+chPayArmConfirm	Clique de novo para confirmar
+chPaySyncing	Sincronizando…
+chPaySynced	Faturas sincronizadas
+chPayUnlocked	desbloqueados automaticamente
+chPayProcessed	Cumprida
+chPayTestCreated	Fatura de teste criada
+chPayUnbound	Vínculo removido
+chPayWalletReplaced	Carteira trocada
+chComputeTitle	Gorjetas por computação
+chComputeLabel	Interruptor
+chComputeOn	Ligado
+chComputeOff	Desligado
+chComputeSave	Salvar interruptor
+chComputeSaved	Gorjetas por computação atualizadas
+chComputeHelp	Quando ligado, assinantes trocam trabalho de retransmissão, transcodificação ou legendas por tempo de exibição; os tíquetes só viram selos ou dias de recompensa após verificação popopx.tips.compute.v1.
 mtTitle	Métricas de execução (contadores somente leitura)
 mtDesc	Contagens cumulativas reais de tarefas, fluxos de trabalho e recibos dos motores, mais uma amostra de aprovações e profundidade de fila a cada 60 segundos; os números ficam neste Mac.
 mtRefresh	Atualizar métricas
@@ -1726,6 +1771,51 @@ chKind	유형
 chEnvelopes	키 봉투
 chMirrorTrusted	미러 신뢰됨
 chLinkTitle	구독 링크와 QR
+chPayTitle	수익 설정
+chPayDesc	세 가지 서버 없는 수익 모드: 자기 보관 직결 주소, 읽기 전용 지갑을 쓰는 공용 비수탁 BTCPay 스토어, 컴퓨트 팁. 노드는 장부와 키 발급만 하며 자금은 절대 보관하지 않습니다.
+chPayPrivacy	개인 키와 니모닉은 즉시 거부됩니다. BTCPay API 키는 macOS Keychain에만 저장되고(장부에는 참조 이름만 기록) 디스크, 로그, 오류 메시지에 절대 나타나지 않습니다.
+chPayoutKindLabel	주소 종류
+chPayoutBitcoin	Bitcoin 주소
+chPayoutLightning	Lightning 주소
+chPayoutLnurl	LNURL 주소
+chPayoutAddressLabel	수익 주소
+chPayoutSave	직결 수익 저장
+chPayoutSaved	직결 수익이 향후 모든 매니페스트에 서명되었습니다
+chPayoutFailed	직결 수익이 거부되었습니다
+chPayBindTitle	내 BTCPay 스토어와 읽기 전용 지갑
+chPayBindHelp	한 번의 클릭으로 bpay.popopx.im에 격리된 스토어를 엽니다(서버를 비우면 이 주소 사용). zpub/xpub 같은 읽기 전용 확장 공개 키만 통과하며 xprv/zprv 등 개인 키 형태는 거부됩니다.
+chPayWalletLabel	읽기 전용 zpub/xpub
+chPayServerLabel	서버 (비우면 bpay.popopx.im)
+chPayBind	열고 연결
+chPayReplace	지갑 교체
+chPayUnbind	연결 해제
+chPayPreview	주소 3개 미리보기
+chPaySync	인보이스 동기화
+chPayTest	테스트 인보이스
+chPayBound	격리된 BTCPay 스토어가 연결되었습니다
+chPayBoundTag	연결됨
+chPayKeychain	API 키는 Keychain에 있음
+chPayMemoryOnly	메모리 전용(이번 실행과 함께 사라짐)
+chPayNeverSynced	동기화 안 됨
+chPayNoBinding	아직 BTCPay 연결이 없습니다
+chPayChannelNeeded	먼저 채널을 입력하세요
+chPayWalletNeeded	먼저 읽기 전용 zpub/xpub를 입력하세요
+chPayFailed	BTCPay 요청이 실패했습니다
+chPayArmConfirm	한 번 더 클릭하여 확인
+chPaySyncing	동기화 중…
+chPaySynced	인보이스 동기화됨
+chPayUnlocked	자동 잠금 해제
+chPayProcessed	이행됨
+chPayTestCreated	테스트 인보이스가 생성되었습니다
+chPayUnbound	연결이 해제되었습니다
+chPayWalletReplaced	지갑이 교체되었습니다
+chComputeTitle	컴퓨트 팁
+chComputeLabel	스위치
+chComputeOn	켜짐
+chComputeOff	꺼짐
+chComputeSave	스위치 저장
+chComputeSaved	컴퓨트 팁이 업데이트되었습니다
+chComputeHelp	켜면 구독자가 중계, 트랜스코드, 자막 작업으로 시청 시간을 받을 수 있습니다. 작업 티켓은 popopx.tips.compute.v1 검증 후에만 배지나 보상 일수로 기록됩니다.
 mtTitle	실행 지표(읽기 전용 카운터)
 mtDesc	작업, 워크플로, 엔진 영수증의 실제 누적 카운터와 60초마다 기록되는 승인 및 스케줄러 대기열 샘플입니다. 숫자는 이 Mac에만 남습니다.
 mtRefresh	지표 새로 고치기
@@ -3223,6 +3313,51 @@ chKind	النوع
 chEnvelopes	مغلفات المفاتيح
 chMirrorTrusted	تم الوثوق بالمرآة
 chLinkTitle	رابط الاشتراك ورمز QR
+chPayTitle	إعدادات التحصيل
+chPayDesc	ثلاثة أنماط تحصيل بلا خادم: عنوان مباشر بالحفظ الذاتي، ومتجر BTCPay عام غير حافظ بمحفظة للقراءة فقط، وبقشيش الحوسبة؛ العقدة تحتفظ بالدفاتر وتصدر المفاتيح فقط ولا تحتفظ بالأموال أبدًا.
+chPayPrivacy	تُرفض المفاتيح الخاصة والعبارات الاستذكارية فورًا؛ مفتاح BTCPay API يُحفظ في Keychain في macOS فقط (يحتفظ الدفتر باسم مرجعي) ولا يظهر أبدًا على القرص أو في السجلات أو رسائل الخطأ.
+chPayoutKindLabel	نوع العنوان
+chPayoutBitcoin	عنوان Bitcoin
+chPayoutLightning	عنوان Lightning
+chPayoutLnurl	عنوان LNURL
+chPayoutAddressLabel	عنوان التحصيل
+chPayoutSave	حفظ التحصيل المباشر
+chPayoutSaved	وُقّع التحصيل المباشر في كل البيانات الوصفية المستقبلية
+chPayoutFailed	رُفض التحصيل المباشر
+chPayBindTitle	متجر BTCPay ومحفظة القراءة فقط
+chPayBindHelp	نقرة واحدة تفتح متجرًا معزولًا على bpay.popopx.im (اترك الخادم فارغًا لاستخدامه)؛ لا تمر إلا المفاتيح العامة الممتدة للقراءة فقط مثل zpub/xpub وتُرفض الأشكال الخاصة مثل xprv/zprv.
+chPayWalletLabel	zpub/xpub للقراءة فقط
+chPayServerLabel	الخادم (فارغ = bpay.popopx.im)
+chPayBind	فتح وربط
+chPayReplace	تبديل المحفظة
+chPayUnbind	فك الربط
+chPayPreview	معاينة 3 عناوين
+chPaySync	مزامنة الفواتير
+chPayTest	فاتورة تجريبية
+chPayBound	تم ربط متجر BTCPay معزول
+chPayBoundTag	مرتبط
+chPayKeychain	مفتاح API في Keychain
+chPayMemoryOnly	في الذاكرة فقط (يختفي مع هذا التشغيل)
+chPayNeverSynced	لم تتم المزامنة قط
+chPayNoBinding	لا يوجد ربط BTCPay بعد
+chPayChannelNeeded	أدخل القناة أولًا
+chPayWalletNeeded	أدخل zpub/xpub للقراءة فقط أولًا
+chPayFailed	فشل طلب BTCPay
+chPayArmConfirm	انقر مرة أخرى للتأكيد
+chPaySyncing	جارٍ المزامنة…
+chPaySynced	تمت مزامنة الفواتير
+chPayUnlocked	فُتح تلقائيًا
+chPayProcessed	نُفّذ
+chPayTestCreated	أُنشئت فاتورة تجريبية
+chPayUnbound	أُزيل الربط
+chPayWalletReplaced	تم تبديل المحفظة
+chComputeTitle	بقشيش الحوسبة
+chComputeLabel	المفتاح
+chComputeOn	مفعّل
+chComputeOff	معطّل
+chComputeSave	حفظ المفتاح
+chComputeSaved	تم تحديث بقشيش الحوسبة
+chComputeHelp	عند التفعيل يمكن للمشتركين مبادلة عمل النقل وإعادة الترميز والترجمة بوقت مشاهدة؛ لا تُسجل التذاكر كشارات أو أيام مكافأة إلا بعد التحقق من popopx.tips.compute.v1.
 mtTitle	مقاييس التشغيل (عدادات للقراءة فقط)
 mtDesc	عدادات تراكمية حقيقية للمهام وسير العمل وإيصالات المحركات، مع عينة واحدة كل 60 ثانية لطلبات الموافقة وعمق قائمة الجدولة؛ تبقى الأرقام على هذا الجهاز.
 mtRefresh	تحديث المقاييس

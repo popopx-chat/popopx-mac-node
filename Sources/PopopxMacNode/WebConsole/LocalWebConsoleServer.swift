@@ -2555,6 +2555,76 @@ input:focus,select:focus,textarea:focus{
       <button class="btn btn--tiny" data-ppx-click="PPX.channelTrustMirror()" data-i18n="chTrustMirror"></button>
     </div>
     <div id="ch-mirrors"></div>
+    <hr class="hair">
+    <span class="field__label" data-i18n="chPayTitle"></span>
+    <p class="panel__sub" data-i18n="chPayDesc"></p>
+    <p class="field__note" data-i18n="chPayPrivacy"></p>
+    <div class="field-row">
+      <label class="field">
+        <span class="field__label" data-i18n="chChannelLabel"></span>
+        <input id="ch-payout-channel" type="text" dir="ltr" spellcheck="false">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chPayoutKindLabel"></span>
+        <select id="ch-payout-kind">
+          <option value="bitcoin" data-i18n="chPayoutBitcoin"></option>
+          <option value="lightning_address" data-i18n="chPayoutLightning"></option>
+          <option value="lnurl" data-i18n="chPayoutLnurl"></option>
+        </select>
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chPayoutAddressLabel"></span>
+        <input id="ch-payout-address" type="text" dir="ltr" spellcheck="false" placeholder="bc1…">
+      </label>
+      <button class="btn btn--tiny" data-ppx-click="PPX.channelPayout()" data-i18n="chPayoutSave"></button>
+    </div>
+    <p class="field__note" id="ch-payout-note" hidden></p>
+    <hr class="hair">
+    <span class="field__label" data-i18n="chPayBindTitle"></span>
+    <p class="field__note" data-i18n="chPayBindHelp"></p>
+    <div class="field-row">
+      <label class="field">
+        <span class="field__label" data-i18n="chChannelLabel"></span>
+        <input id="ch-pay-channel" type="text" dir="ltr" spellcheck="false">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chPayWalletLabel"></span>
+        <input id="ch-pay-wallet" type="text" dir="ltr" spellcheck="false" placeholder="zpub…">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chPayServerLabel"></span>
+        <input id="ch-pay-server" type="text" dir="ltr" spellcheck="false" placeholder="https://bpay.popopx.im">
+      </label>
+    </div>
+    <div class="btn-row">
+      <button class="btn btn--mini" id="ch-pay-bind" data-ppx-click="PPX.channelPayBind()" data-i18n="chPayBind"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.channelPayReplace()" data-i18n="chPayReplace"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.channelPayUnbind()" data-i18n="chPayUnbind"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.channelPayPreview()" data-i18n="chPayPreview"></button>
+      <button class="btn btn--ghost" data-ppx-click="PPX.channelPayInvoices()" data-i18n="chPaySync"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.channelPayTest()" data-i18n="chPayTest"></button>
+    </div>
+    <p class="field__note" id="ch-pay-note" hidden></p>
+    <div id="ch-pay-addresses"></div>
+    <div id="ch-pay-invoice-qr"></div>
+    <div id="ch-pay-invoices"></div>
+    <hr class="hair">
+    <span class="field__label" data-i18n="chComputeTitle"></span>
+    <div class="field-row">
+      <label class="field">
+        <span class="field__label" data-i18n="chChannelLabel"></span>
+        <input id="ch-compute-channel" type="text" dir="ltr" spellcheck="false">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chComputeLabel"></span>
+        <select id="ch-compute">
+          <option value="on" data-i18n="chComputeOn"></option>
+          <option value="off" data-i18n="chComputeOff"></option>
+        </select>
+      </label>
+      <button class="btn btn--tiny" data-ppx-click="PPX.channelCompute()" data-i18n="chComputeSave"></button>
+    </div>
+    <p class="field__note" data-i18n="chComputeHelp"></p>
   </section>
 
   <div class="savebar">
@@ -2788,7 +2858,8 @@ var ROUTE = {
   channelSegment: "/api/channels/segment",
   channelCover: "/api/channels/cover",
   channelReceipt: "/api/channels/receipt",
-  channelProof: "/api/channels/proof"
+  channelProof: "/api/channels/proof",
+  channelBTCPay: "/api/channels/btcpay"
 };
 
 var LEVEL_GLYPH = { debug: "·", info: "›", notice: "•", success: "✓", warning: "!", error: "✕" };
@@ -3010,6 +3081,51 @@ var I18N = {
   chEnvelopes: { zh: "密钥信封", en: "Key envelopes" },
   chMirrorTrusted: { zh: "已信任镜像", en: "Mirror trusted" },
   chLinkTitle: { zh: "订阅链接与二维码", en: "Subscription link & QR" },
+  chPayTitle: { zh: "收款设置", en: "Payout settings" },
+  chPayDesc: { zh: "三种零服务器收款：个人直连地址、公共非托管 BTCPay（只读钱包）与算力打赏；节点只记账与签发密钥，永远不托管资金。", en: "Three zero-server payout modes: a direct self-custody address, a public non-custodial BTCPay store with a watch-only wallet, and compute tipping; the node only keeps books and issues keys — it never custodies funds." },
+  chPayPrivacy: { zh: "私钥与助记词会被直接拒绝；BTCPay API 密钥只写入 macOS Keychain（以引用名记账），绝不出现在磁盘、日志或错误消息里。", en: "Private keys and mnemonics are refused outright; the BTCPay API key goes only to the macOS Keychain (the ledger keeps a reference name), never to disk, logs or error messages." },
+  chPayoutKindLabel: { zh: "直连类型", en: "Address kind" },
+  chPayoutBitcoin: { zh: "Bitcoin 地址", en: "Bitcoin address" },
+  chPayoutLightning: { zh: "Lightning 地址", en: "Lightning address" },
+  chPayoutLnurl: { zh: "LNURL", en: "LNURL" },
+  chPayoutAddressLabel: { zh: "收款地址", en: "Payout address" },
+  chPayoutSave: { zh: "保存直连收款", en: "Save direct payout" },
+  chPayoutSaved: { zh: "直连收款已签名写入清单", en: "Direct payout signed into every future manifest" },
+  chPayoutFailed: { zh: "直连收款被拒绝", en: "The direct payout was refused" },
+  chPayBindTitle: { zh: "我的 BTCPay Store 与只读钱包", en: "My BTCPay store & watch-only wallet" },
+  chPayBindHelp: { zh: "一键在 bpay.popopx.im 开通隔离 Store（服务器留空即用它）；只接受 zpub/xpub 等只读扩展公钥，xprv/zprv 等私钥形状一律拒绝。", en: "One click opens an isolated store on bpay.popopx.im (leave the server blank to use it); only watch-only zpub/xpub keys pass — xprv/zprv and other private shapes are refused." },
+  chPayWalletLabel: { zh: "只读钱包 zpub/xpub", en: "Watch-only zpub/xpub" },
+  chPayServerLabel: { zh: "服务器（留空 = bpay.popopx.im）", en: "Server (blank = bpay.popopx.im)" },
+  chPayBind: { zh: "一键开通并绑定", en: "Open & bind" },
+  chPayReplace: { zh: "更换钱包", en: "Replace wallet" },
+  chPayUnbind: { zh: "解绑", en: "Unbind" },
+  chPayPreview: { zh: "预览 3 个地址", en: "Preview 3 addresses" },
+  chPaySync: { zh: "同步发票流水", en: "Sync invoices" },
+  chPayTest: { zh: "测试发票", en: "Test invoice" },
+  chPayBound: { zh: "已绑定隔离的 BTCPay Store", en: "Isolated BTCPay store bound" },
+  chPayBoundTag: { zh: "已绑定", en: "Bound" },
+  chPayKeychain: { zh: "API 密钥在 Keychain", en: "API key in Keychain" },
+  chPayMemoryOnly: { zh: "仅内存（随本次运行结束）", en: "Memory only (leaves with this run)" },
+  chPayNeverSynced: { zh: "尚未同步", en: "Never synced" },
+  chPayNoBinding: { zh: "还没有 BTCPay 绑定", en: "No BTCPay binding yet" },
+  chPayChannelNeeded: { zh: "先填写频道", en: "Fill in the channel first" },
+  chPayWalletNeeded: { zh: "先填写 zpub/xpub", en: "Fill in the watch-only zpub/xpub first" },
+  chPayFailed: { zh: "BTCPay 请求失败", en: "The BTCPay request failed" },
+  chPayArmConfirm: { zh: "再次点击确认", en: "Click again to confirm" },
+  chPaySyncing: { zh: "同步中…", en: "Syncing…" },
+  chPaySynced: { zh: "发票已同步", en: "Invoices synced" },
+  chPayUnlocked: { zh: "自动解锁", en: "auto-unlocked" },
+  chPayProcessed: { zh: "已核销", en: "Fulfilled" },
+  chPayTestCreated: { zh: "测试发票已创建", en: "Test invoice created" },
+  chPayUnbound: { zh: "已解绑", en: "Binding removed" },
+  chPayWalletReplaced: { zh: "钱包已更换", en: "Wallet replaced" },
+  chComputeTitle: { zh: "算力打赏开关", en: "Compute tipping" },
+  chComputeLabel: { zh: "开关", en: "Switch" },
+  chComputeOn: { zh: "开启", en: "On" },
+  chComputeOff: { zh: "关闭", en: "Off" },
+  chComputeSave: { zh: "保存开关", en: "Save switch" },
+  chComputeSaved: { zh: "算力打赏已更新", en: "Compute tipping updated" },
+  chComputeHelp: { zh: "开启后订阅者可用转发、转码、字幕等算力劳动换取观看时长；工作票据按 popopx.tips.compute.v1 验签后才写入徽章或会员天数。", en: "When on, subscribers trade relay, transcode or subtitle work for viewing time; work tickets are recorded as badges or reward days only after popopx.tips.compute.v1 verification." },
   mtTitle: { zh: "运行指标（只读计数）", en: "Runtime metrics (read-only counters)" },
   mtDesc: { zh: "任务、工作流与引擎回执的真实累计计数，加上每 60 秒一条的审批与调度队列采样；数字只存在本机。", en: "Real cumulative counts from tasks, workflows and engine receipts, plus one approval and queue-depth sample every 60 seconds; the numbers stay on this Mac." },
   mtRefresh: { zh: "刷新指标", en: "Refresh metrics" },
@@ -6988,6 +7104,7 @@ function renderChannelsPanel() {
       ]));
     });
   }
+  renderBTCPay();
 }
 function fetchChannels(force) {
   if (S.chLoading) { return Promise.resolve(S.chSnapshot); }
@@ -7127,6 +7244,205 @@ function channelTrustMirror() {
   var name = chInput("ch-mirror-node");
   if (name) { fields.displayName = name; }
   channelSend(fields, "chMirrorTrusted");
+}
+/* ------------------------------------------- payout settings (BTCPay) */
+/* Every request carries the channel and one action; the node refuses before
+   the network on secret-shaped input, and the API key itself never appears in
+   a response, an error or this page. Transient results (address previews,
+   test-invoice QR) live in S and survive panel re-renders. */
+function chPayNote(message) {
+  var note = el("ch-pay-note");
+  if (!note) { return; }
+  note.hidden = !message;
+  note.textContent = message ? String(message) : "";
+}
+function chPayRequest(action, extra) {
+  var channel = chInput("ch-pay-channel");
+  if (!channel) { toast("warn", t("chPayChannelNeeded")); return null; }
+  var body = { channel: channel, action: action };
+  if (extra) {
+    Object.keys(extra).forEach(function (key) {
+      if (extra[key] !== undefined && extra[key] !== "") { body[key] = extra[key]; }
+    });
+  }
+  return api(ROUTE.channelBTCPay, { method: "POST", json: body });
+}
+function chPayFail(error) {
+  chPayNote(error && error.message ? String(error.message) : String(error));
+  fail("chPayFailed", error);
+}
+function channelPayout() {
+  var channel = chInput("ch-payout-channel");
+  var address = chInput("ch-payout-address");
+  if (!channel || !address) { toast("warn", t("chPayoutFailed")); return; }
+  var kind = chInput("ch-payout-kind") || "bitcoin";
+  channelSend({ verb: "set_payout", channel: channel, kind: kind, address: address }, "chPayoutSaved")
+    .then(function (report) {
+      var note = el("ch-payout-note");
+      if (note && report) {
+        note.hidden = false;
+        note.textContent = t("chPayoutSaved") + " · " + String(report.status || kind);
+      }
+    });
+}
+function channelPayBind() {
+  var wallet = chInput("ch-pay-wallet");
+  if (!wallet) { toast("warn", t("chPayWalletNeeded")); return; }
+  var pending = chPayRequest("bind", {
+    derivationScheme: wallet, server: chInput("ch-pay-server")
+  });
+  if (!pending) { return; }
+  S.chPayAddresses = [];
+  S.chPayInvoice = null;
+  pending.then(function (outcome) {
+    chPayNote(t("chPayBound") + (outcome && outcome.detail ? " · " + String(outcome.detail) : ""));
+    toast("ok", t("chPayBound"));
+    fetchChannels(true);
+  }).catch(chPayFail);
+}
+function channelPayReplace() {
+  var wallet = chInput("ch-pay-wallet");
+  if (!wallet) { toast("warn", t("chPayWalletNeeded")); return; }
+  var pending = chPayRequest("replace_wallet", { derivationScheme: wallet });
+  if (!pending) { return; }
+  if (chPayArm("chPayReplaceArmed", wallet, "chPayReplace")) {
+    pending.then(function (outcome) {
+      chPayNote(t("chPayWalletReplaced") + (outcome && outcome.detail ? " · " + String(outcome.detail) : ""));
+      toast("ok", t("chPayWalletReplaced"));
+      fetchChannels(true);
+    }).catch(chPayFail);
+  }
+}
+function chPayArm(key, token, labelKey) {
+  if (S[key] === token) { S[key] = ""; return true; }
+  S[key] = token;
+  toast("warn", t(labelKey) + " · " + t("chPayArmConfirm"));
+  return false;
+}
+function channelPayUnbind() {
+  var channel = chInput("ch-pay-channel");
+  if (!channel) { toast("warn", t("chPayChannelNeeded")); return; }
+  if (!chPayArm("chPayUnbindArmed", channel, "chPayUnbind")) { return; }
+  var pending = chPayRequest("unbind");
+  if (!pending) { return; }
+  pending.then(function (outcome) {
+    S.chPayAddresses = [];
+    S.chPayInvoice = null;
+    chPayNote(t("chPayUnbound") + (outcome && outcome.detail ? " · " + String(outcome.detail) : ""));
+    toast("ok", t("chPayUnbound"));
+    fetchChannels(true);
+  }).catch(chPayFail);
+}
+function channelPayPreview() {
+  var pending = chPayRequest("preview");
+  if (!pending) { return; }
+  pending.then(function (outcome) {
+    S.chPayAddresses = (outcome && outcome.addresses) || [];
+    chPayNote(outcome && outcome.detail ? String(outcome.detail) : "");
+    renderChannelsPanel();
+  }).catch(chPayFail);
+}
+function channelPayInvoices() {
+  var pending = chPayRequest("invoices");
+  if (!pending) { return; }
+  chPayNote(t("chPaySyncing"));
+  pending.then(function (outcome) {
+    var unlocked = outcome && outcome.autoUnlocked ? Number(outcome.autoUnlocked) : 0;
+    chPayNote(t("chPaySynced") + " · " + t("chPayUnlocked") + " " + fmt(unlocked, 0)
+      + (outcome && outcome.detail ? " · " + String(outcome.detail) : ""));
+    toast("ok", t("chPaySynced"));
+    fetchChannels(true);
+  }).catch(chPayFail);
+}
+function channelPayTest() {
+  var pending = chPayRequest("test_invoice");
+  if (!pending) { return; }
+  pending.then(function (outcome) {
+    S.chPayInvoice = (outcome && outcome.invoice) || null;
+    chPayNote(t("chPayTestCreated") + (outcome && outcome.detail ? " · " + String(outcome.detail) : ""));
+    toast("ok", t("chPayTestCreated"));
+    renderChannelsPanel();
+    fetchChannels(true);
+  }).catch(chPayFail);
+}
+function channelCompute() {
+  var channel = chInput("ch-compute-channel");
+  if (!channel) { toast("warn", t("chError")); return; }
+  channelSend({
+    verb: "set_compute_tipping",
+    channel: channel,
+    enabled: chInput("ch-compute") !== "off"
+  }, "chComputeSaved");
+}
+function chPayStatusClass(status) {
+  var value = String(status || "").toLowerCase();
+  if (value === "settled") { return " tag--ok"; }
+  if (value === "expired" || value === "invalid") { return " tag--bad"; }
+  return " tag--off";
+}
+function renderBTCPay() {
+  var cards = chData().btcpay || [];
+  var slot = el("ch-pay-invoices");
+  if (slot) {
+    clear(slot);
+    if (!cards.length) { slot.appendChild(emptyState("chPayNoBinding")); }
+    cards.forEach(function (card) {
+      slot.appendChild(h("div", { cls: "list__row" }, [
+        h("strong", { text: String(card.channel || "") }),
+        h("span", { cls: "tag tag--ok", text: t("chPayBoundTag") }),
+        h("span", { cls: "mono mute", text: String(card.storeName || card.storeID || "") }),
+        h("span", { cls: "mono mute", text: String(card.server || "") }),
+        h("span", { cls: "mono mute", text: String(card.walletKind || "") + " · " + chShort(card.walletFingerprint) }),
+        h("span", { cls: "mute", text: card.secretsPersistent === false ? t("chPayMemoryOnly") : t("chPayKeychain") }),
+        h("span", { cls: "mono mute", text: card.lastSyncedAt ? String(card.lastSyncedAt) : t("chPayNeverSynced") })
+      ]));
+      (card.invoices || []).forEach(function (row) {
+        slot.appendChild(h("div", { cls: "list__row" }, [
+          h("span", { cls: "mono mute", text: String(row.invoiceID || "") }),
+          h("span", { cls: "tag" + chPayStatusClass(row.status), text: String(row.status || "") }),
+          h("span", { cls: "mono", text: fmt(row.amountSats, 0) + " sats" }),
+          h("span", { cls: "mute", text: String(row.kind || "") }),
+          h("span", { cls: "mono mute", text: String(row.sku || "") }),
+          h("span", { cls: "mute", text: row.processedAt ? t("chPayProcessed") + (row.note ? " · " + String(row.note) : "") : String(row.note || "") })
+        ]));
+      });
+    });
+  }
+  var addressSlot = el("ch-pay-addresses");
+  if (addressSlot) {
+    clear(addressSlot);
+    (S.chPayAddresses || []).forEach(function (preview) {
+      var row = h("div", { cls: "list__row" }, [
+        h("span", { cls: "mono", text: String(preview.address || "") })
+      ]);
+      if (preview.qrPNGBase64) {
+        row.appendChild(h("img", {
+          src: "data:image/png;base64," + String(preview.qrPNGBase64),
+          alt: t("chQR"), width: "160", height: "160"
+        }));
+      }
+      addressSlot.appendChild(row);
+    });
+  }
+  var qrSlot = el("ch-pay-invoice-qr");
+  if (qrSlot) {
+    clear(qrSlot);
+    var preview = S.chPayInvoice;
+    if (preview) {
+      var block = h("div", { cls: "stack" });
+      block.appendChild(h("span", { cls: "mono mute", text: String(preview.invoiceID || "") }));
+      if (preview.checkoutLink) {
+        block.appendChild(h("div", { cls: "mono", text: String(preview.checkoutLink) }));
+      }
+      if (preview.qrPNGBase64) {
+        block.appendChild(h("img", {
+          src: "data:image/png;base64," + String(preview.qrPNGBase64),
+          alt: t("chQR"), width: "320", height: "320"
+        }));
+      }
+      qrSlot.appendChild(block);
+    }
+  }
 }
 
 /* ------------------------------------------------------- settings document */
@@ -12141,6 +12457,14 @@ var PPX = {
   channelRevokeByKey: channelRevokeByKey,
   channelReceipt: channelReceipt,
   channelTrustMirror: channelTrustMirror,
+  channelPayout: channelPayout,
+  channelPayBind: channelPayBind,
+  channelPayReplace: channelPayReplace,
+  channelPayUnbind: channelPayUnbind,
+  channelPayPreview: channelPayPreview,
+  channelPayInvoices: channelPayInvoices,
+  channelPayTest: channelPayTest,
+  channelCompute: channelCompute,
   workflowRun: function (button) {
     workflowVerb("run", { workflowId: String((button && button.getAttribute("data-wf")) || "") }, "wfRun");
   },
@@ -13590,6 +13914,29 @@ public actor LocalWebConsoleServer {
             // task; a mismatch is a typed refusal.
             let body: ChannelProofRequest = try decode(ChannelProofRequest.self, from: request)
             switch await facade.channelProof(body) {
+            case let .success(outcome):
+                return try json(outcome)
+            case let .failure(failure):
+                throw WEBConsoleError.channels(failure)
+            }
+
+        case ConsoleRoute.channelBTCPay:
+            // POST: the 收款设置 verbs (bind, replace_wallet, unbind, preview,
+            // invoices, test_invoice). The store API key is written to the
+            // Keychain inside the service and never appears in any answer; a
+            // private-key-shaped wallet value is refused before any request.
+            let body: ChannelBTCPayRequest = try decode(ChannelBTCPayRequest.self, from: request)
+            let channel = body.channel.trimmingCharacters(in: .whitespacesAndNewlines)
+            let action = body.action.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !channel.isEmpty, !action.isEmpty else {
+                throw WEBConsoleError.channels(.invalid("channel and action are required"))
+            }
+            let request = ChannelBTCPayRequest(
+                channel: channel, action: action,
+                derivationScheme: body.derivationScheme, server: body.server,
+                amountSats: body.amountSats
+            )
+            switch await facade.channelBTCPay(request) {
             case let .success(outcome):
                 return try json(outcome)
             case let .failure(failure):
