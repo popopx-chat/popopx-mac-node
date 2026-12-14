@@ -8,6 +8,7 @@ import XCTest
 import AVFoundation
 import CoreMedia
 import CoreVideo
+import VideoToolbox
 import CryptoKit
 import AppKit
 @testable import PopopxMacNode
