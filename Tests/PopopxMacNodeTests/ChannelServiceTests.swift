@@ -737,6 +737,10 @@ final class ChannelServiceTests: XCTestCase {
         let follower = TestFollower()
         _ = try await follow(service, channel: "demo", follower: follower)
 
+        _ = try await service.control(request("set_compute_tipping") {
+            $0.channel = "demo"
+            $0.enabled = true
+        })
         let taskReport = try await service.control(request("publish_task") {
             $0.channel = "demo"
             $0.video = "clip"

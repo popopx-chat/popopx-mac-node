@@ -351,6 +351,14 @@ public actor NodeConsole: NodeConsoleFacade {
     /// read exactly this instance. Built at `start()`; until then the channel
     /// routes answer `.unavailable` (503) rather than inventing a channel.
     private var channels: ChannelService?
+    /// The zero-server settlement heartbeat: no webhook can reach a Mac behind
+    /// NAT, so the node polls each bound BTCPay store once a minute and fulfils
+    /// whatever settled. Failures skip the tick; they never stop the loop.
+    private var channelsInvoicePoller: Task<Void, Never>?
+    /// The BTCPay store API keys for channel payouts. Same store as every
+    /// bridge: the Keychain in the bundled app, process memory in a bare run —
+    /// a key that cannot be persisted is reported, never written to disk.
+    private let channelsSecrets: any HubSecretStoring = HubSecrets.makeStore()
     /// The sentinel's webhook signing secret store. `start()` migrates a
     /// plaintext `sentinel.webhookSecret` here and blanks the document only
     /// after the store write has been read back; a bare run keeps the document
@@ -539,6 +547,8 @@ public actor NodeConsole: NodeConsoleFacade {
         // ledger's restart demotion records it as indeterminate instead.
         await meshRuntime?.stop()
         meshRuntime = nil
+        channelsInvoicePoller?.cancel()
+        channelsInvoicePoller = nil
         await signaling.stop()
         await hub.publish(.system, "节点已停止 / node stopped", level: .warning)
     }
@@ -2357,17 +2367,37 @@ public actor NodeConsole: NodeConsoleFacade {
         guard channels == nil else { return }
         let nodeID = nodeReference.isEmpty ? "local" : nodeReference
         channels = ChannelService(
-            sink: ChannelPhoneSink { [weak self] frame, channel in
+            sink: ChannelPhoneSink({ [weak self] frame, channel in
                 await self?.deliverChannelUpdate(frame, channel: channel)
-            },
-            nodeID: nodeID
+            }, keyGrant: { [weak self] grant in
+                await self?.deliverChannelKeyGrant(grant)
+            }),
+            nodeID: nodeID,
+            secrets: channelsSecrets,
+            transport: URLSessionExternalIMTransport()
         )
+        startChannelInvoicePolling()
         await hub.publish(
             .system,
             "POPOPX 频道服务已装配 / POPOPX Channels assembled",
             level: .notice,
             payload: ["nodeID": .string(nodeID)]
         )
+    }
+
+    private func startChannelInvoicePolling() {
+        guard channelsInvoicePoller == nil, let service = channels else { return }
+        channelsInvoicePoller = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(
+                    nanoseconds: UInt64(ChannelLimits.btcpayInvoicePollIntervalSeconds * 1_000_000_000))
+                guard !Task.isCancelled else { break }
+                let bound = await service.snapshot().btcpay.map(\.channel)
+                for channel in bound {
+                    _ = try? await service.syncInvoices(channel: channel)
+                }
+            }
+        }
     }
 
     /// The phone-side card for one published video. The light frame travels
@@ -2405,6 +2435,49 @@ public actor NodeConsole: NodeConsoleFacade {
             payload: [
                 "channel": .string(channel.id),
                 "video": .string(frame.video),
+                "delivered": .bool(delivered)
+            ]
+        )
+    }
+
+    /// The E2E key grant for one tipped or subscribing follower: sealed
+    /// content keys, a signed membership term and the reference that unlocked
+    /// them. Envelopes are ciphertext for that follower alone; the node never
+    /// ships a content key in the clear.
+    private func deliverChannelKeyGrant(_ grant: ChannelKeyGrant) async {
+        let result = CommandResult(
+            engine: .creatorPaywallHub,
+            ok: true,
+            deterministic: true,
+            headline: "频道密钥下发 · \(grant.channel)",
+            body: [
+                "频道 / channel: \(grant.channel)",
+                "粉丝指纹 / subscriber: \(MeshCrypto.fingerprint(publicKeyBase64URL: grant.subscriber))",
+                "会员至 / member until: \(grant.memberUntil)",
+                "来源 / source: \(grant.source)",
+                "凭据 / reference: \(grant.reference)",
+                "密钥封套 / envelopes: \(grant.envelopes.count)"
+            ].joined(separator: "\n"),
+            metrics: [
+                "grant": Self.decodedJSON(Self.encodedJSON(grant)),
+                "channel": .string(grant.channel),
+                "source": .string(grant.source),
+                "reference": .string(grant.reference),
+                "envelopes": .int(grant.envelopes.count)
+            ],
+            cardLabel: "POPOPX 频道密钥下发 / Channel key grant"
+        )
+        record(result)
+        let delivered = await signaling.deliver(result, to: "channels")
+        await hub.publish(
+            .system,
+            delivered
+                ? "频道密钥已转给粉丝 / channel key grant delivered"
+                : "频道密钥待回传 / channel key grant queued in outbox",
+            level: .notice,
+            payload: [
+                "channel": .string(grant.channel),
+                "source": .string(grant.source),
                 "delivered": .bool(delivered)
             ]
         )
@@ -2504,6 +2577,17 @@ public actor NodeConsole: NodeConsoleFacade {
         }
         do {
             return .success(try await channels.submitProof(proof))
+        } catch {
+            return .failure(Self.channelFailure(error))
+        }
+    }
+
+    public func channelBTCPay(_ request: ChannelBTCPayRequest) async -> Result<ChannelBTCPayOutcome, ChannelFailure> {
+        guard let channels else {
+            return .failure(.unavailable("本节点未装配频道服务 / no channel service is assembled"))
+        }
+        do {
+            return .success(try await channels.btcpay(request))
         } catch {
             return .failure(Self.channelFailure(error))
         }
@@ -3775,6 +3859,97 @@ public actor NodeConsole: NodeConsoleFacade {
         )
     }
 
+    /// `channels::tip::{json}` and `channels::compute::{json}` — the two tips
+    /// frames a POPOPX E2E session delivers. The frame signature and the
+    /// receipt inside it are both verified by the service; this handler only
+    /// shapes the card, and no card ever carries a content key in the clear.
+    private func handleChannelsCommand(_ command: NodeCommand, source: String) async -> CommandResult {
+        let label = "POPOPX 频道收款 / Channel tips"
+        guard let channels else {
+            return CommandResult(
+                commandID: command.id, engine: .creatorPaywallHub, ok: false,
+                headline: "频道服务未装配 / no channel service is assembled",
+                cardLabel: label
+            )
+        }
+        let payload = Data(command.payload.utf8)
+        switch command.action {
+        case "tip", "receipt":
+            guard let frame = NodeJSON.decode(ChannelTipsReceiptFrame.self, from: payload) else {
+                return CommandResult(
+                    commandID: command.id, engine: .creatorPaywallHub, ok: false,
+                    headline: "打赏帧无效 / malformed tip frame", cardLabel: label
+                )
+            }
+            do {
+                let outcome = try await channels.redeemTipsFrame(frame)
+                return CommandResult(
+                    commandID: command.id, engine: .creatorPaywallHub, ok: outcome.ok,
+                    headline: "打赏回执已核销 / tip receipt redeemed",
+                    body: outcome.detail,
+                    metrics: [
+                        "channel": .string(outcome.channel),
+                        "kind": .string(outcome.kind),
+                        "sats": .int(outcome.sats),
+                        "badge": .bool(outcome.badge != nil),
+                        "envelopes": .int(outcome.envelopes.count),
+                        "source": .string(source)
+                    ],
+                    cardLabel: label
+                )
+            } catch {
+                let failure = Self.channelFailure(error)
+                return CommandResult(
+                    commandID: command.id, engine: .creatorPaywallHub, ok: false,
+                    headline: "打赏回执被拒 / tip receipt refused",
+                    body: failure.description,
+                    metrics: ["source": .string(source)],
+                    cardLabel: label
+                )
+            }
+        case "compute", "proof":
+            guard let proof = NodeJSON.decode(ChannelProofRequest.self, from: payload) else {
+                return CommandResult(
+                    commandID: command.id, engine: .creatorPaywallHub, ok: false,
+                    headline: "算力票据无效 / malformed compute proof", cardLabel: label
+                )
+            }
+            do {
+                let outcome = try await channels.submitProof(proof)
+                return CommandResult(
+                    commandID: command.id, engine: .creatorPaywallHub, ok: outcome.ok,
+                    headline: outcome.ok
+                        ? "算力票据已核验 / compute proof verified"
+                        : "算力票据被拒 / compute proof rejected",
+                    body: outcome.detail,
+                    metrics: [
+                        "task": .string(outcome.task),
+                        "status": .string(outcome.status),
+                        "rewardDays": .int(outcome.rewardDays),
+                        "badge": .bool(outcome.badge != nil),
+                        "source": .string(source)
+                    ],
+                    cardLabel: label
+                )
+            } catch {
+                let failure = Self.channelFailure(error)
+                return CommandResult(
+                    commandID: command.id, engine: .creatorPaywallHub, ok: false,
+                    headline: "算力票据被拒 / compute proof refused",
+                    body: failure.description,
+                    metrics: ["source": .string(source)],
+                    cardLabel: label
+                )
+            }
+        default:
+            return CommandResult(
+                commandID: command.id, engine: .creatorPaywallHub, ok: false,
+                headline: "未知频道操作 / unknown channels action: \(command.action)",
+                cardLabel: label
+            )
+        }
+    }
+
     // MARK: Agent leases — phone namespace
 
     private struct LeasePhoneRequest: Decodable {
@@ -4543,6 +4718,12 @@ public actor NodeConsole: NodeConsoleFacade {
         }
         if command.serviceId == "governance" {
             let result = await handleGovernanceCommand(command, source: "console-drawer")
+            record(result)
+            await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
+            return result
+        }
+        if command.serviceId == "channels" {
+            let result = await handleChannelsCommand(command, source: "console-drawer")
             record(result)
             await hub.publish(.result, result.cardText, level: result.ok ? .success : .error)
             return result
@@ -7283,13 +7464,22 @@ final class NodeModel: ObservableObject {
 /// console, the signalling layer or the hub.
 struct ChannelPhoneSink: ChannelUpdateSink {
     let forward: @Sendable (ChannelUpdateFrame, ChannelRecord) async -> Void
+    let keyGrant: (@Sendable (ChannelKeyGrant) async -> Void)?
 
-    init(_ forward: @escaping @Sendable (ChannelUpdateFrame, ChannelRecord) async -> Void) {
+    init(
+        _ forward: @escaping @Sendable (ChannelUpdateFrame, ChannelRecord) async -> Void,
+        keyGrant: (@Sendable (ChannelKeyGrant) async -> Void)? = nil
+    ) {
         self.forward = forward
+        self.keyGrant = keyGrant
     }
 
     func deliverChannelUpdate(_ frame: ChannelUpdateFrame, channel: ChannelRecord) async {
         await forward(frame, channel)
+    }
+
+    func deliverChannelKeyGrant(_ grant: ChannelKeyGrant) async {
+        await keyGrant?(grant)
     }
 }
 

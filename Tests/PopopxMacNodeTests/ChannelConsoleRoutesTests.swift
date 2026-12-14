@@ -28,7 +28,7 @@ final class ChannelConsoleRoutesTests: XCTestCase {
     ]
     private let writeRoutes = [
         ConsoleRoute.channelControl, ConsoleRoute.channelReceipt,
-        ConsoleRoute.channelProof
+        ConsoleRoute.channelProof, ConsoleRoute.channelBTCPay
     ]
 
     func testChannelRoutesRefuseAnonymousCallers() async throws {
@@ -53,7 +53,8 @@ final class ChannelConsoleRoutesTests: XCTestCase {
                 ("GET", ConsoleRoute.channelFeed),
                 ("GET", ConsoleRoute.channelLinkQR),
                 ("GET", ConsoleRoute.channelSegment),
-                ("POST", ConsoleRoute.channelReceipt)
+                ("POST", ConsoleRoute.channelReceipt),
+                ("POST", ConsoleRoute.channelBTCPay)
             ]
             for (method, path) in probes {
                 let reply = try ChannelProbe.http(
@@ -310,6 +311,45 @@ final class ChannelConsoleRoutesTests: XCTestCase {
             XCTAssertEqual(count, 2, "both submissions reach the facade; it decides")
         }
     }
+
+    func testBTCPayDecodesBeforeTheFacadeAndKeepsTheRefusalClass() async throws {
+        try await withServer { facade, token, port in
+            let empty = try ChannelProbe.http(
+                port: port, method: "POST", path: ConsoleRoute.channelBTCPay, token: token)
+            XCTAssertEqual(empty.status, 400)
+
+            let blank = try ChannelProbe.http(
+                port: port, method: "POST", path: ConsoleRoute.channelBTCPay, token: token,
+                json: ["channel": "demo", "action": " "])
+            XCTAssertEqual(blank.status, 400)
+            let blankBody = try ChannelProbe.json(blank)
+            XCTAssertTrue(
+                (blankBody["error"] as? String ?? "").contains("required"),
+                "the blank fields are named at the wire")
+            var calls = await facade.btcpayCalls
+            XCTAssertEqual(calls.count, 0, "no incomplete request may reach the facade")
+
+            let bound = try ChannelProbe.http(
+                port: port, method: "POST", path: ConsoleRoute.channelBTCPay, token: token,
+                json: ["channel": " demo ", "action": " bind "])
+            XCTAssertEqual(bound.status, 200)
+            let outcome = try ChannelProbe.json(bound)
+            XCTAssertEqual(outcome["ok"] as? Bool, true)
+            XCTAssertEqual(outcome["action"] as? String, "bind")
+            calls = await facade.btcpayCalls
+            XCTAssertEqual(calls.last?.channel, "demo", "the wire trims before the facade")
+            XCTAssertEqual(calls.last?.action, "bind")
+
+            let refused = try ChannelProbe.http(
+                port: port, method: "POST", path: ConsoleRoute.channelBTCPay, token: token,
+                json: ["channel": "refuse", "action": "bind", "derivationScheme": "zprv-test"])
+            XCTAssertEqual(refused.status, 403, "a private-key-shaped wallet is a security refusal")
+            let refusedBody = try ChannelProbe.json(refused)
+            XCTAssertTrue(
+                (refusedBody["error"] as? String ?? "").contains("PRIVATE key"),
+                "the typed detail survives the wire")
+        }
+    }
 }
 
 // MARK: - Stub facade
@@ -320,6 +360,7 @@ private actor ChannelStubFacade: NodeConsoleFacade {
     private(set) var linkQRPixelSizes: [Int] = []
     private(set) var segmentCalls: [ChannelSegmentCall] = []
     private(set) var receiptCalls: [ChannelReceiptCall] = []
+    private(set) var btcpayCalls: [ChannelBTCPayCall] = []
     private(set) var proofCount = 0
 
     struct ChannelSegmentCall: Sendable {
@@ -334,6 +375,12 @@ private actor ChannelStubFacade: NodeConsoleFacade {
         let text: String
         let channel: String
         let subscriber: String
+    }
+
+    struct ChannelBTCPayCall: Sendable {
+        let channel: String
+        let action: String
+        let derivationScheme: String?
     }
 
     func channelsSnapshot() async -> ChannelOwnerSnapshot {
@@ -415,6 +462,19 @@ private actor ChannelStubFacade: NodeConsoleFacade {
             ok: true, channel: channel, kind: "membership", sats: 0,
             memberUntil: "2027-01-13T00:00:00Z", envelopes: [],
             detail: "stub outcome"))
+    }
+
+    func channelBTCPay(
+        _ request: ChannelBTCPayRequest
+    ) async -> Result<ChannelBTCPayOutcome, ChannelFailure> {
+        btcpayCalls.append(ChannelBTCPayCall(
+            channel: request.channel, action: request.action,
+            derivationScheme: request.derivationScheme))
+        if request.channel == "refuse" {
+            return .failure(.refused("the wallet scheme is an extended PRIVATE key"))
+        }
+        return .success(ChannelBTCPayOutcome(
+            ok: true, action: request.action, detail: "stub outcome", autoUnlocked: 0))
     }
 
     func channelProof(_ proof: ChannelProofRequest) async -> Result<ChannelProofOutcome, ChannelFailure> {

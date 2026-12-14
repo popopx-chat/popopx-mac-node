@@ -208,6 +208,31 @@ public enum ChannelCrypto {
         ])
     }
 
+    public static func tipsReceiptSigningBody(_ frame: ChannelTipsReceiptFrame) -> String {
+        "ppx-tips-receipt-v1\n" + MeshCrypto.signingBody([
+            ("channel", frame.channel), ("subscriber", frame.subscriber),
+            ("receipt", frame.receipt), ("at", frame.at)
+        ])
+    }
+
+    /// One line per envelope, fields separated by `|`, envelopes by `;` —
+    /// stable because the server writes envelopes in video order.
+    public static func envelopeSigningDigest(_ envelopes: [ChannelKeyEnvelope]) -> String {
+        envelopes.map {
+            [$0.video, $0.contentKeyId, $0.epk, $0.n, $0.ct].joined(separator: "|")
+        }.joined(separator: ";")
+    }
+
+    public static func keyGrantSigningBody(_ grant: ChannelKeyGrant) -> String {
+        "ppx-channel-keygrant-v1\n" + MeshCrypto.signingBody([
+            ("channel", grant.channel), ("subscriber", grant.subscriber),
+            ("memberUntil", grant.memberUntil),
+            ("envelopes", envelopeSigningDigest(grant.envelopes)),
+            ("source", grant.source), ("reference", grant.reference),
+            ("issuedAt", grant.issuedAt), ("publisherKey", grant.publisherKey)
+        ])
+    }
+
     public static func mirrorSigningBody(_ announcement: ChannelMirrorAnnouncement) -> String {
         "ppx-channel-mirror-v1\n" + MeshCrypto.signingBody([
             ("mirror", announcement.mirror), ("channel", announcement.channel),
@@ -435,12 +460,127 @@ public enum ChannelCrypto {
 
     // MARK: Payout validation
 
+    /// Refuses anything that is shaped like key material. Payout fields take
+    /// public destinations only; a private key, seed phrase, WIF or extended
+    /// private key must never reach the ledger, a log line or a manifest.
+    public static func secretShapedReason(_ raw: String) -> String? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return nil }
+        let lower = value.lowercased()
+        for prefix in ["xprv", "zprv", "yprv", "tprv", "vprv", "uprv"] where lower.hasPrefix(prefix) {
+            return "this looks like an extended PRIVATE key (\(prefix)…); paste the watch-only zpub/xpub instead"
+        }
+        if lower.contains("private key") || lower.contains("mnemonic") || lower.contains("seed phrase") {
+            return "this looks like secret material; only public payout destinations are accepted"
+        }
+        // WIF: 51/52-character base58 starting with 5/K/L (mainnet) or c (testnet).
+        if value.count >= 50, value.count <= 53,
+           let first = value.first, "5KLc".contains(first),
+           value.allSatisfy({ Self.base58Alphabet.contains($0) }) {
+            return "this looks like a WIF private key; only public payout destinations are accepted"
+        }
+        // BIP-39 style seed phrases: 12–24 alphabetic words.
+        let words = value.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" })
+        if [12, 15, 18, 21, 24].contains(words.count),
+           words.allSatisfy({ $0.count <= 12 && $0.allSatisfy(\.isLetter) }) {
+            return "this looks like a seed phrase; only public payout destinations are accepted"
+        }
+        // A bare 64-hex string is a raw private key, never an address.
+        if value.count == 64, value.allSatisfy({ $0.isHexDigit }) {
+            return "a 64-character hex string looks like a raw private key; only public destinations are accepted"
+        }
+        return nil
+    }
+
+    static let base58Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+    /// Base58Check decode (BIP-32 style, 4-byte double-SHA-256 checksum).
+    public static func base58CheckPayload(_ text: String) -> Data? {
+        guard !text.isEmpty, text.count <= 128 else { return nil }
+        var bytes: [UInt8] = []
+        for character in text {
+            guard let digit = base58Alphabet.firstIndex(of: character) else { return nil }
+            var carry = base58Alphabet.distance(from: base58Alphabet.startIndex, to: digit)
+            var index = bytes.count - 1
+            while index >= 0 {
+                carry += Int(bytes[index]) * 58
+                bytes[index] = UInt8(carry & 0xff)
+                carry >>= 8
+                index -= 1
+            }
+            while carry > 0 {
+                bytes.insert(UInt8(carry & 0xff), at: 0)
+                carry >>= 8
+            }
+        }
+        let leadingZeros = text.prefix(while: { $0 == "1" }).count
+        bytes = Array(repeating: 0, count: leadingZeros) + bytes
+        guard bytes.count >= 5 else { return nil }
+        let payload = Data(bytes.dropLast(4))
+        let checksum = Data(bytes.suffix(4))
+        let first = Data(SHA256.hash(data: payload))
+        let second = Data(SHA256.hash(data: first))
+        guard second.prefix(4) == checksum else { return nil }
+        return payload
+    }
+
+    /// Watch-only wallet validation for the BTCPay binding. Accepts the
+    /// standard BIP-32 public forms and refuses every private prefix.
+    public static func validateWalletScheme(_ raw: String) throws -> (kind: String, fingerprint: String) {
+        let scheme = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !scheme.isEmpty else {
+            throw ChannelFailure.invalid("the watch-only wallet value is empty")
+        }
+        if let reason = secretShapedReason(scheme) {
+            throw ChannelFailure.invalid(reason)
+        }
+        let lower = scheme.lowercased()
+        let allowed = ["zpub", "xpub", "ypub", "tpub", "vpub", "upub"]
+        guard let kind = allowed.first(where: { lower.hasPrefix($0) }) else {
+            throw ChannelFailure.invalid(
+                "a watch-only wallet must be a zpub/xpub (public) extended key, never xprv/zprv")
+        }
+        guard let payload = base58CheckPayload(scheme), payload.count == 78 else {
+            throw ChannelFailure.invalid("the extended public key does not pass its Base58Check checksum")
+        }
+        let publicKey = payload.subdata(in: 45..<78)
+        guard publicKey.first == 0x02 || publicKey.first == 0x03 else {
+            throw ChannelFailure.invalid("the extended key does not carry a compressed public key")
+        }
+        return (kind, Digest.sha256Hex(Data(scheme.utf8)))
+    }
+
+    /// Normalises a BTCPay origin to `https://host[:port]`; refuses
+    /// credentials, paths, queries and anything that is not https.
+    public static func normalisedBTCPayServer(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 200 else {
+            throw ChannelFailure.invalid("the BTCPay server URL is empty or too long")
+        }
+        if let reason = secretShapedReason(trimmed) {
+            throw ChannelFailure.invalid(reason)
+        }
+        guard let components = URLComponents(string: trimmed),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil,
+              components.path.isEmpty || components.path == "/" else {
+            throw ChannelFailure.invalid(
+                "a BTCPay server must be an https origin (https://host) with no path or credentials")
+        }
+        var origin = "https://\(host.lowercased())"
+        if let port = components.port { origin += ":\(port)" }
+        return origin
+    }
+
     public static func validatePayout(kind: ChannelPayoutKind, address raw: String) -> String? {
         let address = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !address.isEmpty, address.count <= 200,
               !address.contains(where: { $0.isWhitespace || $0.isNewline }) else {
             return "the payout value is empty, too long or contains whitespace"
         }
+        if let reason = secretShapedReason(address) { return reason }
         switch kind {
         case .bitcoin:
             guard address.lowercased().hasPrefix("bc1")

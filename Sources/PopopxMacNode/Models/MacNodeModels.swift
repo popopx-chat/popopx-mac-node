@@ -5173,6 +5173,10 @@ public protocol NodeConsoleFacade: Sendable {
                         subscriberKey: String) async -> Result<ChannelReceiptOutcome, ChannelFailure>
     /// One Proof-of-Compute submission for an open task.
     func channelProof(_ proof: ChannelProofRequest) async -> Result<ChannelProofOutcome, ChannelFailure>
+    /// The zero-server BTCPay verbs behind 收款设置: bind, replace_wallet,
+    /// unbind, preview, invoices and test_invoice. Credentials live in the
+    /// Keychain; no answer ever carries the API key.
+    func channelBTCPay(_ request: ChannelBTCPayRequest) async -> Result<ChannelBTCPayOutcome, ChannelFailure>
 }
 
 /// Facade-level answer when no mesh runtime is assembled or the runtime
@@ -5670,6 +5674,10 @@ public extension NodeConsoleFacade {
     func channelProof(_ proof: ChannelProofRequest) async -> Result<ChannelProofOutcome, ChannelFailure> {
         .failure(.unavailable("本地频道服务未装配 / no channel service is assembled"))
     }
+
+    func channelBTCPay(_ request: ChannelBTCPayRequest) async -> Result<ChannelBTCPayOutcome, ChannelFailure> {
+        .failure(.unavailable("本地频道服务未装配 / no channel service is assembled"))
+    }
 }
 
 // MARK: - Console API paths
@@ -5940,6 +5948,7 @@ public enum ConsoleRoute {
     public static let channelCover = "/api/channels/cover"
     public static let channelReceipt = "/api/channels/receipt"
     public static let channelProof = "/api/channels/proof"
+    public static let channelBTCPay = "/api/channels/btcpay"
 
     /// `/v1/tools/{domain}/proposals/{id}/{verb}` — the approval gate, addressed by
     /// proposal id.
@@ -5985,7 +5994,8 @@ public enum ConsoleRoute {
         sparkleStatus, sparkleCheck, sparklePolicy, sparkleForce,
         onboardingStatus, onboardingQR,
         channelsSnapshot, channelControl, channelFeed, channelLinkQR,
-        channelManifest, channelSegment, channelCover, channelReceipt, channelProof
+        channelManifest, channelSegment, channelCover, channelReceipt, channelProof,
+        channelBTCPay
     ]
 
     /// The tool endpoints, kept out of `all` because `all` is the SPA surface the

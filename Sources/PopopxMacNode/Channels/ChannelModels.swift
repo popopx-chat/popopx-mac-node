@@ -88,6 +88,11 @@ public enum ChannelLimits {
     public static let ledgerEarningsRows = 2_048
     public static let ledgerAuditRows = 512
     public static let ledgerAnnouncementRows = 256
+    public static let btcpayBindingRows = 16
+    public static let btcpayInvoiceRows = 512
+    public static let btcpayAddressPreviewCount = 3
+    public static let btcpayDefaultTestInvoiceSats = 1_000
+    public static let btcpayInvoicePollIntervalSeconds: TimeInterval = 60
     public static let segmentReadChunkBytes = 1 * 1024 * 1024
 }
 
@@ -117,6 +122,215 @@ public struct ChannelPayoutRecord: Codable, Sendable, Equatable {
         self.label = label
         self.updatedAt = updatedAt
         self.signature = signature
+    }
+}
+
+// MARK: - Zero-server BTCPay binding (watch-only)
+
+/// One channel's binding to a BTCPay store whose wallet is a watch-only
+/// `zpub`/`xpub`. The wallet key itself stays in the Keychain (it is public,
+/// but the ledger only needs a fingerprint); the API key never leaves the
+/// Keychain — `apiKeyReference` names it and `secretsPersistent` says whether
+/// the store behind that name survives a restart.
+public struct ChannelBTCPayBinding: Codable, Sendable, Equatable {
+    public var channel: String
+    /// Normalised `https://host[:port]` origin, no path, no credentials.
+    public var server: String
+    public var storeID: String
+    public var storeName: String
+    /// `zpub`/`xpub`/`ypub`/`tpub`/`vpub`/`upub` — never a private prefix.
+    public var walletKind: String
+    /// SHA-256 (hex) of the submitted watch-only scheme; the only wallet
+    /// identifier the ledger keeps.
+    public var walletFingerprint: String
+    public var apiKeyReference: String
+    public var secretsPersistent: Bool
+    public var addedAt: String
+    public var updatedAt: String
+    public var lastSyncedAt: String?
+    public var lastSyncDetail: String?
+
+    public init(
+        channel: String, server: String, storeID: String, storeName: String,
+        walletKind: String, walletFingerprint: String, apiKeyReference: String,
+        secretsPersistent: Bool, addedAt: String, updatedAt: String,
+        lastSyncedAt: String? = nil, lastSyncDetail: String? = nil
+    ) {
+        self.channel = channel
+        self.server = server
+        self.storeID = storeID
+        self.storeName = storeName
+        self.walletKind = walletKind
+        self.walletFingerprint = walletFingerprint
+        self.apiKeyReference = apiKeyReference
+        self.secretsPersistent = secretsPersistent
+        self.addedAt = addedAt
+        self.updatedAt = updatedAt
+        self.lastSyncedAt = lastSyncedAt
+        self.lastSyncDetail = lastSyncDetail
+    }
+}
+
+/// One Greenfield invoice as the poller mirrors it. `amountSats` is the
+/// store's own observed figure (a settled invoice is this store's authoritative
+/// payment fact); the node still never holds the funds.
+public struct ChannelBTCPayInvoiceRow: Codable, Sendable, Equatable {
+    public var channel: String
+    public var invoiceID: String
+    /// `New` / `Processing` / `Settled` / `Expired` / `Invalid`.
+    public var status: String
+    public var amountSats: Int
+    public var currency: String
+    /// `membership` / `tip` / `test` / `unknown`, from invoice metadata.
+    public var kind: String
+    public var sku: String
+    public var quantity: Int
+    public var subscriberFingerprint: String?
+    public var checkoutLink: String?
+    public var createdTime: String
+    public var settledTime: String?
+    /// When this node acted on the settlement (granted membership, delivered
+    /// the key grant). Nil on unsettled invoices and on settled invoices the
+    /// node skipped, with `note` saying why.
+    public var processedAt: String?
+    public var note: String
+
+    public init(
+        channel: String, invoiceID: String, status: String, amountSats: Int,
+        currency: String, kind: String, sku: String = "", quantity: Int = 1,
+        subscriberFingerprint: String? = nil, checkoutLink: String? = nil,
+        createdTime: String, settledTime: String? = nil,
+        processedAt: String? = nil, note: String = ""
+    ) {
+        self.channel = channel
+        self.invoiceID = invoiceID
+        self.status = status
+        self.amountSats = amountSats
+        self.currency = currency
+        self.kind = kind
+        self.sku = sku
+        self.quantity = quantity
+        self.subscriberFingerprint = subscriberFingerprint
+        self.checkoutLink = checkoutLink
+        self.createdTime = createdTime
+        self.settledTime = settledTime
+        self.processedAt = processedAt
+        self.note = note
+    }
+}
+
+/// The console card: everything an owner may see about a binding. It carries
+/// no wallet scheme and no credential — only the fingerprint and the name of
+/// the Keychain item, which is not a secret.
+public struct ChannelBTCPayCard: Codable, Sendable, Equatable {
+    public var channel: String
+    public var server: String
+    public var storeID: String
+    public var storeName: String
+    public var walletKind: String
+    public var walletFingerprint: String
+    public var secretsPersistent: Bool
+    public var addedAt: String
+    public var updatedAt: String
+    public var lastSyncedAt: String?
+    public var lastSyncDetail: String?
+    public var invoices: [ChannelBTCPayInvoiceRow]
+
+    public init(binding: ChannelBTCPayBinding, invoices: [ChannelBTCPayInvoiceRow]) {
+        self.channel = binding.channel
+        self.server = binding.server
+        self.storeID = binding.storeID
+        self.storeName = binding.storeName
+        self.walletKind = binding.walletKind
+        self.walletFingerprint = binding.walletFingerprint
+        self.secretsPersistent = binding.secretsPersistent
+        self.addedAt = binding.addedAt
+        self.updatedAt = binding.updatedAt
+        self.lastSyncedAt = binding.lastSyncedAt
+        self.lastSyncDetail = binding.lastSyncDetail
+        self.invoices = invoices
+    }
+}
+
+/// The console's one POST to `/api/channels/btcpay`. `action` names the
+/// operation; every field a verb does not use is ignored, and every secret
+/// (`derivationScheme`, `server`) is refused here if it is shaped like a
+/// private key or carries credentials.
+public struct ChannelBTCPayRequest: Codable, Sendable, Equatable {
+    public var channel: String
+    /// `bind` | `replace_wallet` | `unbind` | `preview` | `invoices` | `test_invoice`
+    public var action: String
+    /// `zpub`/`xpub` watch-only scheme for `bind` / `replace_wallet`.
+    public var derivationScheme: String?
+    /// Optional custom BTCPay origin; defaults to `https://bpay.popopx.im`.
+    public var server: String?
+    /// `test_invoice` amount; defaults to 1000 sats.
+    public var amountSats: Int?
+
+    public init(channel: String, action: String,
+                derivationScheme: String? = nil, server: String? = nil,
+                amountSats: Int? = nil) {
+        self.channel = channel
+        self.action = action
+        self.derivationScheme = derivationScheme
+        self.server = server
+        self.amountSats = amountSats
+    }
+}
+
+public struct ChannelBTCPayAddressPreview: Codable, Sendable, Equatable {
+    public var address: String
+    /// PNG of the address, base64 (not data-URL); the page builds the src.
+    public var qrPNGBase64: String?
+
+    public init(address: String, qrPNGBase64: String? = nil) {
+        self.address = address
+        self.qrPNGBase64 = qrPNGBase64
+    }
+}
+
+public struct ChannelBTCPayInvoicePreview: Codable, Sendable, Equatable {
+    public var invoiceID: String
+    public var checkoutLink: String
+    public var qrPNGBase64: String?
+
+    public init(invoiceID: String, checkoutLink: String, qrPNGBase64: String? = nil) {
+        self.invoiceID = invoiceID
+        self.checkoutLink = checkoutLink
+        self.qrPNGBase64 = qrPNGBase64
+    }
+}
+
+/// One answer from `/api/channels/btcpay`. Fields not belonging to the action
+/// are nil and drop off the JSON.
+public struct ChannelBTCPayOutcome: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var action: String
+    public var detail: String
+    public var binding: ChannelBTCPayCard?
+    public var addresses: [ChannelBTCPayAddressPreview]?
+    public var invoice: ChannelBTCPayInvoicePreview?
+    public var invoices: [ChannelBTCPayInvoiceRow]?
+    public var autoUnlocked: Int?
+    public var computedTips: Bool?
+
+    public init(
+        ok: Bool, action: String, detail: String,
+        binding: ChannelBTCPayCard? = nil,
+        addresses: [ChannelBTCPayAddressPreview]? = nil,
+        invoice: ChannelBTCPayInvoicePreview? = nil,
+        invoices: [ChannelBTCPayInvoiceRow]? = nil,
+        autoUnlocked: Int? = nil, computedTips: Bool? = nil
+    ) {
+        self.ok = ok
+        self.action = action
+        self.detail = detail
+        self.binding = binding
+        self.addresses = addresses
+        self.invoice = invoice
+        self.invoices = invoices
+        self.autoUnlocked = autoUnlocked
+        self.computedTips = computedTips
     }
 }
 
@@ -324,6 +538,70 @@ public struct ChannelAccessGrant: Codable, Sendable, Equatable {
         self.token = token
         self.expiresAt = expiresAt
         self.envelopes = envelopes
+    }
+}
+
+// MARK: - Tips protocol (popopx.tips.v1)
+
+/// A money tip or subscription receipt arriving over a POPOPX E2E session.
+/// The subscriber signs `ppx-tips-receipt-v1\n` + the shared MeshCrypto body
+/// with their Ed25519 key; `receipt` is the `popopx://btcpay?kind=receipt…`
+/// v2 wire string whose P-256 issuer signature the node re-verifies against
+/// the pinned creator issuers before crediting anything.
+public struct ChannelTipsReceiptFrame: Codable, Sendable, Equatable {
+    public var schema: String
+    public var channel: String
+    public var subscriber: String
+    public var receipt: String
+    public var at: String
+    public var signature: String
+
+    public init(
+        schema: String = "popopx.tips.receipt.v1",
+        channel: String, subscriber: String, receipt: String, at: String,
+        signature: String
+    ) {
+        self.schema = schema
+        self.channel = channel
+        self.subscriber = subscriber
+        self.receipt = receipt
+        self.at = at
+        self.signature = signature
+    }
+}
+
+/// The node's answer to a verified tip: the sealed content keys plus the
+/// membership term they are good for. Signed by the channel's Ed25519 key so
+/// any client can check it against the publisher key it already pins.
+public struct ChannelKeyGrant: Codable, Sendable, Equatable {
+    public var schema: String
+    public var channel: String
+    public var subscriber: String
+    public var memberUntil: String
+    public var envelopes: [ChannelKeyEnvelope]
+    /// `receipt` | `invoice` | `compute` | `approval` — what unlocked this.
+    public var source: String
+    public var reference: String
+    public var issuedAt: String
+    public var publisherKey: String
+    public var signature: String
+
+    public init(
+        schema: String = "popopx.channel.keygrant.v1",
+        channel: String, subscriber: String, memberUntil: String,
+        envelopes: [ChannelKeyEnvelope], source: String, reference: String,
+        issuedAt: String, publisherKey: String, signature: String
+    ) {
+        self.schema = schema
+        self.channel = channel
+        self.subscriber = subscriber
+        self.memberUntil = memberUntil
+        self.envelopes = envelopes
+        self.source = source
+        self.reference = reference
+        self.issuedAt = issuedAt
+        self.publisherKey = publisherKey
+        self.signature = signature
     }
 }
 
@@ -585,13 +863,18 @@ public struct ChannelRecord: Codable, Sendable, Equatable {
     public var fingerprint: String
     public var payout: ChannelPayoutRecord?
     public var receiptIssuers: [String]
+    /// The creator's switch for fan compute tipping (`popopx.tips.compute.v1`).
+    /// Optional so ledgers written before the switch existed keep decoding;
+    /// `nil` means off.
+    public var computeTipping: Bool?
     public var createdAt: String
     public var updatedAt: String
 
     public init(
         id: String, title: String, description: String = "", access: String,
         publicKey: String, fingerprint: String, payout: ChannelPayoutRecord? = nil,
-        receiptIssuers: [String] = [], createdAt: String, updatedAt: String
+        receiptIssuers: [String] = [], computeTipping: Bool? = nil,
+        createdAt: String, updatedAt: String
     ) {
         self.id = id
         self.title = title
@@ -601,6 +884,7 @@ public struct ChannelRecord: Codable, Sendable, Equatable {
         self.fingerprint = fingerprint
         self.payout = payout
         self.receiptIssuers = receiptIssuers
+        self.computeTipping = computeTipping
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -834,13 +1118,20 @@ public struct ChannelLedgerState: Codable, Sendable, Equatable {
     public var announcements: [ChannelMirrorAnnouncement]
     public var badges: [ChannelBadge]
     public var audit: [ChannelAuditRow]
+    /// One Greenfield binding per channel (watch-only; the API key itself lives
+    /// in the Keychain under the reference the binding names).
+    public var btcpayBindings: [ChannelBTCPayBinding]
+    /// The bounded invoice mirror the poller maintains.
+    public var btcpayInvoices: [ChannelBTCPayInvoiceRow]
 
     public init(
         channels: [ChannelRecord] = [], videos: [ChannelVideoRecord] = [],
         subscribers: [ChannelSubscriberRecord] = [], receipts: [ChannelReceiptRecord] = [],
         earnings: [ChannelEarningsRow] = [], tasks: [ChannelComputeTask] = [],
         mirrors: [ChannelMirrorRecord] = [], announcements: [ChannelMirrorAnnouncement] = [],
-        badges: [ChannelBadge] = [], audit: [ChannelAuditRow] = []
+        badges: [ChannelBadge] = [], audit: [ChannelAuditRow] = [],
+        btcpayBindings: [ChannelBTCPayBinding] = [],
+        btcpayInvoices: [ChannelBTCPayInvoiceRow] = []
     ) {
         self.channels = channels
         self.videos = videos
@@ -852,6 +1143,29 @@ public struct ChannelLedgerState: Codable, Sendable, Equatable {
         self.announcements = announcements
         self.badges = badges
         self.audit = audit
+        self.btcpayBindings = btcpayBindings
+        self.btcpayInvoices = btcpayInvoices
+    }
+
+    /// Ledgers written before the BTCPay binding existed must keep decoding:
+    /// the two new arrays are read with `decodeIfPresent` while every original
+    /// field keeps its strict requirement. Encoding stays synthesized.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        channels = try container.decode([ChannelRecord].self, forKey: .channels)
+        videos = try container.decode([ChannelVideoRecord].self, forKey: .videos)
+        subscribers = try container.decode([ChannelSubscriberRecord].self, forKey: .subscribers)
+        receipts = try container.decode([ChannelReceiptRecord].self, forKey: .receipts)
+        earnings = try container.decode([ChannelEarningsRow].self, forKey: .earnings)
+        tasks = try container.decode([ChannelComputeTask].self, forKey: .tasks)
+        mirrors = try container.decode([ChannelMirrorRecord].self, forKey: .mirrors)
+        announcements = try container.decode([ChannelMirrorAnnouncement].self, forKey: .announcements)
+        badges = try container.decode([ChannelBadge].self, forKey: .badges)
+        audit = try container.decode([ChannelAuditRow].self, forKey: .audit)
+        btcpayBindings = try container.decodeIfPresent(
+            [ChannelBTCPayBinding].self, forKey: .btcpayBindings) ?? []
+        btcpayInvoices = try container.decodeIfPresent(
+            [ChannelBTCPayInvoiceRow].self, forKey: .btcpayInvoices) ?? []
     }
 }
 
@@ -870,6 +1184,7 @@ public struct ChannelChannelCard: Codable, Sendable, Equatable {
     public var videoCount: Int
     public var subscriberCount: Int
     public var openTaskCount: Int
+    public var computeTipping: Bool = false
     public var createdAt: String
 }
 
@@ -967,6 +1282,7 @@ public struct ChannelOwnerSnapshot: Codable, Sendable, Equatable {
     public var earnings: [ChannelEarningsCard]
     public var tasks: [ChannelTaskCard]
     public var mirrors: [ChannelMirrorCard]
+    public var btcpay: [ChannelBTCPayCard]
     public var eligibility: ChannelComputeEligibility
     public var totals: ChannelSnapshotTotals
 
@@ -975,6 +1291,7 @@ public struct ChannelOwnerSnapshot: Codable, Sendable, Equatable {
         channels: [ChannelChannelCard] = [], videos: [ChannelVideoCard] = [],
         subscribers: [ChannelSubscriberCard] = [], earnings: [ChannelEarningsCard] = [],
         tasks: [ChannelTaskCard] = [], mirrors: [ChannelMirrorCard] = [],
+        btcpay: [ChannelBTCPayCard] = [],
         eligibility: ChannelComputeEligibility = ChannelComputeEligibility(),
         totals: ChannelSnapshotTotals = ChannelSnapshotTotals(
             channels: 0, videos: 0, bytes: 0, subscribers: 0, openTasks: 0, sats: 0, tips: 0)
@@ -987,6 +1304,7 @@ public struct ChannelOwnerSnapshot: Codable, Sendable, Equatable {
         self.earnings = earnings
         self.tasks = tasks
         self.mirrors = mirrors
+        self.btcpay = btcpay
         self.eligibility = eligibility
         self.totals = totals
     }
@@ -1028,6 +1346,7 @@ public struct ChannelControlRequest: Codable, Sendable, Equatable {
     public var endpoints: [String]?
     public var segmentsDigest: String?
     public var expiresAt: String?
+    public var enabled: Bool?
 
     public init(verb: String) {
         self.verb = verb
@@ -1139,6 +1458,12 @@ public struct ChannelSegmentAsset: Sendable, Equatable {
 /// video is already signed and local.
 public protocol ChannelUpdateSink: Sendable {
     func deliverChannelUpdate(_ frame: ChannelUpdateFrame, channel: ChannelRecord) async
+    func deliverChannelKeyGrant(_ grant: ChannelKeyGrant) async
+}
+
+public extension ChannelUpdateSink {
+    /// Sinks that only carry publications ignore key grants.
+    func deliverChannelKeyGrant(_ grant: ChannelKeyGrant) async {}
 }
 
 // MARK: - Small shared helpers

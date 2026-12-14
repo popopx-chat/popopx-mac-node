@@ -190,6 +190,14 @@ actor ChannelStore {
         if state.mirrors.count > 64 {
             state.mirrors.removeFirst(state.mirrors.count - 64)
         }
+        if state.btcpayBindings.count > ChannelLimits.btcpayBindingRows {
+            state.btcpayBindings.removeFirst(
+                state.btcpayBindings.count - ChannelLimits.btcpayBindingRows)
+        }
+        if state.btcpayInvoices.count > ChannelLimits.btcpayInvoiceRows {
+            state.btcpayInvoices.removeFirst(
+                state.btcpayInvoices.count - ChannelLimits.btcpayInvoiceRows)
+        }
     }
 
     // MARK: Directories
