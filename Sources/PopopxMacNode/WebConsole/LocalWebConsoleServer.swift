@@ -102,6 +102,10 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
     case papInvalid(String)
     /// No first-run onboarding context is assembled in this build. 503.
     case onboardingUnavailable(String)
+    /// POPOPX Channels refused or failed. The channel service already
+    /// classifies each failure, so status and message come straight from it
+    /// (503/404/400/403/409/413/416/500).
+    case channels(ChannelFailure)
     /// No WebSocket endpoint exists on this server. Any `Upgrade` request is
     /// refused before a route runs; always 400 after admission and recorded in
     /// the console security audit log.
@@ -139,6 +143,7 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
         case .papRefused: return 403
         case .papInvalid: return 400
         case .onboardingUnavailable: return 503
+        case .channels(let failure): return failure.httpStatus
         case .addressNotLoopback, .portOutOfRange, .listenerFailed, .sendFailed,
              .connectionClosed, .writerClosed: return 500
         }
@@ -216,6 +221,8 @@ public enum WEBConsoleError: Error, Equatable, Sendable {
             return "PAP envelope refused (400): \(detail)"
         case .onboardingUnavailable(let detail):
             return "First-run onboarding unavailable (503): \(detail)"
+        case .channels(let failure):
+            return failure.description
         case .websocketUnsupported(let detail):
             return "No WebSocket endpoint on this console (400): \(detail). The node-owned channel is the SSE stream at \(ConsoleRoute.events)."
         case .sendFailed(let detail):
@@ -2432,6 +2439,124 @@ input:focus,select:focus,textarea:focus{
     <p class="field__note" data-i18n="bkExcludedNote"></p>
   </section>
 
+  <section class="panel" data-ppx-style="margin-top:12px">
+    <div class="panel__head">
+      <h3 data-i18n="chTitle"></h3>
+      <span class="tag" id="ch-badge">—</span>
+    </div>
+    <p class="panel__sub" data-i18n="chDesc"></p>
+    <div class="grid grid--stats" id="ch-stats"></div>
+    <p class="field__note" id="ch-warning" hidden></p>
+    <p class="field__note" data-i18n="chPrivacyNote"></p>
+    <div class="btn-row">
+      <button class="btn btn--ghost" id="ch-refresh" data-ppx-click="PPX.channelsList(true)" data-i18n="chRefresh"></button>
+    </div>
+    <hr class="hair">
+    <span class="field__label" data-i18n="chCreateTitle"></span>
+    <div class="field-row">
+      <label class="field">
+        <span class="field__label" data-i18n="chIdLabel"></span>
+        <input id="ch-id" type="text" dir="ltr" spellcheck="false" maxlength="40" placeholder="my-channel">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chNameLabel"></span>
+        <input id="ch-name" type="text" maxlength="120">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chAccessLabel"></span>
+        <select id="ch-access">
+          <option value="free" data-i18n="chAccessFree"></option>
+          <option value="members" data-i18n="chAccessMembers"></option>
+        </select>
+      </label>
+    </div>
+    <label class="field">
+      <span class="field__label" data-i18n="chDescLabel"></span>
+      <input id="ch-desc" type="text" maxlength="600">
+    </label>
+    <div class="btn-row">
+      <button class="btn btn--mini" id="ch-create" data-ppx-click="PPX.channelCreate()" data-i18n="chCreate"></button>
+    </div>
+    <div id="ch-channels"></div>
+    <hr class="hair">
+    <span class="field__label" data-i18n="chPublishTitle"></span>
+    <div class="field-row">
+      <label class="field">
+        <span class="field__label" data-i18n="chChannelLabel"></span>
+        <input id="ch-pub-channel" type="text" dir="ltr" spellcheck="false">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chInboxLabel"></span>
+        <input id="ch-pub-name" type="text" dir="ltr" spellcheck="false" placeholder="clip.mp4">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chVideoTitleLabel"></span>
+        <input id="ch-pub-title" type="text" maxlength="120">
+      </label>
+    </div>
+    <div class="btn-row">
+      <button class="btn btn--mini" id="ch-publish" data-ppx-click="PPX.channelPublish()" data-i18n="chPublish"></button>
+      <button class="btn btn--ghost" id="ch-inbox" data-ppx-click="PPX.channelPublishInbox()" data-i18n="chPublishInbox"></button>
+    </div>
+    <p class="field__note" data-i18n="chPublishHelp"></p>
+    <div id="ch-videos"></div>
+    <hr class="hair">
+    <span class="field__label" data-i18n="chSubsTitle"></span>
+    <div class="field-row">
+      <label class="field">
+        <span class="field__label" data-i18n="chSubscriberKeyLabel"></span>
+        <input id="ch-sub-key" type="text" dir="ltr" spellcheck="false">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chChannelLabel"></span>
+        <input id="ch-sub-channel" type="text" dir="ltr" spellcheck="false">
+      </label>
+      <button class="btn btn--tiny" data-ppx-click="PPX.channelApproveByKey()" data-i18n="chApprove"></button>
+      <button class="btn btn--tiny" data-ppx-click="PPX.channelRevokeByKey()" data-i18n="chRevoke"></button>
+    </div>
+    <div id="ch-subscribers"></div>
+    <hr class="hair">
+    <span class="field__label" data-i18n="chReceiptTitle"></span>
+    <div class="field-row">
+      <label class="field">
+        <span class="field__label" data-i18n="chChannelLabel"></span>
+        <input id="ch-rc-channel" type="text" dir="ltr" spellcheck="false">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chSubscriberKeyLabel"></span>
+        <input id="ch-rc-subscriber" type="text" dir="ltr" spellcheck="false">
+      </label>
+    </div>
+    <label class="field">
+      <span class="field__label" data-i18n="chReceiptLabel"></span>
+      <input id="ch-rc-token" type="text" dir="ltr" spellcheck="false" placeholder="popopx://btcpay?kind=receipt&amp;v=2&amp;…">
+    </label>
+    <div class="btn-row">
+      <button class="btn btn--mini" id="ch-redeem" data-ppx-click="PPX.channelReceipt()" data-i18n="chRedeem"></button>
+    </div>
+    <p class="field__note" id="ch-rc-note" hidden></p>
+    <p class="field__note" data-i18n="chSatsNote"></p>
+    <div id="ch-earnings"></div>
+    <hr class="hair">
+    <span class="field__label" data-i18n="chTasksTitle"></span>
+    <p class="field__note" data-i18n="chTasksHelp"></p>
+    <div id="ch-tasks"></div>
+    <hr class="hair">
+    <span class="field__label" data-i18n="chMirrorsTitle"></span>
+    <div class="field-row">
+      <label class="field">
+        <span class="field__label" data-i18n="chMirrorNodeLabel"></span>
+        <input id="ch-mirror-node" type="text" maxlength="80">
+      </label>
+      <label class="field">
+        <span class="field__label" data-i18n="chMirrorKeyLabel"></span>
+        <input id="ch-mirror-key" type="text" dir="ltr" spellcheck="false">
+      </label>
+      <button class="btn btn--tiny" data-ppx-click="PPX.channelTrustMirror()" data-i18n="chTrustMirror"></button>
+    </div>
+    <div id="ch-mirrors"></div>
+  </section>
+
   <div class="savebar">
     <div class="savebar__state">
       <span class="savebar__text" id="hv-save-text" data-i18n="saved"></span>
@@ -2651,7 +2776,19 @@ var ROUTE = {
   // The unified execution runtime's own surface: one read plus the console's
   // cancel path. Solo planning stays on the phone side; this page watches.
   runtimeStatus: "/api/runtime/status",
-  runtimeCancel: "/api/runtime/cancel"
+  runtimeCancel: "/api/runtime/cancel",
+  // POPOPX Channels: the owner read model plus the media surface. Media GETs
+  // carry the subscriber token as `st` and Range as a header; playlists stay
+  // public like the frame contract. Control, receipts and proofs are POSTs.
+  channels: "/api/channels",
+  channelControl: "/api/channels/control",
+  channelFeed: "/api/channels/feed",
+  channelLink: "/api/channels/link.png",
+  channelManifest: "/api/channels/manifest",
+  channelSegment: "/api/channels/segment",
+  channelCover: "/api/channels/cover",
+  channelReceipt: "/api/channels/receipt",
+  channelProof: "/api/channels/proof"
 };
 
 var LEVEL_GLYPH = { debug: "·", info: "›", notice: "•", success: "✓", warning: "!", error: "✕" };
@@ -2810,6 +2947,69 @@ var I18N = {
   bkColCreated: { zh: "创建于", en: "Created" },
   bkColActions: { zh: "操作", en: "Actions" },
   bkExcludedNote: { zh: "快照不含配对私钥、设备撤销名单、控制台令牌、助手数据库、引擎文件与 Mesh 密钥；恢复永远无法撤销一台设备的撤销。", en: "Snapshots exclude pairing keys, the device revocation list, the console token, the assistant database, engine files and mesh keys; a restore can never undo a revocation." },
+  chTitle: { zh: "去中心化私域视频频道", en: "Decentralised private video channels" },
+  chDesc: { zh: "本机转码切片、逐段 SHA-256、创作者 Ed25519 清单签名与订阅者专属内容密钥；视频文件与密钥只留在本机。", en: "Local transcode and segmentation, per-segment SHA-256, creator-signed Ed25519 manifests and per-subscriber content keys; video files and keys stay on this Mac." },
+  chPrivacyNote: { zh: "频道私钥与内容密钥只在保险库；清单、回执与链接都要先验签才收下；节点永远不托管资金。", en: "Channel keys and content keys live only in the vault; manifests, receipts and links are verified before they are stored; the node never custodies funds." },
+  chRefresh: { zh: "刷新频道", en: "Refresh channels" },
+  chCreateTitle: { zh: "新建频道", en: "Create a channel" },
+  chIdLabel: { zh: "频道 ID（3–40 位小写）", en: "Channel id (3–40 lowercase)" },
+  chNameLabel: { zh: "频道名称", en: "Channel name" },
+  chAccessLabel: { zh: "默认访问", en: "Default access" },
+  chAccessFree: { zh: "公开", en: "Free" },
+  chAccessMembers: { zh: "会员", en: "Members" },
+  chDescLabel: { zh: "简介", en: "Description" },
+  chCreate: { zh: "创建频道", en: "Create channel" },
+  chPublishTitle: { zh: "从收件箱发布", en: "Publish from the inbox" },
+  chChannelLabel: { zh: "频道", en: "Channel" },
+  chInboxLabel: { zh: "收件箱文件名", en: "Inbox file name" },
+  chVideoTitleLabel: { zh: "视频标题", en: "Video title" },
+  chPublish: { zh: "发布该文件", en: "Publish file" },
+  chPublishInbox: { zh: "发布整个收件箱", en: "Publish whole inbox" },
+  chPublishHelp: { zh: "文件须放进该频道的收件箱目录；转码、切片、加密与签名全部在本机完成后才会归档。", en: "The file must sit in that channel's inbox; transcode, segmentation, encryption and signing all finish locally before it is archived." },
+  chSubsTitle: { zh: "订阅者", en: "Subscribers" },
+  chSubscriberKeyLabel: { zh: "订阅者 Ed25519 公钥", en: "Subscriber Ed25519 public key" },
+  chApprove: { zh: "批准", en: "Approve" },
+  chRevoke: { zh: "撤销", en: "Revoke" },
+  chReceiptTitle: { zh: "兑换 BTCPay v2 回执", en: "Redeem a BTCPay v2 receipt" },
+  chReceiptLabel: { zh: "回执 token 或 JSON", en: "Receipt token or JSON" },
+  chRedeem: { zh: "兑换 token", en: "Redeem token" },
+  chSatsNote: { zh: "记账行的 sats 恒为 0：款项在 BTCPay 直接结算，本机只记录签名回执与到期时间。", en: "Earnings rows keep sats at 0: money settles in BTCPay directly; this node records the signed receipt and its term only." },
+  chTasksTitle: { zh: "算力打赏任务", en: "Compute tasks" },
+  chTasksHelp: { zh: "领取者把输出的 SHA-256 连同工作方签名提交到 /api/channels/proof；验证通过后写入徽章或会员天数。", en: "Claimants submit their output SHA-256 with a worker signature to /api/channels/proof; badges or reward days are recorded after verification." },
+  chMirrorsTitle: { zh: "镜像集群", en: "Mirror swarm" },
+  chMirrorNodeLabel: { zh: "镜像名称", en: "Mirror name" },
+  chMirrorKeyLabel: { zh: "镜像 Ed25519 公钥", en: "Mirror Ed25519 public key" },
+  chTrustMirror: { zh: "信任镜像", en: "Trust mirror" },
+  chStatChannels: { zh: "频道", en: "Channels" },
+  chStatVideos: { zh: "视频", en: "Videos" },
+  chStatSubscribers: { zh: "订阅者", en: "Subscribers" },
+  chStatBytes: { zh: "密文体积", en: "Ciphertext size" },
+  chStatOpenTasks: { zh: "开放任务", en: "Open tasks" },
+  chStatTips: { zh: "打赏", en: "Tips" },
+  chUnavailable: { zh: "本节点未装配频道服务", en: "The channel service is not assembled on this node" },
+  chError: { zh: "频道请求失败", en: "The channel request failed" },
+  chEmpty: { zh: "还没有频道", en: "No channels yet" },
+  chNoVideos: { zh: "还没有视频", en: "No videos yet" },
+  chNoSubs: { zh: "还没有订阅者", en: "No subscribers yet" },
+  chNoEarnings: { zh: "还没有回执记账", en: "No receipt rows yet" },
+  chNoTasks: { zh: "还没有算力任务", en: "No compute tasks yet" },
+  chNoMirrors: { zh: "还没有受信镜像", en: "No trusted mirrors yet" },
+  chCreated: { zh: "频道已创建", en: "Channel created" },
+  chLinkMinted: { zh: "订阅链接已生成（7 天有效）", en: "Subscription link minted (valid for 7 days)" },
+  chLinkCopy: { zh: "复制链接", en: "Copy link" },
+  chQR: { zh: "二维码", en: "QR code" },
+  chQRFailed: { zh: "二维码不可用", en: "The QR is not available" },
+  chPublished: { zh: "已发布", en: "Published" },
+  chPublishFailed: { zh: "发布失败", en: "The publish failed" },
+  chSubActed: { zh: "订阅者状态已更新", en: "Subscriber updated" },
+  chSubActFailed: { zh: "订阅者操作失败", en: "The subscriber action failed" },
+  chRedeemed: { zh: "回执已兑换", en: "Receipt redeemed" },
+  chReceiptFailed: { zh: "回执被拒绝", en: "The receipt was refused" },
+  chMemberUntil: { zh: "会员至", en: "Member until" },
+  chKind: { zh: "类型", en: "Kind" },
+  chEnvelopes: { zh: "密钥信封", en: "Key envelopes" },
+  chMirrorTrusted: { zh: "已信任镜像", en: "Mirror trusted" },
+  chLinkTitle: { zh: "订阅链接与二维码", en: "Subscription link & QR" },
   mtTitle: { zh: "运行指标（只读计数）", en: "Runtime metrics (read-only counters)" },
   mtDesc: { zh: "任务、工作流与引擎回执的真实累计计数，加上每 60 秒一条的审批与调度队列采样；数字只存在本机。", en: "Real cumulative counts from tasks, workflows and engine receipts, plus one approval and queue-depth sample every 60 seconds; the numbers stay on this Mac." },
   mtRefresh: { zh: "刷新指标", en: "Refresh metrics" },
@@ -4332,6 +4532,13 @@ var S = {
   bkPendingVerify: "",
   bkPendingRestore: "",
   bkPendingErase: "",
+  chLoading: false,
+  chSnapshot: null,
+  chError: null,
+  chLinkFor: "",
+  chLink: "",
+  chQRFor: "",
+  chQRUrl: "",
   gauge: null,
   drillResult: null,
   booted: false
@@ -6594,6 +6801,332 @@ function backupErase(button) {
   if (!backupArm("bkPendingErase", name)) { return; }
   S.bkPendingErase = "";
   backupSend("erase", name, "bkErased");
+}
+
+/* --------------------------------------------------- POPOPX Channels */
+/* Everything below reads the node's owner snapshot; the page never counts
+   channels itself. Mutations post exactly one control verb, and the node's
+   typed refusal (400/403/404/409/413/416/503) is what the toast repeats. */
+function chData() { return S.chSnapshot || {}; }
+function chShort(text) {
+  var value = String(text || "");
+  return value.length > 24 ? value.slice(0, 21) + "…" : value;
+}
+function chInput(id) {
+  var node = el(id);
+  return node ? String(node.value || "").trim() : "";
+}
+function chMintLink(channel) {
+  return api(ROUTE.channelControl, { method: "POST", json: { verb: "link", channel: channel } });
+}
+function channelSend(fields, okKey) {
+  return api(ROUTE.channelControl, { method: "POST", json: fields }).then(function (report) {
+    toast("ok", t(okKey) + (report && report.detail ? " · " + String(report.detail) : ""));
+    fetchChannels(true);
+    return report;
+  }).catch(function (error) {
+    fail("chError", error);
+    return null;
+  });
+}
+function renderChannelsPanel() {
+  var stats = el("ch-stats");
+  var badge = el("ch-badge");
+  var warning = el("ch-warning");
+  if (!stats) { return; }
+  if (warning) { warning.hidden = true; warning.textContent = ""; }
+  if (S.chLoading && !S.chSnapshot) {
+    skeleton("ch-stats", 2, 14);
+    if (badge) { badge.textContent = t("loadingShort"); badge.className = "tag tag--off"; }
+    return;
+  }
+  clear(stats);
+  var snap = chData();
+  var totals = snap.totals || {};
+  if (badge) {
+    badge.textContent = snap.available === false ? "—" : fmt(totals.channels, 0);
+    badge.className = "tag " + (snap.available === false ? "tag--off" : "tag--ok");
+  }
+  if (warning) {
+    if (snap.available === false) { warning.hidden = false; warning.textContent = t("chUnavailable"); }
+    else if (snap.warning) { warning.hidden = false; warning.textContent = String(snap.warning); }
+    else if (S.chError) { warning.hidden = false; warning.textContent = String(S.chError); }
+  }
+  stats.appendChild(statCard("chStatChannels", fmt(totals.channels, 0), null, false, true));
+  stats.appendChild(statCard("chStatVideos", fmt(totals.videos, 0), null, false, true));
+  stats.appendChild(statCard("chStatSubscribers", fmt(totals.subscribers, 0), null, false, true));
+  stats.appendChild(statCard("chStatBytes", bytes(totals.bytes), null, true, true));
+  stats.appendChild(statCard("chStatOpenTasks", fmt(totals.openTasks, 0), null, false, true));
+  stats.appendChild(statCard("chStatTips", fmt(totals.tips, 0), null, false, true));
+  var channels = snap.channels || [];
+  var channelSlot = el("ch-channels");
+  if (channelSlot) {
+    clear(channelSlot);
+    if (!channels.length) { channelSlot.appendChild(emptyState("chEmpty")); }
+    channels.forEach(function (card) {
+      var id = String(card.id || "");
+      channelSlot.appendChild(h("div", { cls: "list__row" }, [
+        h("span", { cls: "mono", text: id }),
+        h("strong", { text: String(card.title || id) }),
+        h("span", { cls: "tag", text: card.access === "members" ? t("chAccessMembers") : t("chAccessFree") }),
+        h("span", { cls: "mono mute", text: chShort(card.fingerprint) }),
+        h("span", { cls: "mute", text: t("chStatVideos") + " " + fmt(card.videoCount, 0)
+          + " · " + t("chStatSubscribers") + " " + fmt(card.subscriberCount, 0)
+          + " · " + t("chStatOpenTasks") + " " + fmt(card.openTaskCount, 0)
+          + (card.payoutKind ? " · " + String(card.payoutKind) : "") }),
+        h("button", {
+          cls: "btn btn--tiny", text: t("chLinkCopy"),
+          "data-ch": id, onclick: "PPX.channelLink(this)"
+        }),
+        h("button", {
+          cls: "btn btn--tiny", text: t("chQR"),
+          "data-ch": id, onclick: "PPX.channelQR(this)"
+        }),
+        h("button", {
+          cls: "btn btn--tiny",
+          text: card.access === "members" ? t("chAccessFree") : t("chAccessMembers"),
+          "data-ch": id, "data-access": String(card.access || ""),
+          onclick: "PPX.channelAccess(this)"
+        })
+      ]));
+      if (S.chLinkFor === id && (S.chLink || (S.chQRFor === id && S.chQRUrl))) {
+        var block = h("div", { cls: "stack" });
+        if (S.chLink) {
+          block.appendChild(h("span", { cls: "mono", text: t("chLinkTitle") }));
+          block.appendChild(h("div", { cls: "mono", text: String(S.chLink) }));
+        }
+        if (S.chQRFor === id && S.chQRUrl) {
+          block.appendChild(h("img", { src: String(S.chQRUrl), alt: t("chQR"), width: "320", height: "320" }));
+        }
+        channelSlot.appendChild(block);
+      }
+    });
+  }
+  var videos = snap.videos || [];
+  var videoSlot = el("ch-videos");
+  if (videoSlot) {
+    clear(videoSlot);
+    if (!videos.length) { videoSlot.appendChild(emptyState("chNoVideos")); }
+    videos.forEach(function (video) {
+      videoSlot.appendChild(h("div", { cls: "list__row" }, [
+        h("strong", { text: String(video.title || video.id || "") }),
+        h("span", { cls: "mono mute", text: String(video.channel || "") + " / " + String(video.id || "") }),
+        h("span", { cls: "tag", text: video.access === "members" ? t("chAccessMembers") : t("chAccessFree") }),
+        h("span", { cls: "mono mute", text: dur(Number(video.durationMs || 0) / 1000)
+          + " · " + fmt(video.segmentCount, 0) + " · " + bytes(video.totalBytes) }),
+        h("span", { cls: "mono mute", text: chShort(video.merkleRoot) })
+      ]));
+    });
+  }
+  var subscribers = snap.subscribers || [];
+  var subSlot = el("ch-subscribers");
+  if (subSlot) {
+    clear(subSlot);
+    if (!subscribers.length) { subSlot.appendChild(emptyState("chNoSubs")); }
+    subscribers.forEach(function (sub) {
+      var revoked = sub.status === "revoked";
+      subSlot.appendChild(h("div", { cls: "list__row" }, [
+        h("span", { cls: "mono", text: String(sub.channel || "") }),
+        h("strong", { text: String(sub.displayName || chShort(sub.fingerprint)) }),
+        h("span", { cls: "tag" + (sub.status === "active" ? " tag--ok" : revoked ? " tag--bad" : " tag--off"), text: String(sub.status || "") }),
+        h("span", { cls: "mono mute", text: sub.paidUntil ? t("chMemberUntil") + " " + String(sub.paidUntil) : String(sub.fingerprint || "") }),
+        h("button", {
+          cls: "btn btn--tiny", text: t("chApprove"),
+          "data-ch": String(sub.channel || ""), "data-key": String(sub.publicKey || ""),
+          onclick: "PPX.channelApprove(this)"
+        }),
+        h("button", {
+          cls: "btn btn--tiny", text: t("chRevoke"),
+          "data-ch": String(sub.channel || ""), "data-key": String(sub.publicKey || ""),
+          onclick: "PPX.channelRevoke(this)"
+        })
+      ]));
+    });
+  }
+  var earnings = snap.earnings || [];
+  var earnSlot = el("ch-earnings");
+  if (earnSlot) {
+    clear(earnSlot);
+    if (!earnings.length) { earnSlot.appendChild(emptyState("chNoEarnings")); }
+    earnings.forEach(function (row) {
+      earnSlot.appendChild(h("div", { cls: "list__row" }, [
+        h("span", { cls: "mono mute", text: stampOf(dateOf(row.at)) }),
+        h("span", { cls: "mono", text: String(row.channel || "") }),
+        h("span", { text: String(row.kind || "") }),
+        h("span", { cls: "mono mute", text: String(row.sku || "") + (row.quantity > 1 ? " ×" + String(row.quantity) : "") }),
+        h("span", { cls: "mute", text: String(row.note || "") })
+      ]));
+    });
+  }
+  var tasks = snap.tasks || [];
+  var taskSlot = el("ch-tasks");
+  if (taskSlot) {
+    clear(taskSlot);
+    if (!tasks.length) { taskSlot.appendChild(emptyState("chNoTasks")); }
+    tasks.forEach(function (task) {
+      taskSlot.appendChild(h("div", { cls: "list__row" }, [
+        h("span", { cls: "mono", text: String(task.task || "") }),
+        h("span", { text: String(task.kind || "") }),
+        h("span", { cls: "tag" + (task.status === "open" ? " tag--off" : " tag--ok"), text: String(task.status || "") }),
+        h("span", { cls: "mute", text: String(task.reward || "") + (task.rewardDays ? " · " + String(task.rewardDays) : "") }),
+        h("span", { cls: "mono mute", text: String(task.deadline || "") }),
+        h("span", { cls: "mute", text: task.rejection ? String(task.rejection) : (task.outputSha256 ? chShort(task.outputSha256) : "") })
+      ]));
+    });
+  }
+  var mirrors = snap.mirrors || [];
+  var mirrorSlot = el("ch-mirrors");
+  if (mirrorSlot) {
+    clear(mirrorSlot);
+    if (!mirrors.length) { mirrorSlot.appendChild(emptyState("chNoMirrors")); }
+    mirrors.forEach(function (mirror) {
+      mirrorSlot.appendChild(h("div", { cls: "list__row" }, [
+        h("strong", { text: String(mirror.displayName || mirror.node || "") }),
+        h("span", { cls: "mono mute", text: String(mirror.node || "") }),
+        h("span", { cls: "mute", text: String(mirror.announcements || 0) }),
+        h("span", { cls: "mono mute", text: mirror.lastSeenAt ? String(mirror.lastSeenAt) : "—" })
+      ]));
+    });
+  }
+}
+function fetchChannels(force) {
+  if (S.chLoading) { return Promise.resolve(S.chSnapshot); }
+  if (!force && S.chSnapshot) { renderChannelsPanel(); return Promise.resolve(S.chSnapshot); }
+  S.chLoading = true;
+  S.chError = null;
+  renderChannelsPanel();
+  return api(ROUTE.channels, { method: "GET" }).then(function (snapshot) {
+    S.chLoading = false;
+    S.chSnapshot = snapshot || null;
+    renderChannelsPanel();
+    return S.chSnapshot;
+  }).catch(function (error) {
+    S.chLoading = false;
+    S.chError = error && error.message ? String(error.message) : String(error);
+    renderChannelsPanel();
+  });
+}
+function channelCreate() {
+  var id = chInput("ch-id");
+  if (!id) { toast("warn", t("chError")); return; }
+  channelSend({
+    verb: "create_channel",
+    channel: id,
+    title: chInput("ch-name") || id,
+    detail: chInput("ch-desc") || undefined,
+    access: chInput("ch-access") || "free"
+  }, "chCreated");
+}
+function channelPublish() {
+  var channel = chInput("ch-pub-channel");
+  var name = chInput("ch-pub-name");
+  if (!channel || !name) { toast("warn", t("chPublishFailed")); return; }
+  channelSend({
+    verb: "publish",
+    channel: channel,
+    name: name,
+    title: chInput("ch-pub-title") || undefined
+  }, "chPublished");
+}
+function channelPublishInbox() {
+  var channel = chInput("ch-pub-channel");
+  if (!channel) { toast("warn", t("chPublishFailed")); return; }
+  channelSend({ verb: "publish_inbox", channel: channel }, "chPublished");
+}
+function channelLink(button) {
+  var id = String((button && button.getAttribute("data-ch")) || "");
+  if (!id) { return; }
+  chMintLink(id).then(function (report) {
+    var link = report && report.link ? String(report.link) : "";
+    if (!link) { toast("warn", t("chError")); return; }
+    S.chLinkFor = id;
+    S.chLink = link;
+    copyText(link);
+    toast("ok", t("chLinkMinted"));
+    renderChannelsPanel();
+  }).catch(function (error) { fail("chError", error); });
+}
+function channelQR(button) {
+  var id = String((button && button.getAttribute("data-ch")) || "");
+  if (!id) { return; }
+  var ready = (S.chLinkFor === id && S.chLink)
+    ? Promise.resolve(S.chLink)
+    : chMintLink(id).then(function (report) { return report && report.link ? String(report.link) : ""; });
+  ready.then(function (link) {
+    if (!link) { toast("err", t("chQRFailed")); return null; }
+    S.chLinkFor = id;
+    S.chLink = link;
+    var params = new URLSearchParams();
+    params.set("link", link);
+    params.set("size", "320");
+    if (TOKEN) { params.set("t", TOKEN); }
+    return fetch(ROUTE.channelLink + "?" + params.toString(), { cache: "no-store" }).then(function (response) {
+      if (!response.ok) { throw new Error(String(response.status)); }
+      return response.blob();
+    }).then(function (blob) {
+      if (S.chQRUrl) { URL.revokeObjectURL(S.chQRUrl); }
+      S.chQRUrl = URL.createObjectURL(blob);
+      S.chQRFor = id;
+      renderChannelsPanel();
+    });
+  }).catch(function (error) {
+    toast("err", t("chQRFailed") + " · " + (error && error.message ? String(error.message) : String(error)));
+  });
+}
+function channelAccess(button) {
+  var channel = String((button && button.getAttribute("data-ch")) || "");
+  var access = String((button && button.getAttribute("data-access")) || "");
+  if (!channel) { return; }
+  channelSend({
+    verb: "set_access",
+    channel: channel,
+    access: access === "members" ? "free" : "members"
+  }, "chSubActed");
+}
+function channelApprove(button) { chSubAction(button, "approve_subscriber"); }
+function channelRevoke(button) { chSubAction(button, "revoke_subscriber"); }
+function chSubAction(button, verb) {
+  var channel = String((button && button.getAttribute("data-ch")) || "");
+  var key = String((button && button.getAttribute("data-key")) || "");
+  if (!channel || !key) { toast("warn", t("chSubActFailed")); return; }
+  channelSend({ verb: verb, channel: channel, publicKey: key }, "chSubActed");
+}
+function channelApproveByKey() { chSubByKey("approve_subscriber"); }
+function channelRevokeByKey() { chSubByKey("revoke_subscriber"); }
+function chSubByKey(verb) {
+  var channel = chInput("ch-sub-channel");
+  var key = chInput("ch-sub-key");
+  if (!channel || !key) { toast("warn", t("chSubActFailed")); return; }
+  channelSend({ verb: verb, channel: channel, publicKey: key }, "chSubActed");
+}
+function channelReceipt() { chReceipt(); }
+function chReceipt() {
+  var channel = chInput("ch-rc-channel");
+  var subscriber = chInput("ch-rc-subscriber");
+  var receipt = chInput("ch-rc-token");
+  if (!channel || !subscriber || !receipt) { toast("warn", t("chReceiptFailed")); return; }
+  api(ROUTE.channelReceipt, { method: "POST", json: {
+    channel: channel, subscriber: subscriber, receipt: receipt
+  } }).then(function (outcome) {
+    var note = el("ch-rc-note");
+    var parts = [
+      t("chRedeemed"),
+      t("chKind") + " · " + String(outcome && outcome.kind ? outcome.kind : ""),
+      t("chMemberUntil") + " · " + String(outcome && outcome.memberUntil ? outcome.memberUntil : "—"),
+      t("chEnvelopes") + " · " + fmt(outcome && outcome.envelopes ? outcome.envelopes.length : 0, 0)
+    ];
+    if (note) { note.hidden = false; note.textContent = parts.join("  ·  "); }
+    toast("ok", t("chRedeemed"));
+    fetchChannels(true);
+  }).catch(function (error) { fail("chReceiptFailed", error); });
+}
+function channelTrustMirror() {
+  var key = chInput("ch-mirror-key");
+  if (!key) { toast("warn", t("chError")); return; }
+  var fields = { verb: "trust_mirror", publicKey: key };
+  var name = chInput("ch-mirror-node");
+  if (name) { fields.displayName = name; }
+  channelSend(fields, "chMirrorTrusted");
 }
 
 /* ------------------------------------------------------- settings document */
@@ -11548,7 +12081,7 @@ var PPX = {
     renderAll();
     if (number === 1) { obStartPoll(); } else { obStopPoll(); }
     if (number === 3) { fetchEngineHistory(true); fetchWorkflows(true); fetchKnowledge(true); fetchMetrics(true); }
-    if (number === 5) { hvPoll(); fetchNotifications(true); fetchBackupSnapshots(true); rtStartPoll(); suStartPoll(); }
+    if (number === 5) { hvPoll(); fetchNotifications(true); fetchBackupSnapshots(true); fetchChannels(true); rtStartPoll(); suStartPoll(); }
   },
   retry: function () {
     if (S.esTimer) { window.clearTimeout(S.esTimer); S.esTimer = null; }
@@ -11595,6 +12128,19 @@ var PPX = {
   backupVerify: backupVerify,
   backupRestore: backupRestore,
   backupErase: backupErase,
+  channelsList: function (force) { fetchChannels(force === true); },
+  channelCreate: channelCreate,
+  channelPublish: channelPublish,
+  channelPublishInbox: channelPublishInbox,
+  channelLink: channelLink,
+  channelQR: channelQR,
+  channelAccess: channelAccess,
+  channelApprove: channelApprove,
+  channelRevoke: channelRevoke,
+  channelApproveByKey: channelApproveByKey,
+  channelRevokeByKey: channelRevokeByKey,
+  channelReceipt: channelReceipt,
+  channelTrustMirror: channelTrustMirror,
   workflowRun: function (button) {
     workflowVerb("run", { workflowId: String((button && button.getAttribute("data-wf")) || "") }, "wfRun");
   },
@@ -12915,6 +13461,141 @@ public actor LocalWebConsoleServer {
             }
             return response(asset.png, type: "image/png", status: 200, length: asset.png.count)
 
+        case ConsoleRoute.channelsSnapshot:
+            // GET: the owner panel's whole read model. A facade without the
+            // channel service answers `available: false`; the card renders
+            // 「未装配」 instead of an invented channel.
+            return try json(await facade.channelsSnapshot())
+
+        case ConsoleRoute.channelControl:
+            // Owner verbs. The service validates then writes; the typed
+            // `ChannelFailure` class carries the HTTP class (400/403/404/409/
+            // 413/500/503).
+            let body: ChannelControlRequest = try decode(ChannelControlRequest.self, from: request)
+            switch await facade.channelControl(body) {
+            case let .success(report):
+                return try json(report)
+            case let .failure(failure):
+                throw WEBConsoleError.channels(failure)
+            }
+
+        case ConsoleRoute.channelFeed:
+            // GET: signed update frames, oldest first.
+            let channel = Self.channelQuery(request, "channel")
+            switch await facade.channelFeed(channel: channel) {
+            case let .success(frames):
+                return try json(frames)
+            case let .failure(failure):
+                throw WEBConsoleError.channels(failure)
+            }
+
+        case ConsoleRoute.channelLinkQR:
+            // GET: the subscription link drawn as a PNG. `link` is the exact
+            // `popopx://channel…` string the control answer returned; a body
+            // the Ed25519 signature does not cover answers 404, never a QR.
+            let link = (request.queryValue("link") ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !link.isEmpty, link.count <= 2_048 else {
+                throw WEBConsoleError.channels(.invalid("the link parameter must be a channel link"))
+            }
+            let size = Self.clampedPixelSize(request.queryValue("size"))
+            guard let asset = await facade.channelLinkQR(link: link, pixelSize: size) else {
+                throw WEBConsoleError.channels(.notFound("the link does not verify as a channel link"))
+            }
+            return response(asset.png, type: "image/png", status: 200, length: asset.png.count)
+
+        case ConsoleRoute.channelManifest:
+            // GET: the signed manifest plus live mirror hints.
+            let channel = Self.channelQuery(request, "channel")
+            let video = Self.channelQuery(request, "video")
+            switch await facade.channelCoordination(channel: channel, video: video) {
+            case let .success(coordination):
+                return try json(coordination)
+            case let .failure(failure):
+                throw WEBConsoleError.channels(failure)
+            }
+
+        case ConsoleRoute.channelSegment:
+            // GET: ciphertext bytes. Playlists are public; init and media
+            // segments need the subscriber token as `st`. `Range` answers 206
+            // with `Content-Range`; an unsatisfiable range answers 416 with
+            // `Content-Range: bytes */*` so a resumable mirror can retry.
+            let channel = Self.channelQuery(request, "channel")
+            let video = Self.channelQuery(request, "video")
+            let name = Self.channelQuery(request, "name")
+            let segment: ChannelSegmentAsset
+            switch await facade.channelSegment(
+                channel: channel, video: video, name: name,
+                rangeHeader: request.header("Range"), token: request.queryValue("st")
+            ) {
+            case let .success(asset):
+                segment = asset
+            case let .failure(failure):
+                if case let .range(detail) = failure {
+                    let body = NodeJSON.encodeLine(WEBErrorBody(error: detail, status: 416))
+                        ?? Data("{}".utf8)
+                    return response(body, type: "application/json; charset=utf-8", status: 416,
+                                    extraHeaders: [
+                                        ("Accept-Ranges", "bytes"),
+                                        ("Content-Range", "bytes */*")
+                                    ])
+                }
+                throw WEBConsoleError.channels(failure)
+            }
+            if segment.isPartial, let lower = segment.rangeLower, let upper = segment.rangeUpper {
+                return response(segment.data, type: segment.contentType, status: 206,
+                                extraHeaders: [
+                                    ("Accept-Ranges", "bytes"),
+                                    ("Content-Range", "bytes \(lower)-\(upper)/\(segment.totalBytes)")
+                                ])
+            }
+            return response(segment.data, type: segment.contentType, status: 200,
+                            extraHeaders: [("Accept-Ranges", "bytes")])
+
+        case ConsoleRoute.channelCover:
+            // GET: the signed cover JPEG. The ledger hash is re-checked before
+            // the bytes leave, so a swapped file answers 500, not an image.
+            let channel = Self.channelQuery(request, "channel")
+            let video = Self.channelQuery(request, "video")
+            switch await facade.channelCover(channel: channel, video: video) {
+            case let .success(asset):
+                return response(asset.data, type: "image/jpeg", status: 200)
+            case let .failure(failure):
+                throw WEBConsoleError.channels(failure)
+            }
+
+        case ConsoleRoute.channelReceipt:
+            // POST: redeems one BTCPay v2 channel receipt. The v2 canonical
+            // bytes and P-256 verifier are the locked contract; the answer
+            // carries the signed membership term and envelopes, never money.
+            let body: WEBChannelReceiptRequest = try decode(WEBChannelReceiptRequest.self, from: request)
+            let channel = body.channel.trimmingCharacters(in: .whitespacesAndNewlines)
+            let subscriber = body.subscriber.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !channel.isEmpty, !subscriber.isEmpty, !body.receipt.isEmpty else {
+                throw WEBConsoleError.channels(.invalid(
+                    "channel, subscriber and receipt are required"))
+            }
+            switch await facade.channelReceipt(
+                body.receipt, channel: channel, subscriberKey: subscriber
+            ) {
+            case let .success(outcome):
+                return try json(outcome)
+            case let .failure(failure):
+                throw WEBConsoleError.channels(failure)
+            }
+
+        case ConsoleRoute.channelProof:
+            // POST: one Proof-of-Compute submission. The task, worker and
+            // output hash are verified inside the service against the open
+            // task; a mismatch is a typed refusal.
+            let body: ChannelProofRequest = try decode(ChannelProofRequest.self, from: request)
+            switch await facade.channelProof(body) {
+            case let .success(outcome):
+                return try json(outcome)
+            case let .failure(failure):
+                throw WEBConsoleError.channels(failure)
+            }
+
         case ConsoleRoute.privacyAuthorize:
             // The one console-only privacy route: it raises the TCC dialog, which no
             // tool path may do. The reply is the state macOS settled on, plus the
@@ -13964,6 +14645,12 @@ public actor LocalWebConsoleServer {
             // The first-run card and its QR are cached reads; completing the
             // first run stays a POST-only owner action.
             ConsoleRoute.onboardingStatus, ConsoleRoute.onboardingQR,
+            // POPOPX Channels: the owner snapshot, the signed feed, the link
+            // QR and the media reads are GETs; control, receipts and proofs
+            // stay POST-only because each writes channel state.
+            ConsoleRoute.channelsSnapshot, ConsoleRoute.channelFeed,
+            ConsoleRoute.channelLinkQR, ConsoleRoute.channelManifest,
+            ConsoleRoute.channelSegment, ConsoleRoute.channelCover,
             // The discovery card is the one capability read a navigation could legitimately
             // want, and it costs a cached answer. `/scan` stays POST-only: it waits.
             ConsoleRoute.discoveryCapabilities
@@ -13987,6 +14674,9 @@ public actor LocalWebConsoleServer {
             ConsoleRoute.runtimeStatus,
             ConsoleRoute.sparkleStatus,
             ConsoleRoute.onboardingStatus, ConsoleRoute.onboardingQR,
+            ConsoleRoute.channelsSnapshot, ConsoleRoute.channelFeed,
+            ConsoleRoute.channelLinkQR, ConsoleRoute.channelManifest,
+            ConsoleRoute.channelSegment, ConsoleRoute.channelCover,
             ConsoleRoute.discoveryCapabilities
         ]
         if path.hasPrefix(ConsoleRoute.toolPrefix) { return "POST" }
@@ -14123,6 +14813,15 @@ public actor LocalWebConsoleServer {
         return min(max(value, 128), 2048)
     }
 
+    /// One required channel query parameter, whitespace-trimmed. The id
+    /// grammar is the service's job (it refuses `[A-Za-z0-9_-]{1,64}` with a
+    /// typed 400); this only refuses an absent or empty value.
+    static func channelQuery(_ request: WEBHTTPRequest, _ name: String) -> String {
+        let value = (request.queryValue(name) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return value
+    }
+
     /// `/api/snapshot/` and `/api/snapshot` are the same route. Trailing slashes
     /// are the only rewrite: dot segments cannot match a literal, and there is no
     /// filesystem behind any of these strings.
@@ -14141,12 +14840,15 @@ public actor LocalWebConsoleServer {
         case 302: return "Found"
         case 400: return "Bad Request"
         case 401: return "Unauthorized"
+        case 403: return "Forbidden"
         case 404: return "Not Found"
         case 405: return "Method Not Allowed"
         case 408: return "Request Timeout"
+        case 409: return "Conflict"
         case 411: return "Length Required"
         case 413: return "Content Too Large"
         case 414: return "URI Too Long"
+        case 416: return "Range Not Satisfiable"
         case 429: return "Too Many Requests"
         case 500: return "Internal Server Error"
         case 501: return "Not Implemented"
@@ -14314,6 +15016,16 @@ public actor LocalWebConsoleServer {
     /// `POST /api/runtime/solo` — the natural-language plan. The planner and
     /// the pipeline validate it; the route only carries it.
     struct WEBRuntimeSoloRequest: Codable { let plan: String }
+
+    /// `POST /api/channels/receipt` — the channel, the subscriber's Ed25519
+    /// public key (as typed at follow time) and the v2 receipt token or JSON
+    /// document. The receipt text is handed to the verifier verbatim and never
+    /// echoed; the answer carries the term and envelopes only.
+    struct WEBChannelReceiptRequest: Codable {
+        let channel: String
+        let subscriber: String
+        let receipt: String
+    }
 
     /// `POST /api/godseye/control` — one card action. The verb is checked against
     /// the bridge's own list here and again inside `control`, so an unknown action

@@ -303,8 +303,13 @@ final class MacNodeContractTests: XCTestCase {
         // surface adds four (`/api/update/sparkle/status` GET; `check`,
         // `policy` and `force` POST-only, console-only), and the first-run
         // onboarding adds two readable GETs (`/api/onboarding/status`,
-        // `/api/onboarding/qr.png`).
-        XCTAssertEqual(routes.count, 74)
+        // `/api/onboarding/qr.png`), and POPOPX Channels adds nine: six reads
+        // (`/api/channels`, `/api/channels/feed`, `/api/channels/link.png`,
+        // `/api/channels/manifest`, `/api/channels/segment`,
+        // `/api/channels/cover`) and three POST-only writes
+        // (`/api/channels/control`, `/api/channels/receipt`,
+        // `/api/channels/proof`).
+        XCTAssertEqual(routes.count, 83)
         for route in routes {
             XCTAssertTrue(route.hasPrefix("/"), route)
             XCTAssertFalse(route.contains(".."), route)

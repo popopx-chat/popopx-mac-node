@@ -346,6 +346,11 @@ public actor NodeConsole: NodeConsoleFacade {
     private var externalIM: ExternalIMBridge?
     private let imGateState = ExternalIMDenialState()
     private let imSecrets: any HubSecretStoring = HubSecrets.makeStore()
+    /// POPOPX Channels: the local-first channel host. One instance owns the
+    /// store, keys and transcoder; the console routes and the publish sink
+    /// read exactly this instance. Built at `start()`; until then the channel
+    /// routes answer `.unavailable` (503) rather than inventing a channel.
+    private var channels: ChannelService?
     /// The sentinel's webhook signing secret store. `start()` migrates a
     /// plaintext `sentinel.webhookSecret` here and blanks the document only
     /// after the store write has been read back; a bare run keeps the document
@@ -443,6 +448,7 @@ public actor NodeConsole: NodeConsoleFacade {
         await configurePAP()
         await configureGovernance(from: current)
         await configureExternalIM(from: current)
+        await configureChannels()
         await configureWatchdog()
         if let bridge = signaling as? MacNodePopopxBridge {
             await bridge.setInboundFileHandler { [weak self] url in
@@ -2339,6 +2345,177 @@ public actor NodeConsole: NodeConsoleFacade {
                 "delivered": .bool(delivered)
             ]
         )
+    }
+
+    // MARK: POPOPX Channels
+
+    /// One `ChannelService` for the whole process. The publish sink forwards a
+    /// freshly signed update frame to the paired phone on the `channels`
+    /// service — delivery is best-effort by contract: the video is already
+    /// signed and stored before the sink runs, so a lost frame never loses it.
+    private func configureChannels() async {
+        guard channels == nil else { return }
+        let nodeID = nodeReference.isEmpty ? "local" : nodeReference
+        channels = ChannelService(
+            sink: ChannelPhoneSink { [weak self] frame, channel in
+                await self?.deliverChannelUpdate(frame, channel: channel)
+            },
+            nodeID: nodeID
+        )
+        await hub.publish(
+            .system,
+            "POPOPX 频道服务已装配 / POPOPX Channels assembled",
+            level: .notice,
+            payload: ["nodeID": .string(nodeID)]
+        )
+    }
+
+    /// The phone-side card for one published video. The light frame travels
+    /// verbatim in `frame`; its fields are re-encoded, never copied by hand.
+    private func deliverChannelUpdate(_ frame: ChannelUpdateFrame, channel: ChannelRecord) async {
+        let result = CommandResult(
+            engine: .creatorPaywallHub,
+            ok: true,
+            deterministic: true,
+            headline: "频道更新 · \(channel.title)",
+            body: [
+                "频道 / channel: \(channel.id)",
+                "视频 / video: \(frame.video)",
+                "标题 / title: \(frame.title)",
+                "时长 / duration ms: \(frame.durationMs)",
+                "访问 / access: \(frame.access)",
+                "清单 / manifest sha256: \(frame.manifestSha256)"
+            ].joined(separator: "\n"),
+            metrics: [
+                "frame": Self.decodedJSON(Self.encodedJSON(frame)),
+                "channel": .string(channel.id),
+                "video": .string(frame.video),
+                "access": .string(frame.access)
+            ],
+            cardLabel: "POPOPX 频道更新 / Channel update"
+        )
+        record(result)
+        let delivered = await signaling.deliver(result, to: "channels")
+        await hub.publish(
+            .system,
+            delivered
+                ? "频道更新已转给手机 / channel update delivered"
+                : "频道更新待回传 / channel update queued in outbox",
+            level: .notice,
+            payload: [
+                "channel": .string(channel.id),
+                "video": .string(frame.video),
+                "delivered": .bool(delivered)
+            ]
+        )
+    }
+
+    // MARK: NodeConsoleFacade — POPOPX Channels
+
+    /// Every channel answer below comes from the one service assembled at
+    /// start(). A facade without it answers `.unavailable` (503); the snapshot
+    /// says `available: false` rather than listing invented channels.
+    public func channelsSnapshot() async -> ChannelOwnerSnapshot {
+        guard let channels else { return ChannelOwnerSnapshot() }
+        return await channels.snapshot()
+    }
+
+    public func channelControl(_ request: ChannelControlRequest) async -> Result<ChannelControlReport, ChannelFailure> {
+        guard let channels else {
+            return .failure(.unavailable("本节点未装配频道服务 / no channel service is assembled"))
+        }
+        do {
+            return .success(try await channels.control(request))
+        } catch {
+            return .failure(Self.channelFailure(error))
+        }
+    }
+
+    public func channelFeed(channel: String) async -> Result<[ChannelUpdateFrame], ChannelFailure> {
+        guard let channels else {
+            return .failure(.unavailable("本节点未装配频道服务 / no channel service is assembled"))
+        }
+        do {
+            return .success(try await channels.feed(channel: channel))
+        } catch {
+            return .failure(Self.channelFailure(error))
+        }
+    }
+
+    public func channelLinkQR(link: String, pixelSize: Int) async -> QRAsset? {
+        guard let channels else { return nil }
+        return await channels.linkQR(link: link, pixelSize: pixelSize)
+    }
+
+    public func channelCoordination(channel: String, video: String) async -> Result<ChannelCoordination, ChannelFailure> {
+        guard let channels else {
+            return .failure(.unavailable("本节点未装配频道服务 / no channel service is assembled"))
+        }
+        do {
+            return .success(try await channels.coordination(channel: channel, video: video))
+        } catch {
+            return .failure(Self.channelFailure(error))
+        }
+    }
+
+    public func channelSegment(channel: String, video: String, name: String,
+                               rangeHeader: String?, token: String?) async -> Result<ChannelSegmentAsset, ChannelFailure> {
+        guard let channels else {
+            return .failure(.unavailable("本节点未装配频道服务 / no channel service is assembled"))
+        }
+        do {
+            return .success(try await channels.segment(
+                channel: channel, video: video, name: name,
+                rangeHeader: rangeHeader, token: token
+            ))
+        } catch {
+            return .failure(Self.channelFailure(error))
+        }
+    }
+
+    public func channelCover(channel: String, video: String) async -> Result<ChannelSegmentAsset, ChannelFailure> {
+        guard let channels else {
+            return .failure(.unavailable("本节点未装配频道服务 / no channel service is assembled"))
+        }
+        do {
+            return .success(try await channels.cover(channel: channel, video: video))
+        } catch {
+            return .failure(Self.channelFailure(error))
+        }
+    }
+
+    public func channelReceipt(_ text: String, channel: String,
+                               subscriberKey: String) async -> Result<ChannelReceiptOutcome, ChannelFailure> {
+        guard let channels else {
+            return .failure(.unavailable("本节点未装配频道服务 / no channel service is assembled"))
+        }
+        do {
+            return .success(try await channels.redeemReceipt(
+                text, channel: channel, subscriberKey: subscriberKey
+            ))
+        } catch {
+            return .failure(Self.channelFailure(error))
+        }
+    }
+
+    public func channelProof(_ proof: ChannelProofRequest) async -> Result<ChannelProofOutcome, ChannelFailure> {
+        guard let channels else {
+            return .failure(.unavailable("本节点未装配频道服务 / no channel service is assembled"))
+        }
+        do {
+            return .success(try await channels.submitProof(proof))
+        } catch {
+            return .failure(Self.channelFailure(error))
+        }
+    }
+
+    /// `ChannelFailure` already carries its class and status; anything else a
+    /// throw could carry is this node's own failure, answered as `.failed`.
+    /// Paths never cross this boundary — the taxonomy's description is
+    /// path-free by construction.
+    static func channelFailure(_ error: Error) -> ChannelFailure {
+        if let failure = error as? ChannelFailure { return failure }
+        return .failed("\(error)")
     }
 
     /// The outbound approval card. It names the platform, conversation and exact
@@ -7096,6 +7273,23 @@ final class NodeModel: ObservableObject {
             }
             source.resume()
         }
+    }
+}
+
+// MARK: - POPOPX Channels sink
+
+/// The app's sink for signed channel update frames. It carries a closure
+/// rather than the actor so the channel library never learns about the
+/// console, the signalling layer or the hub.
+struct ChannelPhoneSink: ChannelUpdateSink {
+    let forward: @Sendable (ChannelUpdateFrame, ChannelRecord) async -> Void
+
+    init(_ forward: @escaping @Sendable (ChannelUpdateFrame, ChannelRecord) async -> Void) {
+        self.forward = forward
+    }
+
+    func deliverChannelUpdate(_ frame: ChannelUpdateFrame, channel: ChannelRecord) async {
+        await forward(frame, channel)
     }
 }
 

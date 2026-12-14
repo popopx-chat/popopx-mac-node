@@ -1,0 +1,1612 @@
+//
+//  ChannelService.swift
+//  PopopxMacNode — POPOPX Channels: the one actor the console talks to.
+//
+//  Everything here is local-first. A publication is transcoded, sealed with a
+//  per-video content key, hashed into a Merkle root, signed with the channel's
+//  Ed25519 key and only then renamed into place; the ledger row is written
+//  after the bytes exist. Subscribers hold their own keys: the node never sees
+//  a follower's private key and only ships content keys inside envelopes the
+//  follower can open alone. No error raised here carries a filesystem path.
+//
+
+import Foundation
+import CryptoKit
+
+public actor ChannelService {
+    private let store: ChannelStore
+    private let transcoder: ChannelTranscoder
+    private let sink: (any ChannelUpdateSink)?
+    private let nodeID: String
+    private let verifyWorkspace: URL
+    private let now: @Sendable () -> Date
+
+    public init(
+        root: URL = AppPaths.channels,
+        ledgerURL: URL = AppPaths.channelLedgerFile,
+        keyDirectory: URL = AppPaths.channelKeyDirectory,
+        contentKeyDirectory: URL = AppPaths.channelContentKeyDirectory,
+        segmentSeconds: Double = 4,
+        sink: (any ChannelUpdateSink)? = nil,
+        nodeID: String = "local",
+        verifyWorkspace: URL = AppPaths.sandboxes,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.store = ChannelStore(
+            root: root, ledgerURL: ledgerURL, keyDirectory: keyDirectory,
+            contentKeyDirectory: contentKeyDirectory
+        )
+        self.transcoder = ChannelTranscoder(segmentSeconds: segmentSeconds)
+        self.sink = sink
+        self.nodeID = nodeID
+        self.verifyWorkspace = verifyWorkspace
+        self.now = now
+    }
+
+    // MARK: - Snapshot
+
+    public func snapshot() async -> ChannelOwnerSnapshot {
+        let state = await store.current()
+        let warning = await store.warning
+        let readOnly = await store.readOnly
+        let at = now()
+        let channelCards = state.channels.map { channel in
+            ChannelChannelCard(
+                id: channel.id, title: channel.title, description: channel.description,
+                access: channel.access, publicKey: channel.publicKey,
+                fingerprint: channel.fingerprint,
+                payoutKind: channel.payout?.kind.rawValue,
+                payoutAddress: channel.payout?.address,
+                receiptIssuerCount: channel.receiptIssuers.count,
+                videoCount: state.videos.filter { $0.channel == channel.id }.count,
+                subscriberCount: state.subscribers.filter { $0.channel == channel.id }.count,
+                openTaskCount: state.tasks.filter { $0.channel == channel.id && $0.status == "open" }.count,
+                createdAt: channel.createdAt
+            )
+        }
+        let videoCards = state.videos.sorted { $0.createdAt > $1.createdAt }.map { video in
+            ChannelVideoCard(
+                id: video.id, channel: video.channel, title: video.title,
+                access: video.access, durationMs: video.durationMs,
+                createdAt: video.createdAt, segmentCount: video.segmentCount,
+                totalBytes: video.totalBytes, merkleRoot: video.merkleRoot,
+                manifestSha256: video.manifestSha256, coverSha256: video.coverSha256,
+                sourceName: video.sourceName
+            )
+        }
+        let subscriberCards = state.subscribers.sorted { $0.joinedAt > $1.joinedAt }.map { subscriber in
+            ChannelSubscriberCard(
+                channel: subscriber.channel, fingerprint: subscriber.fingerprint,
+                publicKey: subscriber.publicKey,
+                displayName: subscriber.displayName, status: subscriber.status,
+                paidUntil: subscriber.paidUntil,
+                joinedAt: subscriber.joinedAt, lastSeenAt: subscriber.lastSeenAt
+            )
+        }
+        let earningsCards = state.earnings.reversed().prefix(200).map { row in
+            ChannelEarningsCard(
+                channel: row.channel, kind: row.kind, sku: row.sku, sats: row.sats,
+                quantity: row.quantity, txFingerprint: row.txFingerprint,
+                subjectFingerprint: row.subjectFingerprint, at: row.at, note: row.note
+            )
+        }
+        let taskCards = state.tasks.sorted { $0.issuedAt > $1.issuedAt }.prefix(100).map { task in
+            ChannelTaskCard(
+                task: task.task, channel: task.channel, kind: task.kind.rawValue,
+                video: task.video, status: task.status, reward: task.reward,
+                rewardDays: task.rewardDays, deadline: task.deadline,
+                workerFingerprint: task.worker.map { MeshCrypto.fingerprint(publicKeyBase64URL: $0) },
+                outputSha256: task.outputSha256, issuedAt: task.issuedAt,
+                rejection: task.rejection
+            )
+        }
+        let mirrorCards = state.mirrors.map { mirror in
+            let seen = state.announcements
+                .filter { $0.mirror == mirror.node && (Date.ppxFromISO8601($0.expiresAt) ?? .distantPast) > at }
+                .map(\.issuedAt).max()
+            return ChannelMirrorCard(
+                node: mirror.node, displayName: mirror.displayName,
+                fingerprint: MeshCrypto.fingerprint(publicKeyBase64URL: mirror.publicKey),
+                addedAt: mirror.addedAt,
+                announcements: state.announcements.filter { $0.mirror == mirror.node }.count,
+                lastSeenAt: seen
+            )
+        }
+        let totals = ChannelSnapshotTotals(
+            channels: state.channels.count,
+            videos: state.videos.count,
+            bytes: state.videos.reduce(0) { $0 + $1.totalBytes },
+            subscribers: state.subscribers.count,
+            openTasks: state.tasks.filter { $0.status == "open" }.count,
+            sats: state.earnings.reduce(0) { $0 + $1.sats },
+            tips: state.earnings.filter { $0.kind == "tip" }.count
+        )
+        return ChannelOwnerSnapshot(
+            available: true,
+            warning: warning ?? (readOnly ? "the channels ledger is read-only; writes are blocked" : nil),
+            channels: channelCards, videos: videoCards, subscribers: subscriberCards,
+            earnings: earningsCards, tasks: taskCards, mirrors: mirrorCards,
+            eligibility: ChannelComputeEligibility(), totals: totals
+        )
+    }
+
+    // MARK: - Control surface
+
+    public func control(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        switch request.verb {
+        case "create_channel":
+            return try await createChannel(request)
+        case "set_access":
+            return try await setAccess(request)
+        case "set_payout":
+            return try await setPayout(request)
+        case "set_receipt_issuer":
+            return try await setReceiptIssuer(request)
+        case "link":
+            return try await makeChannelLink(request)
+        case "subscribe":
+            return try await follow(request)
+        case "approve_subscriber":
+            return try await approveSubscriber(request)
+        case "revoke_subscriber":
+            return try await revokeSubscriber(request)
+        case "renew_token":
+            return try await renewToken(request)
+        case "publish":
+            guard let channelID = request.channel, let inboxName = request.name else {
+                throw ChannelFailure.invalid("publish needs channel and name (an inbox file)")
+            }
+            return try await publish(
+                channelID: channelID, inboxName: inboxName,
+                requestedVideo: request.video, requestedTitle: request.title,
+                accessOverride: request.access, renditionOverride: nil
+            )
+        case "publish_inbox":
+            guard let channelID = request.channel else {
+                throw ChannelFailure.invalid("publish_inbox needs channel")
+            }
+            return try await publishInbox(channelID: channelID)
+        case "trust_mirror":
+            return try await trustMirror(request)
+        case "announce_mirror":
+            return try await ingestMirrorAnnouncement(request)
+        case "publish_task":
+            return try await publishTask(request)
+        default:
+            throw ChannelFailure.invalid("unknown channel verb: \(request.verb)")
+        }
+    }
+
+    private func createChannel(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        let id = (request.channel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ChannelSlug.isValid(id) else {
+            throw ChannelFailure.invalid("a channel id is 3–40 lowercase letters, digits or dashes")
+        }
+        let title = Self.cleanText(request.title, limit: 120) ?? id
+        let description = Self.cleanText(request.detail, limit: 600) ?? ""
+        let access = try Self.accessValue(request.access)
+        let at = now()
+        let key = try await store.signingKey(id)
+        let publicKey = MeshCrypto.base64URL(key.publicKey.rawRepresentation)
+        let fingerprint = MeshCrypto.fingerprint(publicKeyBase64URL: publicKey)
+        let state = await store.current()
+        guard state.channels.count < ChannelLimits.maximumChannels else {
+            throw ChannelFailure.tooLarge("this node already hosts the maximum number of channels")
+        }
+        guard !state.channels.contains(where: { $0.id == id }) else {
+            throw ChannelFailure.conflict("a channel with that id already exists")
+        }
+        try await store.ensureChannelLayout(id)
+        try await store.update { state in
+            guard !state.channels.contains(where: { $0.id == id }) else {
+                throw ChannelFailure.conflict("a channel with that id already exists")
+            }
+            state.channels.append(ChannelRecord(
+                id: id, title: title, description: description, access: access,
+                publicKey: publicKey, fingerprint: fingerprint,
+                createdAt: at.ppxISO8601, updatedAt: at.ppxISO8601
+            ))
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: id, action: "create_channel", outcome: "ok",
+                subjectFingerprint: fingerprint
+            ))
+        }
+        return ChannelControlReport(ok: true, verb: request.verb,
+                                    detail: "channel created; its signing key never leaves the vault",
+                                    channel: id, subject: fingerprint)
+    }
+
+    private func setAccess(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel else {
+            throw ChannelFailure.invalid("set_access needs channel")
+        }
+        let access = try Self.accessValue(request.access)
+        let at = now()
+        let state = await store.current()
+        _ = try Self.channel(channelID, in: state)
+        try await store.update { state in
+            guard let index = state.channels.firstIndex(where: { $0.id == channelID }) else {
+                throw ChannelFailure.notFound("no channel named \(channelID)")
+            }
+            state.channels[index].access = access
+            state.channels[index].updatedAt = at.ppxISO8601
+            state.audit.append(ChannelAuditRow(at: at.ppxISO8601, channel: channelID,
+                                               action: "set_access", outcome: access))
+        }
+        return ChannelControlReport(ok: true, verb: request.verb,
+                                    detail: "default access is now \(access)",
+                                    channel: channelID, status: access)
+    }
+
+    private func setPayout(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel, let kindText = request.kind,
+              let kind = ChannelPayoutKind(rawValue: kindText.lowercased()),
+              let address = Self.cleanText(request.address, limit: 200) else {
+            throw ChannelFailure.invalid("set_payout needs channel, kind and address")
+        }
+        if let reason = ChannelCrypto.validatePayout(kind: kind, address: address) {
+            throw ChannelFailure.invalid(reason)
+        }
+        let label = Self.cleanText(request.label, limit: 80) ?? ""
+        let at = now()
+        let state = await store.current()
+        let channel = try Self.channel(channelID, in: state)
+        let key = try await store.signingKey(channelID)
+        guard MeshCrypto.base64URL(key.publicKey.rawRepresentation) == channel.publicKey else {
+            throw ChannelFailure.refused("the channel key file no longer matches the ledger")
+        }
+        let body = ChannelCrypto.payoutSigningBody(
+            channel: channelID, kind: kind.rawValue, address: address,
+            label: label, updatedAt: at.ppxISO8601
+        )
+        let signature = try MeshCrypto.sign(body: body, key: key)
+        let payout = ChannelPayoutRecord(kind: kind, address: address, label: label,
+                                         updatedAt: at.ppxISO8601, signature: signature)
+        try await store.update { state in
+            guard let index = state.channels.firstIndex(where: { $0.id == channelID }) else {
+                throw ChannelFailure.notFound("no channel named \(channelID)")
+            }
+            state.channels[index].payout = payout
+            state.channels[index].updatedAt = at.ppxISO8601
+            state.audit.append(ChannelAuditRow(at: at.ppxISO8601, channel: channelID,
+                                               action: "set_payout", outcome: kind.rawValue))
+        }
+        return ChannelControlReport(ok: true, verb: request.verb,
+                                    detail: "payout signed into every future manifest; the node never pays",
+                                    channel: channelID, status: kind.rawValue)
+    }
+
+    private func setReceiptIssuer(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel, let issuer = request.issuer else {
+            throw ChannelFailure.invalid("set_receipt_issuer needs channel and issuer")
+        }
+        guard let data = MeshCrypto.base64URLDecode(issuer), data.count == 65,
+              (try? P256.Signing.PublicKey(x963Representation: data)) != nil else {
+            throw ChannelFailure.invalid("a receipt issuer key is an uncompressed P-256 public key")
+        }
+        let remove = (request.detail ?? "").lowercased() == "remove"
+        let at = now()
+        let state = await store.current()
+        _ = try Self.channel(channelID, in: state)
+        try await store.update { state in
+            guard let index = state.channels.firstIndex(where: { $0.id == channelID }) else {
+                throw ChannelFailure.notFound("no channel named \(channelID)")
+            }
+            if remove {
+                state.channels[index].receiptIssuers.removeAll { $0 == issuer }
+            } else if !state.channels[index].receiptIssuers.contains(issuer) {
+                guard state.channels[index].receiptIssuers.count < 8 else {
+                    throw ChannelFailure.tooLarge("at most eight receipt issuer keys per channel")
+                }
+                state.channels[index].receiptIssuers.append(issuer)
+            }
+            state.channels[index].updatedAt = at.ppxISO8601
+            state.audit.append(ChannelAuditRow(at: at.ppxISO8601, channel: channelID,
+                                               action: remove ? "remove_receipt_issuer" : "add_receipt_issuer",
+                                               outcome: "ok"))
+        }
+        return ChannelControlReport(ok: true, verb: request.verb,
+                                    detail: remove ? "issuer key removed" : "issuer key pinned",
+                                    channel: channelID)
+    }
+
+    private func makeChannelLink(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel else {
+            throw ChannelFailure.invalid("link needs channel")
+        }
+        let state = await store.current()
+        let channel = try Self.channel(channelID, in: state)
+        let key = try await store.signingKey(channelID)
+        guard MeshCrypto.base64URL(key.publicKey.rawRepresentation) == channel.publicKey else {
+            throw ChannelFailure.refused("the channel key file no longer matches the ledger")
+        }
+        let at = now()
+        let payload = ChannelLinkPayload(
+            channel: channelID, node: nodeID, publicKey: channel.publicKey,
+            nonce: MeshCrypto.randomToken(12),
+            expiresAt: at.addingTimeInterval(7 * 24 * 60 * 60).ppxISO8601,
+            access: channel.access
+        )
+        let link = try ChannelCrypto.makeLink(payload: payload, signingKey: key)
+        return ChannelControlReport(ok: true, verb: request.verb,
+                                    detail: "subscription link minted; it expires in seven days",
+                                    channel: channelID, link: link, status: channel.access)
+    }
+
+    private func follow(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel, let link = request.link,
+              let displayName = Self.cleanText(request.displayName, limit: 80),
+              let signingKeyText = request.signingKey, let sealingKeyText = request.sealingKey,
+              let nonce = request.nonce, let issuedAt = request.issuedAt,
+              let signature = request.signature else {
+            throw ChannelFailure.invalid("subscribe needs channel, link and the follower's signed request")
+        }
+        let at = now()
+        let state = await store.current()
+        let channel = try Self.channel(channelID, in: state)
+        guard let payload = ChannelCrypto.verifyLink(link) else {
+            throw ChannelFailure.refused("the subscription link signature does not verify")
+        }
+        guard payload.channel == channelID, payload.publicKey == channel.publicKey else {
+            throw ChannelFailure.refused("the link is for a different channel or key")
+        }
+        guard let expires = Date.ppxFromISO8601(payload.expiresAt), expires > at else {
+            throw ChannelFailure.refused("the subscription link has expired")
+        }
+        guard let issued = Date.ppxFromISO8601(issuedAt),
+              abs(issued.timeIntervalSince(at)) <= 600 else {
+            throw ChannelFailure.refused("the follow request is outside the ten-minute window")
+        }
+        guard nonce.count >= 8, nonce.count <= 200 else {
+            throw ChannelFailure.invalid("the follow nonce is malformed")
+        }
+        guard let signingData = MeshCrypto.base64URLDecode(signingKeyText), signingData.count == 32,
+              (try? Curve25519.Signing.PublicKey(rawRepresentation: signingData)) != nil else {
+            throw ChannelFailure.invalid("the follower signing key is not an Ed25519 public key")
+        }
+        guard let sealingData = MeshCrypto.base64URLDecode(sealingKeyText), sealingData.count == 32,
+              (try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: sealingData)) != nil else {
+            throw ChannelFailure.invalid("the follower sealing key is not an X25519 public key")
+        }
+        let followRequest = ChannelFollowRequest(
+            link: link, displayName: displayName, signingKey: signingKeyText,
+            sealingKey: sealingKeyText, nonce: nonce, issuedAt: issuedAt, signature: signature
+        )
+        guard ChannelCrypto.verify(body: ChannelCrypto.followSigningBody(followRequest),
+                                   signature: signature, publicKey: signingKeyText) else {
+            throw ChannelFailure.refused("the follow request signature does not verify")
+        }
+        let fingerprint = MeshCrypto.fingerprint(publicKeyBase64URL: signingKeyText)
+        var status = "active"
+        var existing = false
+        try await store.update { state in
+            if let index = state.subscribers.firstIndex(where: {
+                $0.channel == channelID && $0.publicKey == signingKeyText
+            }) {
+                guard state.subscribers[index].status != "revoked" else {
+                    throw ChannelFailure.refused("this follower was revoked by the owner")
+                }
+                existing = true
+                status = state.subscribers[index].status
+                state.subscribers[index].displayName = displayName
+                state.subscribers[index].sealingKey = sealingKeyText
+                state.subscribers[index].lastSeenAt = at.ppxISO8601
+            } else {
+                let count = state.subscribers.filter { $0.channel == channelID }.count
+                guard count < ChannelLimits.maximumSubscribersPerChannel else {
+                    throw ChannelFailure.tooLarge("this channel already holds the maximum number of subscribers")
+                }
+                status = channel.access == ChannelAccess.members.rawValue ? "pending" : "active"
+                state.subscribers.append(ChannelSubscriberRecord(
+                    channel: channelID, publicKey: signingKeyText, sealingKey: sealingKeyText,
+                    fingerprint: fingerprint, displayName: displayName, status: status,
+                    joinedAt: at.ppxISO8601, lastSeenAt: at.ppxISO8601
+                ))
+            }
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: channelID,
+                action: existing ? "resubscribe" : "subscribe", outcome: status,
+                subjectFingerprint: fingerprint
+            ))
+        }
+        guard let subscriber = (await store.current()).subscribers.first(where: {
+            $0.channel == channelID && $0.publicKey == signingKeyText
+        }) else {
+            throw ChannelFailure.failed("the subscriber record could not be read back")
+        }
+        var token: String?
+        var envelopes: [ChannelKeyEnvelope] = []
+        if subscriber.status == "active" {
+            let minted = try await mintToken(channel: channelID, subscriber: subscriber, at: at)
+            token = minted
+            envelopes = await sealedEnvelopes(for: channelID, subscriber: subscriber, at: at)
+        }
+        return ChannelControlReport(
+            ok: true, verb: request.verb,
+            detail: status == "active"
+                ? "subscribed; the access token lasts 24 hours"
+                : "subscription request recorded; the owner must approve it",
+            channel: channelID, token: token, status: status, subject: fingerprint,
+            issued: envelopes.count
+        )
+    }
+
+    private func approveSubscriber(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel, let publicKey = request.publicKey else {
+            throw ChannelFailure.invalid("approve_subscriber needs channel and publicKey")
+        }
+        let at = now()
+        let state = await store.current()
+        let channel = try Self.channel(channelID, in: state)
+        guard let subscriber = state.subscribers.first(where: {
+            $0.channel == channelID && $0.publicKey == publicKey
+        }) else {
+            throw ChannelFailure.notFound("no such subscriber")
+        }
+        guard subscriber.status != "revoked" else {
+            throw ChannelFailure.refused("a revoked subscriber must follow again")
+        }
+        var memberUntil: String?
+        try await store.update { state in
+            guard let index = state.subscribers.firstIndex(where: {
+                $0.channel == channelID && $0.publicKey == publicKey
+            }) else { throw ChannelFailure.notFound("no such subscriber") }
+            state.subscribers[index].status = "active"
+            if channel.access == ChannelAccess.members.rawValue {
+                let until = at.addingTimeInterval(ChannelLimits.membershipDaySeconds)
+                state.subscribers[index].paidUntil = until.ppxISO8601
+                memberUntil = until.ppxISO8601
+            }
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: channelID, action: "approve_subscriber",
+                outcome: "active", subjectFingerprint: subscriber.fingerprint
+            ))
+        }
+        guard let updated = (await store.current()).subscribers.first(where: {
+            $0.channel == channelID && $0.publicKey == publicKey
+        }) else {
+            throw ChannelFailure.failed("the subscriber record could not be read back")
+        }
+        let token = try await mintToken(channel: channelID, subscriber: updated, at: at)
+        let envelopes = await sealedEnvelopes(for: channelID, subscriber: updated, at: at)
+        return ChannelControlReport(
+            ok: true, verb: request.verb,
+            detail: memberUntil == nil
+                ? "subscriber approved"
+                : "subscriber approved with a complimentary 30-day membership",
+            channel: channelID, token: token, status: "active",
+            subject: subscriber.fingerprint, issued: envelopes.count
+        )
+    }
+
+    private func revokeSubscriber(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel, let publicKey = request.publicKey else {
+            throw ChannelFailure.invalid("revoke_subscriber needs channel and publicKey")
+        }
+        let at = now()
+        let state = await store.current()
+        _ = try Self.channel(channelID, in: state)
+        guard let subscriber = state.subscribers.first(where: {
+            $0.channel == channelID && $0.publicKey == publicKey
+        }) else {
+            throw ChannelFailure.notFound("no such subscriber")
+        }
+        try await store.update { state in
+            guard let index = state.subscribers.firstIndex(where: {
+                $0.channel == channelID && $0.publicKey == publicKey
+            }) else { throw ChannelFailure.notFound("no such subscriber") }
+            state.subscribers[index].status = "revoked"
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: channelID, action: "revoke_subscriber",
+                outcome: "revoked", subjectFingerprint: subscriber.fingerprint
+            ))
+        }
+        return ChannelControlReport(ok: true, verb: request.verb,
+                                    detail: "access tokens for this follower stop working immediately",
+                                    channel: channelID, status: "revoked",
+                                    subject: subscriber.fingerprint)
+    }
+
+    private func renewToken(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel, let publicKey = request.publicKey else {
+            throw ChannelFailure.invalid("renew_token needs channel and publicKey")
+        }
+        let at = now()
+        let state = await store.current()
+        _ = try Self.channel(channelID, in: state)
+        guard let subscriber = state.subscribers.first(where: {
+            $0.channel == channelID && $0.publicKey == publicKey
+        }) else {
+            throw ChannelFailure.notFound("no such subscriber")
+        }
+        guard subscriber.status == "active" else {
+            throw ChannelFailure.refused("only an active subscriber gets a token")
+        }
+        let token = try await mintToken(channel: channelID, subscriber: subscriber, at: at)
+        let envelopes = await sealedEnvelopes(for: channelID, subscriber: subscriber, at: at)
+        return ChannelControlReport(ok: true, verb: request.verb,
+                                    detail: "access token renewed",
+                                    channel: channelID, token: token,
+                                    status: subscriber.status,
+                                    subject: subscriber.fingerprint,
+                                    issued: envelopes.count)
+    }
+
+    // MARK: - Publication
+
+    private func publishInbox(channelID: String) async throws -> ChannelControlReport {
+        let state = await store.current()
+        _ = try Self.channel(channelID, in: state)
+        let files = await store.inboxFiles(channel: channelID)
+        guard !files.isEmpty else {
+            return ChannelControlReport(ok: true, verb: "publish_inbox",
+                                        detail: "the inbox holds no publishable video",
+                                        channel: channelID, issued: 0)
+        }
+        var published = 0
+        var firstFailure: String?
+        for url in files {
+            do {
+                _ = try await publish(
+                    channelID: channelID, inboxName: url.lastPathComponent,
+                    requestedVideo: nil, requestedTitle: nil,
+                    accessOverride: nil, renditionOverride: nil
+                )
+                published += 1
+            } catch {
+                if firstFailure == nil { firstFailure = Self.describe(error) }
+            }
+        }
+        if published == 0, let firstFailure {
+            throw ChannelFailure.failed("no inbox video could be published: \(firstFailure)")
+        }
+        return ChannelControlReport(
+            ok: true, verb: "publish_inbox",
+            detail: "published \(published) of \(files.count)"
+                + (firstFailure.map { "; first failure: \($0)" } ?? ""),
+            channel: channelID, issued: published
+        )
+    }
+
+    private func publish(
+        channelID: String,
+        inboxName: String,
+        requestedVideo: String?,
+        requestedTitle: String?,
+        accessOverride: String?,
+        renditionOverride: ChannelRenditionPlan?
+    ) async throws -> ChannelControlReport {
+        let at = now()
+        let state = await store.current()
+        let channel = try Self.channel(channelID, in: state)
+        guard state.videos.filter({ $0.channel == channelID }).count
+            < ChannelLimits.maximumVideosPerChannel else {
+            throw ChannelFailure.tooLarge("this channel already holds the maximum number of videos")
+        }
+        let access = try Self.accessValue(accessOverride ?? channel.access)
+        let stem = (inboxName as NSString).deletingPathExtension
+        let title = Self.cleanText(requestedTitle, limit: 160)
+            ?? Self.cleanText(stem, limit: 160) ?? "Untitled"
+        let videoID = try Self.videoID(requestedVideo, title: title)
+
+        let sourceURL = try await store.inboxFile(channel: channelID, name: inboxName)
+        let channelDirectory = await store.channelDirectory(channelID)
+        let videosDirectory = channelDirectory.appendingPathComponent("videos", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: videosDirectory, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        let partial = videosDirectory.appendingPathComponent(
+            ".partial-\(videoID)-\(MeshCrypto.randomToken(6))", isDirectory: true
+        )
+        let final = await store.videoDirectory(channel: channelID, video: videoID)
+        guard !FileManager.default.fileExists(atPath: final.path) else {
+            throw ChannelFailure.conflict("a video with that id already exists")
+        }
+        try FileManager.default.createDirectory(
+            at: partial, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+
+        var moved = false
+        do {
+            let output = try await transcode(
+                source: sourceURL, into: partial, channel: channel,
+                channelID: channelID, videoID: videoID, title: title, access: access,
+                at: at, override: renditionOverride
+            )
+            try await commit(
+                output: output, channel: channel, channelID: channelID, videoID: videoID,
+                title: title, access: access, sourceName: inboxName, at: at,
+                partial: partial, final: final, moved: &moved
+            )
+        } catch {
+            if moved {
+                try? FileManager.default.removeItem(at: final)
+            }
+            try? FileManager.default.removeItem(at: partial)
+            throw error
+        }
+        try? FileManager.default.removeItem(at: sourceURL)
+
+        guard let video = (await store.current()).videos.first(where: {
+            $0.channel == channelID && $0.id == videoID
+        }) else {
+            throw ChannelFailure.failed("the video row could not be read back")
+        }
+        let signingKey = try await store.signingKey(channelID)
+        var frame = ChannelUpdateFrame(
+            channel: channelID, video: videoID, title: title,
+            durationMs: video.durationMs, access: access,
+            coverSha256: video.coverSha256, manifestSha256: video.manifestSha256,
+            publishedAt: at.ppxISO8601, publisherKey: channel.publicKey, signature: ""
+        )
+        frame.signature = try MeshCrypto.sign(
+            body: ChannelCrypto.updateSigningBody(frame), key: signingKey
+        )
+        if let sink {
+            Task { await sink.deliverChannelUpdate(frame, channel: channel) }
+        }
+        return ChannelControlReport(
+            ok: true, verb: "publish",
+            detail: "published \(video.segmentCount) sealed segments; the manifest is signed",
+            channel: channelID, video: videoID,
+            manifestDigest: video.manifestSha256, merkleRoot: video.merkleRoot
+        )
+    }
+
+    private struct PreparedPublish {
+        var renditionRows: [ChannelRendition]
+        var merkleRoot: String
+        var coverRef: ChannelFileRef
+        var coverBytes: Int
+        var playlistBytes: Int
+        var segmentCount: Int
+        var segmentBytes: Int
+        var durationMs: Int
+    }
+
+    private func transcode(
+        source: URL, into partial: URL, channel: ChannelRecord,
+        channelID: String, videoID: String, title: String, access: String,
+        at: Date, override: ChannelRenditionPlan?
+    ) async throws -> PreparedPublish {
+        let output: ChannelTranscodeOutput
+        do {
+            output = try await transcoder.transcode(
+                sourceURL: source, into: partial, renditionOverride: override
+            )
+        } catch let failure as ChannelMediaError {
+            switch failure {
+            case let .unreadable(detail): throw ChannelFailure.invalid(detail)
+            case let .refused(detail): throw ChannelFailure.refused(detail)
+            case let .writer(detail): throw ChannelFailure.failed(detail)
+            }
+        } catch {
+            throw ChannelFailure.failed("the transcode step failed (\(Self.describe(error)))")
+        }
+        guard !output.renditions.isEmpty else {
+            throw ChannelFailure.failed("the transcode produced no renditions")
+        }
+        let coverData: Data
+        do {
+            guard let data = try await ChannelTranscoder.coverJPEG(sourceURL: source) else {
+                throw ChannelFailure.failed("a cover frame could not be rendered")
+            }
+            coverData = data
+        }
+        try coverData.write(to: partial.appendingPathComponent("cover.jpg"), options: [.atomic])
+        let coverRef = ChannelFileRef(
+            name: "cover.jpg", sha256: Digest.sha256Hex(coverData), bytes: coverData.count
+        )
+        let contentKey = try await store.contentKey(channel: channelID, video: videoID)
+        var renditionRows: [ChannelRendition] = []
+        var leaves: [String] = []
+        var segmentCount = 0
+        var segmentBytes = 0
+        var playlistBytes = 0
+        for rendition in output.renditions {
+            let plan = rendition.plan
+            let playlistData: Data
+            do {
+                playlistData = try Data(contentsOf: rendition.playlistURL)
+            } catch {
+                throw ChannelFailure.failed("a playlist could not be read back")
+            }
+            let initRef = try sealFile(
+                at: rendition.initURL, name: "\(plan.id)/init.mp4", contentKey: contentKey
+            )
+            var renditionLeaves: [String] = [initRef.sha256]
+            var segmentRows: [ChannelSegmentRef] = []
+            for segment in rendition.segments {
+                let ref = try sealFile(
+                    at: segment.url, name: "\(plan.id)/\(segment.name)", contentKey: contentKey
+                )
+                segmentRows.append(ChannelSegmentRef(
+                    name: ref.name, sha256: ref.sha256, bytes: ref.bytes,
+                    durationMs: segment.durationMs
+                ))
+                renditionLeaves.append(ref.sha256)
+                segmentBytes += ref.bytes
+            }
+            guard segmentRows.count <= ChannelLimits.maximumSegmentsPerVideo else {
+                throw ChannelFailure.tooLarge("a rendition produced too many segments")
+            }
+            leaves.append(contentsOf: renditionLeaves)
+            segmentCount += segmentRows.count
+            playlistBytes += playlistData.count
+            renditionRows.append(ChannelRendition(
+                id: plan.id, width: plan.width, height: plan.height,
+                bandwidth: plan.bandwidth, codecs: plan.codecs,
+                playlist: "\(plan.id)/media.m3u8",
+                playlistSha256: Digest.sha256Hex(playlistData),
+                init: ChannelFileRef(name: initRef.name, sha256: initRef.sha256,
+                                     bytes: initRef.bytes),
+                segments: segmentRows
+            ))
+        }
+        return PreparedPublish(
+            renditionRows: renditionRows,
+            merkleRoot: ChannelCrypto.merkleRoot(leaves: leaves),
+            coverRef: coverRef, coverBytes: coverData.count,
+            playlistBytes: playlistBytes, segmentCount: segmentCount,
+            segmentBytes: segmentBytes, durationMs: output.durationMs
+        )
+    }
+
+    private func commit(
+        output: PreparedPublish, channel: ChannelRecord, channelID: String,
+        videoID: String, title: String, access: String, sourceName: String,
+        at: Date, partial: URL, final: URL, moved: inout Bool
+    ) async throws {
+        let signingKey = try await store.signingKey(channelID)
+        guard MeshCrypto.base64URL(signingKey.publicKey.rawRepresentation) == channel.publicKey else {
+            throw ChannelFailure.refused("the channel key file no longer matches the ledger")
+        }
+        let contentKeyID = ChannelCrypto.contentKeyID(
+            try await store.contentKey(channel: channelID, video: videoID)
+        )
+        var manifest = ChannelManifest(
+            channel: channelID, video: videoID, title: title,
+            createdAt: at.ppxISO8601, durationMs: output.durationMs,
+            access: access, contentKeyId: contentKeyID, publisherKey: channel.publicKey,
+            cover: output.coverRef, renditions: output.renditionRows,
+            merkleRoot: output.merkleRoot, payout: channel.payout, signature: ""
+        )
+        manifest.signature = try MeshCrypto.sign(
+            body: ChannelCrypto.manifestSigningBody(manifest), key: signingKey
+        )
+        let manifestData: Data
+        do {
+            manifestData = try NodeJSON.encoder().encode(manifest)
+        } catch {
+            throw ChannelFailure.failed("the manifest could not be encoded")
+        }
+        let manifestSha = Digest.sha256Hex(manifestData)
+        do {
+            try manifestData.write(to: partial.appendingPathComponent("manifest.json"),
+                                   options: [.atomic])
+        } catch {
+            throw ChannelFailure.failed("the manifest could not be written")
+        }
+        let initBytes = output.renditionRows.reduce(0) { total, rendition in
+            total + rendition.`init`.bytes
+        }
+        let totalBytes = output.segmentBytes + output.coverBytes
+            + output.playlistBytes + initBytes
+        let record = ChannelVideoRecord(
+            id: videoID, channel: channelID, title: title, access: access,
+            durationMs: output.durationMs, createdAt: at.ppxISO8601,
+            manifestSha256: manifestSha, merkleRoot: output.merkleRoot,
+            contentKeyId: contentKeyID, coverSha256: output.coverRef.sha256,
+            segmentCount: output.segmentCount, totalBytes: totalBytes,
+            sourceName: sourceName
+        )
+        do {
+            try await store.update { state in
+                guard !state.videos.contains(where: {
+                    $0.channel == channelID && $0.id == videoID
+                }) else {
+                    throw ChannelFailure.conflict("a video with that id already exists")
+                }
+                guard state.videos.filter({ $0.channel == channelID }).count
+                    < ChannelLimits.maximumVideosPerChannel else {
+                    throw ChannelFailure.tooLarge("this channel already holds the maximum number of videos")
+                }
+                guard !FileManager.default.fileExists(atPath: final.path) else {
+                    throw ChannelFailure.conflict("a video with that id already exists")
+                }
+                do {
+                    try FileManager.default.moveItem(at: partial, to: final)
+                } catch {
+                    throw ChannelFailure.failed("the video directory could not be finalised")
+                }
+                moved = true
+                state.videos.append(record)
+                state.audit.append(ChannelAuditRow(
+                    at: at.ppxISO8601, channel: channelID, action: "publish",
+                    outcome: "ok", subjectFingerprint: channel.fingerprint
+                ))
+            }
+        } catch {
+            if moved {
+                try? FileManager.default.moveItem(at: final, to: partial)
+                moved = false
+            }
+            throw error
+        }
+    }
+
+    private func sealFile(at url: URL, name: String, contentKey: Data) throws -> ChannelFileRef {
+        let plain: Data
+        do {
+            plain = try Data(contentsOf: url)
+        } catch {
+            throw ChannelFailure.failed("a transcode output file could not be read")
+        }
+        let sealed = try ChannelCrypto.sealSegment(plain, contentKey: contentKey)
+        do {
+            try sealed.write(to: url, options: [.atomic])
+        } catch {
+            throw ChannelFailure.failed("a sealed segment could not be written")
+        }
+        return ChannelFileRef(name: name, sha256: Digest.sha256Hex(sealed), bytes: sealed.count)
+    }
+
+    // MARK: - Follower plane
+
+    public func feed(channel channelID: String) async throws -> [ChannelUpdateFrame] {
+        let state = await store.current()
+        let channel = try Self.channel(channelID, in: state)
+        let key = try await store.signingKey(channelID)
+        guard MeshCrypto.base64URL(key.publicKey.rawRepresentation) == channel.publicKey else {
+            throw ChannelFailure.refused("the channel key file no longer matches the ledger")
+        }
+        let videos = state.videos.filter { $0.channel == channelID }
+            .sorted { $0.createdAt < $1.createdAt }
+        return try videos.map { video in
+            var frame = ChannelUpdateFrame(
+                channel: channelID, video: video.id, title: video.title,
+                durationMs: video.durationMs, access: video.access,
+                coverSha256: video.coverSha256, manifestSha256: video.manifestSha256,
+                publishedAt: video.createdAt, publisherKey: channel.publicKey, signature: ""
+            )
+            frame.signature = try MeshCrypto.sign(
+                body: ChannelCrypto.updateSigningBody(frame), key: key
+            )
+            return frame
+        }
+    }
+
+    public func coordination(channel channelID: String, video videoID: String) async throws -> ChannelCoordination {
+        let state = await store.current()
+        _ = try Self.channel(channelID, in: state)
+        guard state.videos.contains(where: { $0.channel == channelID && $0.id == videoID }) else {
+            throw ChannelFailure.notFound("no such video")
+        }
+        let videoDirectory = await store.videoDirectory(channel: channelID, video: videoID)
+        guard let data = try? Data(contentsOf: videoDirectory.appendingPathComponent("manifest.json")),
+              let manifest = NodeJSON.decode(ChannelManifest.self, from: data) else {
+            throw ChannelFailure.notFound("the video manifest is unavailable")
+        }
+        let at = now()
+        var entries: [ChannelMirrorEntry] = []
+        var seen = Set<String>()
+        for announcement in state.announcements where
+            announcement.channel == channelID && announcement.video == videoID {
+            guard let expires = Date.ppxFromISO8601(announcement.expiresAt), expires > at,
+                  let endpoint = announcement.endpoints.first,
+                  seen.insert(announcement.mirror).inserted else { continue }
+            entries.append(ChannelMirrorEntry(
+                mirror: announcement.mirror, scope: "video", endpoint: endpoint,
+                segmentsDigest: announcement.segmentsDigest, lastSeen: announcement.issuedAt
+            ))
+        }
+        entries.sort { left, right in
+            let leftLocal = Self.isLocalEndpoint(left.endpoint)
+            let rightLocal = Self.isLocalEndpoint(right.endpoint)
+            if leftLocal != rightLocal { return leftLocal }
+            return left.lastSeen > right.lastSeen
+        }
+        return ChannelCoordination(manifest: manifest, mirrors: entries,
+                                   servedAt: at.ppxISO8601)
+    }
+
+    public func segment(
+        channel channelID: String,
+        video videoID: String,
+        name: String,
+        rangeHeader: String?,
+        token: String?
+    ) async throws -> ChannelSegmentAsset {
+        let at = now()
+        let state = await store.current()
+        _ = try Self.channel(channelID, in: state)
+        guard let video = state.videos.first(where: {
+            $0.channel == channelID && $0.id == videoID
+        }) else {
+            throw ChannelFailure.notFound("no such video")
+        }
+        let videoDirectory = await store.videoDirectory(channel: channelID, video: videoID)
+        guard let manifestData = try? Data(contentsOf: videoDirectory.appendingPathComponent("manifest.json")),
+              let manifest = NodeJSON.decode(ChannelManifest.self, from: manifestData) else {
+            throw ChannelFailure.notFound("the video manifest is unavailable")
+        }
+        let playlists = Set(manifest.renditions.map(\.playlist))
+        let initials = Set(manifest.renditions.map { $0.`init`.name })
+        let segments = Set(manifest.renditions.flatMap { $0.segments.map(\.name) })
+        let isPlaylist = playlists.contains(name)
+        guard isPlaylist || initials.contains(name) || segments.contains(name) else {
+            throw ChannelFailure.notFound("the signed manifest does not list that file")
+        }
+        if !isPlaylist {
+            guard let token, !token.isEmpty else {
+                throw ChannelFailure.refused("a subscription token is required for media")
+            }
+            guard let accessKey = try? await store.accessKey(),
+                  let claims = ChannelCrypto.verifyAccessToken(token, accessKey: accessKey, now: at),
+                  claims.channel == channelID,
+                  let subscriber = state.subscribers.first(where: {
+                      $0.channel == channelID
+                          && $0.fingerprint == claims.subscriberFingerprint
+                          && $0.publicKey == claims.subscriberKey
+                  }),
+                  subscriber.status == "active" else {
+                throw ChannelFailure.refused("the subscription token is not valid for this channel")
+            }
+            guard Self.mayAccess(video, subscriber: subscriber, at: at) else {
+                throw ChannelFailure.refused("this video requires a current membership")
+            }
+        }
+        let url: URL
+        do {
+            url = try await store.mediaFile(channel: channelID, video: videoID, name: name)
+        } catch let failure as ChannelFailure {
+            throw failure
+        } catch {
+            throw ChannelFailure.notFound("no media file with that name")
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw ChannelFailure.notFound("the media file is unavailable")
+        }
+        let contentType = isPlaylist ? "application/vnd.apple.mpegurl" : "video/mp4"
+        if let rangeHeader, !rangeHeader.trimmingCharacters(in: .whitespaces).isEmpty {
+            guard let range = ChannelByteRange(header: rangeHeader, totalBytes: data.count) else {
+                throw ChannelFailure.range("the Range header does not fit this file")
+            }
+            let slice = range.clampedSlice(of: data)
+            guard !slice.data.isEmpty else {
+                throw ChannelFailure.range("the Range header selects no bytes")
+            }
+            return ChannelSegmentAsset(
+                data: slice.data, contentType: contentType, totalBytes: data.count,
+                rangeLower: slice.lower, rangeUpper: slice.upper
+            )
+        }
+        return ChannelSegmentAsset(data: data, contentType: contentType, totalBytes: data.count)
+    }
+
+    public func cover(channel channelID: String, video videoID: String) async throws -> ChannelSegmentAsset {
+        let state = await store.current()
+        _ = try Self.channel(channelID, in: state)
+        guard let video = state.videos.first(where: {
+            $0.channel == channelID && $0.id == videoID
+        }) else {
+            throw ChannelFailure.notFound("no such video")
+        }
+        let url = await store.videoDirectory(channel: channelID, video: videoID)
+            .appendingPathComponent("cover.jpg")
+        guard let data = try? Data(contentsOf: url) else {
+            throw ChannelFailure.notFound("this video has no cover")
+        }
+        guard Digest.sha256Hex(data) == video.coverSha256 else {
+            throw ChannelFailure.failed("the cover bytes do not match the ledger")
+        }
+        return ChannelSegmentAsset(data: data, contentType: "image/jpeg", totalBytes: data.count)
+    }
+
+    public func linkQR(link: String, pixelSize: Int = 512) async -> QRAsset? {
+        guard let payload = ChannelCrypto.verifyLink(link) else { return nil }
+        guard payload.publicKey.count <= 100 else { return nil }
+        return OnboardingQRCode.render(uri: link, pixelSize: min(max(pixelSize, 128), 1024))
+    }
+
+    // MARK: - Receipts
+
+    public func redeemReceipt(
+        _ text: String,
+        channel channelID: String,
+        subscriberKey: String
+    ) async throws -> ChannelReceiptOutcome {
+        let at = now()
+        let state = await store.current()
+        let channel = try Self.channel(channelID, in: state)
+        guard let subscriber = state.subscribers.first(where: {
+            $0.channel == channelID && $0.publicKey == subscriberKey
+        }) else {
+            throw ChannelFailure.notFound("the receipt must name a subscriber of this channel")
+        }
+        guard subscriber.status != "revoked" else {
+            throw ChannelFailure.refused("this subscriber was revoked")
+        }
+        let receipt = try ChannelCrypto.parseReceipt(text)
+        guard receipt.channelID == channel.id else {
+            throw ChannelFailure.refused("the receipt names a different channel")
+        }
+        guard let sku = ChannelReceiptSKU(rawValue: receipt.sku) else {
+            throw ChannelFailure.invalid("the receipt SKU is not a channel subscription or a tip")
+        }
+        if let videoID = receipt.videoID {
+            guard state.videos.contains(where: { $0.channel == channelID && $0.id == videoID }) else {
+                throw ChannelFailure.notFound("the receipt names an unpublished video")
+            }
+        }
+        _ = try ChannelCrypto.verifyReceiptSignature(
+            receipt, pinnedIssuers: channel.receiptIssuers, now: at
+        )
+        guard !state.receipts.contains(where: {
+            $0.nonce == receipt.nonce || $0.txId == receipt.txId
+        }) else {
+            throw ChannelFailure.refused("this receipt was already redeemed")
+        }
+        let signingKey = try await store.signingKey(channelID)
+        guard MeshCrypto.base64URL(signingKey.publicKey.rawRepresentation) == channel.publicKey else {
+            throw ChannelFailure.refused("the channel key file no longer matches the ledger")
+        }
+        var memberUntil: String?
+        var issuedBadge: ChannelBadge?
+        var earningKind = "membership"
+        try await store.update { state in
+            guard !state.receipts.contains(where: {
+                $0.nonce == receipt.nonce || $0.txId == receipt.txId
+            }) else {
+                throw ChannelFailure.refused("this receipt was already redeemed")
+            }
+            guard let index = state.subscribers.firstIndex(where: {
+                $0.channel == channelID && $0.publicKey == subscriberKey
+            }) else { throw ChannelFailure.notFound("the subscriber vanished") }
+            switch sku {
+            case .subscription:
+                // The receipt's expiry is what the issuer signed; stacking
+                // never shortens an existing membership.
+                let until = Date(timeIntervalSince1970: TimeInterval(receipt.expiresAtMs) / 1000)
+                let current = state.subscribers[index].paidUntil
+                    .flatMap(Date.ppxFromISO8601) ?? at
+                let final = max(until, current)
+                state.subscribers[index].paidUntil = final.ppxISO8601
+                state.subscribers[index].status = "active"
+                memberUntil = final.ppxISO8601
+                earningKind = "membership"
+            case .tip:
+                earningKind = "tip"
+            }
+            state.receipts.append(ChannelReceiptRecord(
+                channel: channelID, nonce: receipt.nonce, txId: receipt.txId,
+                sku: receipt.sku, quantity: receipt.quantity,
+                video: receipt.videoID, expiresAtMs: receipt.expiresAtMs,
+                subjectFingerprint: subscriber.fingerprint, at: at.ppxISO8601
+            ))
+            state.earnings.append(ChannelEarningsRow(
+                channel: channelID, kind: earningKind, sku: receipt.sku, sats: 0,
+                quantity: receipt.quantity,
+                txFingerprint: String(Digest.sha256Hex(receipt.txId).prefix(16)),
+                subjectFingerprint: subscriber.fingerprint, at: at.ppxISO8601,
+                note: earningKind == "tip"
+                    ? "self-custody tip · btcpay v2"
+                    : "receipt redemption · btcpay v2"
+            ))
+            let badge = try self.makeBadge(
+                channel: channel, key: signingKey,
+                kind: earningKind == "tip" ? "tip" : "member",
+                subjectKey: subscriberKey, video: nil, at: at
+            )
+            issuedBadge = badge
+            state.badges.append(badge)
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: channelID, action: "redeem_receipt",
+                outcome: earningKind, subjectFingerprint: subscriber.fingerprint
+            ))
+        }
+        guard let updated = (await store.current()).subscribers.first(where: {
+            $0.channel == channelID && $0.publicKey == subscriberKey
+        }) else {
+            throw ChannelFailure.failed("the subscriber record could not be read back")
+        }
+        // The access token is stateless: an already-issued token picks up the
+        // extended term on the next check, so redemption hands out envelopes only.
+        let envelopes = await sealedEnvelopes(for: channelID, subscriber: updated, at: at)
+        return ChannelReceiptOutcome(
+            ok: true, channel: channelID, kind: earningKind, sats: 0,
+            memberUntil: memberUntil ?? updated.paidUntil, badge: issuedBadge,
+            envelopes: envelopes,
+            detail: "receipt verified against a pinned issuer; the node never held the funds"
+        )
+    }
+
+    // MARK: - Compute tasks
+
+    private func publishTask(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel, let videoID = request.video,
+              let kindText = request.kind, let kind = ChannelTaskKind(rawValue: kindText),
+              let reward = Self.cleanText(request.reward, limit: 60) else {
+            throw ChannelFailure.invalid("publish_task needs channel, video, kind and reward")
+        }
+        let at = now()
+        let state = await store.current()
+        let channel = try Self.channel(channelID, in: state)
+        guard let video = state.videos.first(where: {
+            $0.channel == channelID && $0.id == videoID
+        }) else {
+            throw ChannelFailure.notFound("no such video")
+        }
+        let videoDirectory = await store.videoDirectory(channel: channelID, video: video.id)
+        guard let manifestData = try? Data(contentsOf: videoDirectory.appendingPathComponent("manifest.json")),
+              let manifest = NodeJSON.decode(ChannelManifest.self, from: manifestData) else {
+            throw ChannelFailure.notFound("the video manifest is unavailable")
+        }
+        var segmentName: String?
+        var expectedSha: String?
+        var expectedBytes: Int?
+        var spec: ChannelRenditionSpec?
+        switch kind {
+        case .relaySegment:
+            guard let raw = request.segment else {
+                throw ChannelFailure.invalid("a relay task needs a segment name")
+            }
+            guard let found = manifest.renditions.flatMap(\.segments).first(where: {
+                $0.name == raw || $0.name.hasSuffix("/" + raw)
+            }) else {
+                throw ChannelFailure.notFound("the manifest has no segment with that name")
+            }
+            segmentName = found.name
+            expectedSha = found.sha256
+            expectedBytes = found.bytes
+        case .transcodeRendition:
+            guard let width = request.width, let height = request.height,
+                  let bandwidth = request.bandwidth,
+                  width >= 16, height >= 16, width <= 4096, height <= 4096,
+                  width % 2 == 0, height % 2 == 0,
+                  bandwidth >= 100_000, bandwidth <= 20_000_000,
+                  request.segment == nil else {
+                throw ChannelFailure.invalid(
+                    "a transcode task needs even width/height (16–4096) and a bandwidth"
+                )
+            }
+            spec = ChannelRenditionSpec(
+                id: "t\(height)p", width: width, height: height, bandwidth: bandwidth
+            )
+        case .subtitle:
+            break
+        }
+        let rewardDays: Int
+        if let raw = request.rewardDays {
+            guard (0...365).contains(raw) else {
+                throw ChannelFailure.invalid("rewardDays must be 0–365")
+            }
+            rewardDays = raw
+        } else {
+            rewardDays = 0
+        }
+        let deadline: String
+        if let raw = request.deadline {
+            guard let parsed = Date.ppxFromISO8601(raw), parsed > at else {
+                throw ChannelFailure.invalid("the deadline must be a future ISO-8601 timestamp")
+            }
+            deadline = parsed.ppxISO8601
+        } else {
+            deadline = at.addingTimeInterval(48 * 60 * 60).ppxISO8601
+        }
+        let signingKey = try await store.signingKey(channelID)
+        guard MeshCrypto.base64URL(signingKey.publicKey.rawRepresentation) == channel.publicKey else {
+            throw ChannelFailure.refused("the channel key file no longer matches the ledger")
+        }
+        let taskID = "task-" + MeshCrypto.randomToken(6)
+        var task = ChannelComputeTask(
+            task: taskID, channel: channelID, kind: kind, video: videoID,
+            segment: segmentName, rendition: spec,
+            expectedSha256: expectedSha, expectedBytes: expectedBytes,
+            reward: reward, rewardDays: rewardDays, deadline: deadline,
+            issuedAt: at.ppxISO8601, coordinatorKey: channel.publicKey, signature: ""
+        )
+        task.signature = try MeshCrypto.sign(
+            body: ChannelCrypto.taskSigningBody(task), key: signingKey
+        )
+        try await store.update { state in
+            guard state.tasks.filter({ $0.channel == channelID && $0.status == "open" }).count < 256 else {
+                throw ChannelFailure.tooLarge("this channel already has 256 open tasks")
+            }
+            state.tasks.append(task)
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: channelID, action: "publish_task",
+                outcome: kind.rawValue, subjectFingerprint: channel.fingerprint
+            ))
+        }
+        return ChannelControlReport(ok: true, verb: request.verb,
+                                    detail: "compute task published and signed",
+                                    channel: channelID, video: videoID,
+                                    status: taskID)
+    }
+
+    public func submitProof(_ proof: ChannelProofRequest) async throws -> ChannelProofOutcome {
+        let at = now()
+        let state = await store.current()
+        guard let task = state.tasks.first(where: { $0.task == proof.task }) else {
+            throw ChannelFailure.notFound("no such task")
+        }
+        guard task.channel == proof.channel else {
+            throw ChannelFailure.refused("the proof is for a different channel")
+        }
+        guard let channel = state.channels.first(where: { $0.id == task.channel }) else {
+            throw ChannelFailure.notFound("the task's channel no longer exists")
+        }
+        guard task.status == "open" else {
+            throw ChannelFailure.conflict("the task is no longer open")
+        }
+        guard let deadline = Date.ppxFromISO8601(task.deadline), deadline > at else {
+            throw ChannelFailure.refused("the task deadline has passed")
+        }
+        guard let subscriber = state.subscribers.first(where: {
+            $0.channel == task.channel && $0.publicKey == proof.worker
+        }), subscriber.status == "active" else {
+            throw ChannelFailure.refused("the worker is not an active subscriber")
+        }
+        guard ChannelCrypto.verify(
+            body: ChannelCrypto.proofSigningBody(proof),
+            signature: proof.signature, publicKey: proof.worker
+        ) else {
+            throw ChannelFailure.refused("the proof signature does not verify")
+        }
+        guard let payload = proof.outputBase64.flatMap({ MeshCrypto.base64URLDecode($0) }) else {
+            throw ChannelFailure.invalid("a compute proof must carry its output")
+        }
+        guard payload.count <= ChannelLimits.maximumTaskOutputBytes else {
+            throw ChannelFailure.tooLarge("the proof output exceeds the task cap")
+        }
+        guard payload.count == proof.outputBytes else {
+            throw ChannelFailure.refused("the claimed output size does not match the bytes")
+        }
+        guard Digest.sha256Hex(payload) == proof.outputSha256.lowercased() else {
+            throw ChannelFailure.refused("the claimed output digest does not match the bytes")
+        }
+        var problem: String?
+        switch task.kind {
+        case .relaySegment:
+            guard let expected = task.expectedSha256, let expectedBytes = task.expectedBytes else {
+                problem = "the task has no expected segment digest"
+                break
+            }
+            if Digest.matches(proof.outputSha256.lowercased(), expected.lowercased()) == false {
+                problem = "the relayed bytes are not the promised ciphertext segment"
+            } else if proof.outputBytes != expectedBytes {
+                problem = "the relayed segment has the wrong length"
+            }
+        case .transcodeRendition:
+            guard let spec = task.rendition,
+                  let video = state.videos.first(where: {
+                      $0.channel == task.channel && $0.id == task.video
+                  }) else {
+                throw ChannelFailure.notFound("the task's video no longer exists")
+            }
+            try? FileManager.default.createDirectory(
+                at: verifyWorkspace, withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            problem = await ChannelMediaVerifier.renditionProblem(
+                data: payload, spec: spec,
+                expectedDurationMs: video.durationMs, workspace: verifyWorkspace
+            )
+        case .subtitle:
+            guard let video = state.videos.first(where: {
+                $0.channel == task.channel && $0.id == task.video
+            }) else {
+                throw ChannelFailure.notFound("the task's video no longer exists")
+            }
+            problem = ChannelCrypto.subtitleProblem(payload, durationMs: video.durationMs)
+        }
+        let signingKey = try await store.signingKey(task.channel)
+        guard MeshCrypto.base64URL(signingKey.publicKey.rawRepresentation) == channel.publicKey else {
+            throw ChannelFailure.refused("the channel key file no longer matches the ledger")
+        }
+        if let problem {
+            try await store.update { state in
+                guard let index = state.tasks.firstIndex(where: { $0.task == task.task }) else {
+                    throw ChannelFailure.notFound("no such task")
+                }
+                state.tasks[index].status = "rejected"
+                state.tasks[index].worker = proof.worker
+                state.tasks[index].submittedAt = at.ppxISO8601
+                state.tasks[index].outputSha256 = proof.outputSha256
+                state.tasks[index].outputBytes = proof.outputBytes
+                state.tasks[index].rejection = problem
+                state.audit.append(ChannelAuditRow(
+                    at: at.ppxISO8601, channel: task.channel, action: "verify_task",
+                    outcome: "rejected", subjectFingerprint: subscriber.fingerprint
+                ))
+            }
+            return ChannelProofOutcome(ok: false, task: task.task, status: "rejected",
+                                       detail: problem)
+        }
+        var issuedBadge: ChannelBadge?
+        try await store.update { state in
+            guard let index = state.tasks.firstIndex(where: { $0.task == task.task }) else {
+                throw ChannelFailure.notFound("no such task")
+            }
+            state.tasks[index].status = "verified"
+            state.tasks[index].worker = proof.worker
+            state.tasks[index].claimedAt = state.tasks[index].claimedAt ?? at.ppxISO8601
+            state.tasks[index].submittedAt = at.ppxISO8601
+            state.tasks[index].verifiedAt = at.ppxISO8601
+            state.tasks[index].outputSha256 = proof.outputSha256
+            state.tasks[index].outputBytes = proof.outputBytes
+            if task.rewardDays > 0,
+               let subscriberIndex = state.subscribers.firstIndex(where: {
+                   $0.channel == task.channel && $0.publicKey == proof.worker
+               }) {
+                let start = max(at, state.subscribers[subscriberIndex].paidUntil
+                    .flatMap(Date.ppxFromISO8601) ?? at)
+                state.subscribers[subscriberIndex].paidUntil = start
+                    .addingTimeInterval(Double(task.rewardDays) * 24 * 60 * 60)
+                    .ppxISO8601
+            }
+            let badge = try self.makeBadge(
+                channel: channel, key: signingKey, kind: "compute",
+                subjectKey: proof.worker, video: task.video, at: at
+            )
+            issuedBadge = badge
+            state.badges.append(badge)
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: task.channel, action: "verify_task",
+                outcome: "verified", subjectFingerprint: subscriber.fingerprint
+            ))
+        }
+        return ChannelProofOutcome(
+            ok: true, task: task.task, status: "verified", badge: issuedBadge,
+            rewardDays: task.rewardDays,
+            detail: "proof verified; a thanks badge was signed and viewing time credited"
+        )
+    }
+
+    // MARK: - Mirrors
+
+    private func trustMirror(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let publicKey = request.publicKey,
+              let data = MeshCrypto.base64URLDecode(publicKey), data.count == 32,
+              (try? Curve25519.Signing.PublicKey(rawRepresentation: data)) != nil else {
+            throw ChannelFailure.invalid("a mirror key is an Ed25519 public key")
+        }
+        let fingerprint = MeshCrypto.fingerprint(publicKeyBase64URL: publicKey)
+        let displayName = Self.cleanText(request.displayName, limit: 60) ?? fingerprint
+        let at = now()
+        try await store.update { state in
+            guard !state.mirrors.contains(where: { $0.publicKey == publicKey }) else { return }
+            guard state.mirrors.count < 32 else {
+                throw ChannelFailure.tooLarge("at most 32 trusted mirrors")
+            }
+            state.mirrors.append(ChannelMirrorRecord(
+                node: fingerprint, publicKey: publicKey, displayName: displayName,
+                addedAt: at.ppxISO8601
+            ))
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: "", action: "trust_mirror",
+                outcome: "ok", subjectFingerprint: fingerprint
+            ))
+        }
+        return ChannelControlReport(ok: true, verb: request.verb,
+                                    detail: "mirror key pinned; announcements must verify against it",
+                                    subject: fingerprint)
+    }
+
+    private func ingestMirrorAnnouncement(_ request: ChannelControlRequest) async throws -> ChannelControlReport {
+        guard let channelID = request.channel, let videoID = request.video,
+              let publicKey = request.publicKey, let endpoints = request.endpoints,
+              let segmentsDigest = request.segmentsDigest,
+              let expiresAt = request.expiresAt, let issuedAt = request.issuedAt,
+              let signature = request.signature else {
+            throw ChannelFailure.invalid("announce_mirror needs channel, video, publicKey, endpoints, digests and signature")
+        }
+        guard (1...8).contains(endpoints.count),
+              endpoints.allSatisfy(Self.validEndpoint) else {
+            throw ChannelFailure.invalid("a mirror announcement lists 1–8 http(s) endpoints")
+        }
+        let at = now()
+        let announcement = ChannelMirrorAnnouncement(
+            mirror: MeshCrypto.fingerprint(publicKeyBase64URL: publicKey),
+            channel: channelID, video: videoID, segmentsDigest: segmentsDigest,
+            endpointsDigest: Digest.sha256Hex(Data(endpoints.joined(separator: ",").utf8)),
+            endpoints: endpoints, issuedAt: issuedAt, expiresAt: expiresAt,
+            publicKey: publicKey, signature: signature
+        )
+        guard let expires = Date.ppxFromISO8601(expiresAt), let issued = Date.ppxFromISO8601(issuedAt),
+              expires > at, expires <= at.addingTimeInterval(24 * 60 * 60),
+              abs(issued.timeIntervalSince(at)) <= ChannelLimits.announcementLifetimeSeconds else {
+            throw ChannelFailure.refused("the announcement is outside its freshness window")
+        }
+        guard ChannelCrypto.verify(
+            body: ChannelCrypto.mirrorSigningBody(announcement),
+            signature: signature, publicKey: publicKey
+        ) else {
+            throw ChannelFailure.refused("the mirror announcement signature does not verify")
+        }
+        let state = await store.current()
+        let channel = try Self.channel(channelID, in: state)
+        guard state.mirrors.contains(where: { $0.publicKey == publicKey })
+                || channel.publicKey == publicKey else {
+            throw ChannelFailure.refused("the mirror key is not pinned for this node")
+        }
+        guard state.videos.contains(where: { $0.channel == channelID && $0.id == videoID }) else {
+            throw ChannelFailure.notFound("no such video")
+        }
+        let videoDirectory = await store.videoDirectory(channel: channelID, video: videoID)
+        guard let manifestData = try? Data(contentsOf: videoDirectory.appendingPathComponent("manifest.json")),
+              let manifest = NodeJSON.decode(ChannelManifest.self, from: manifestData) else {
+            throw ChannelFailure.notFound("the video manifest is unavailable")
+        }
+        guard Digest.matches(segmentsDigest.lowercased(), manifest.merkleRoot.lowercased()) else {
+            throw ChannelFailure.refused("the announcement claims a different segment set")
+        }
+        try await store.update { state in
+            state.announcements.removeAll {
+                $0.mirror == announcement.mirror && $0.video == videoID
+                    && $0.channel == channelID
+            }
+            state.announcements.append(announcement)
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: channelID, action: "announce_mirror",
+                outcome: "ok", subjectFingerprint: announcement.mirror
+            ))
+        }
+        return ChannelControlReport(ok: true, verb: request.verb,
+                                    detail: "mirror announcement verified and recorded",
+                                    channel: channelID, video: videoID,
+                                    subject: announcement.mirror)
+    }
+
+    // MARK: - Helpers
+
+    private func mintToken(
+        channel channelID: String,
+        subscriber: ChannelSubscriberRecord,
+        at: Date
+    ) async throws -> String {
+        let accessKey = try await store.accessKey()
+        return ChannelCrypto.mintAccessToken(
+            accessKey: accessKey, channel: channelID, subscriber: subscriber, now: at
+        ).token
+    }
+
+    private func sealedEnvelopes(
+        for channelID: String,
+        subscriber: ChannelSubscriberRecord,
+        at: Date
+    ) async -> [ChannelKeyEnvelope] {
+        let state = await store.current()
+        var result: [ChannelKeyEnvelope] = []
+        for video in state.videos where video.channel == channelID {
+            guard Self.mayAccess(video, subscriber: subscriber, at: at) else { continue }
+            guard let key = await store.contentKeyIfPresent(channel: channelID, video: video.id) else {
+                continue
+            }
+            if let envelope = try? ChannelCrypto.sealContentKey(
+                key, channel: channelID, video: video.id,
+                subscriberSealingKeyBase64URL: subscriber.sealingKey
+            ) {
+                result.append(envelope)
+            }
+        }
+        return result
+    }
+
+    private func makeBadge(
+        channel: ChannelRecord,
+        key: Curve25519.Signing.PrivateKey,
+        kind: String,
+        subjectKey: String,
+        video: String?,
+        at: Date
+    ) throws -> ChannelBadge {
+        var badge = ChannelBadge(
+            channel: channel.id, kind: kind, subject: subjectKey,
+            subjectFingerprint: MeshCrypto.fingerprint(publicKeyBase64URL: subjectKey),
+            video: video, issuedAt: at.ppxISO8601, nonce: MeshCrypto.randomToken(12),
+            signature: ""
+        )
+        badge.signature = try MeshCrypto.sign(
+            body: ChannelCrypto.badgeSigningBody(badge), key: key
+        )
+        return badge
+    }
+
+    private static func channel(_ id: String, in state: ChannelLedgerState) throws -> ChannelRecord {
+        guard let channel = state.channels.first(where: { $0.id == id }) else {
+            throw ChannelFailure.notFound("no channel named \(id)")
+        }
+        return channel
+    }
+
+    private static func mayAccess(
+        _ video: ChannelVideoRecord,
+        subscriber: ChannelSubscriberRecord,
+        at: Date
+    ) -> Bool {
+        guard subscriber.status == "active" else { return false }
+        if video.access == ChannelAccess.free.rawValue { return true }
+        return subscriber.isMember(at: at)
+    }
+
+    private static func accessValue(_ raw: String?) throws -> String {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return ChannelAccess.free.rawValue
+        }
+        guard let access = ChannelAccess(rawValue: raw.lowercased()) else {
+            throw ChannelFailure.invalid("access must be free or members")
+        }
+        return access.rawValue
+    }
+
+    private static func cleanText(_ raw: String?, limit: Int) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return String(trimmed.prefix(limit))
+    }
+
+    private static func videoID(_ requested: String?, title: String) throws -> String {
+        let candidate = (requested ?? title).trimmingCharacters(in: .whitespacesAndNewlines)
+        if ChannelSlug.isValid(candidate) { return candidate }
+        var slug = ""
+        for character in candidate.lowercased() {
+            if character.isASCII, character.isLetter || character.isNumber {
+                slug.append(character)
+            } else if character == "-" || character == " " || character == "_" {
+                slug.append("-")
+            }
+        }
+        while slug.contains("--") {
+            slug = slug.replacingOccurrences(of: "--", with: "-")
+        }
+        slug = slug.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        if slug.count > 40 { slug = String(slug.prefix(40)) }
+        guard ChannelSlug.isValid(slug) else {
+            throw ChannelFailure.invalid("the video id must be a lowercase slug of 3–40 characters")
+        }
+        return slug
+    }
+
+    private static func validEndpoint(_ raw: String) -> Bool {
+        guard let components = URLComponents(string: raw),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil else {
+            return false
+        }
+        return true
+    }
+
+    private static func isLocalEndpoint(_ raw: String) -> Bool {
+        guard let host = URLComponents(string: raw)?.host?.lowercased() else { return false }
+        if host == "localhost" || host.hasSuffix(".local") || host == "::1" { return true }
+        if host.hasPrefix("10.") || host.hasPrefix("127.")
+            || host.hasPrefix("192.168.") || host.hasPrefix("169.254.") {
+            return true
+        }
+        if host.hasPrefix("172.") {
+            let parts = host.split(separator: ".")
+            if parts.count == 4, let second = Int(parts[1]), (16...31).contains(second) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// NSError domain + code only: an AVFoundation message can embed a file
+    /// URL, and no channel error may carry a path.
+    private static func describe(_ error: Error) -> String {
+        if let failure = error as? ChannelFailure { return failure.description }
+        let nsError = error as NSError
+        return "\(nsError.domain) \(nsError.code)"
+    }
+}
