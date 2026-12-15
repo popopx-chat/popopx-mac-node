@@ -156,6 +156,7 @@ public struct SoloProductionExecutor: Sendable {
                 "-i", input.path,
                 "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
                 "-ar", "48000", "-c:a", "aac", "-b:a", "192k",
+                "-f", "ipod",
                 partial.path
             ],
             workspaceRoot,
@@ -198,13 +199,20 @@ public struct SoloProductionExecutor: Sendable {
     }
 
     /// The partial path a tool writes before the executor moves it into place.
+    /// It keeps the final extension at the end so format sniffing still works,
+    /// and carries the `.ppx-partial-` marker the recovery sweep looks for.
     static func partialURL(for output: URL) -> URL {
         let suffix = UUID().uuidString
             .replacingOccurrences(of: "-", with: "")
             .lowercased()
             .prefix(8)
+        let ext = output.pathExtension
+        let stem = output.deletingPathExtension().lastPathComponent
+        let name = ext.isEmpty
+            ? "\(stem).ppx-partial-\(suffix)"
+            : "\(stem).ppx-partial-\(suffix).\(ext)"
         return output.deletingLastPathComponent()
-            .appendingPathComponent("\(output.lastPathComponent).ppx-partial-\(suffix)")
+            .appendingPathComponent(name)
     }
 
     /// Moves a tool's partial output onto its final name. A tool that reports

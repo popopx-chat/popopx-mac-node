@@ -54,6 +54,15 @@ jobs:
           xcrun --sdk macosx --show-sdk-version
           swift --version
 
+      - name: Install ffmpeg · 安装媒体工具
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ffmpeg
+          fi
+          ffmpeg -version | head -1
+          ffprobe -version | head -1
+
       - name: Cache SwiftPM · 缓存 .build
         uses: actions/cache@v6
         with:
@@ -79,9 +88,9 @@ jobs:
           swift test 2>&1 | tee "$LOG"
           TOTAL=$(sed -nE 's/.*Executed ([0-9]+) tests, with .*/\1/p' "$LOG" | sort -nr | head -1)
           BAD=$(sed -nE 's/.*Executed [0-9]+ tests, with .* ([0-9]+) failures.*/\1/p' "$LOG" | sort -nr | head -1)
-          echo "executed=${TOTAL:-0} failures=${BAD:-0} (floor: 1599)"
-          if [[ "${TOTAL:-0}" -lt 1599 ]]; then
-            echo "::error::the suite executed only ${TOTAL:-0} tests; the floor is 1599"
+          echo "executed=${TOTAL:-0} failures=${BAD:-0} (floor: 1618)"
+          if [[ "${TOTAL:-0}" -lt 1618 ]]; then
+            echo "::error::the suite executed only ${TOTAL:-0} tests; the floor is 1618"
             exit 1
           fi
           if [[ "${BAD:-0}" -gt 0 ]]; then

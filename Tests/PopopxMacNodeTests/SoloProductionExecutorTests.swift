@@ -177,10 +177,21 @@ final class SoloProductionExecutorTests: XCTestCase {
         XCTAssertTrue(call?.arguments.contains("loudnorm=I=-16:TP=-1.5:LRA=11") ?? false)
         let target = workspace.appendingPathComponent("clip-normalized.m4a")
         let partial = call?.arguments.last ?? ""
+        XCTAssertEqual(
+            URL(fileURLWithPath: partial).deletingLastPathComponent(), workspace)
         XCTAssertTrue(
-            partial.hasPrefix(target.path + ".ppx-partial-"),
+            URL(fileURLWithPath: partial).lastPathComponent
+                .hasPrefix("clip-normalized.ppx-partial-"),
             "ffmpeg must write a partial artifact, got \(partial)")
-        XCTAssertEqual(URL(fileURLWithPath: partial).deletingLastPathComponent(), workspace)
+        XCTAssertEqual(
+            URL(fileURLWithPath: partial).pathExtension, "m4a",
+            "the partial keeps the final extension at the end for format sniffing")
+        let arguments = call?.arguments ?? []
+        let formatIndex = try XCTUnwrap(arguments.firstIndex(of: "-f"))
+        XCTAssertEqual(arguments[formatIndex + 1], "ipod",
+            "the muxer is explicit so ffmpeg never has to sniff the partial name")
+        XCTAssertEqual(formatIndex + 2, arguments.count - 1,
+            "the format flags belong to the final partial output path")
         XCTAssertEqual(call?.directory, workspace)
         XCTAssertEqual(call?.timeout, 300)
         XCTAssertEqual(
@@ -236,6 +247,56 @@ final class SoloProductionExecutorTests: XCTestCase {
             "no final-named artifact may appear after a failed tool")
     }
 
+    /// Real ffmpeg loudnorm through the production executor: the fixed partial
+    /// naming and explicit muxer must produce a playable normalized m4a.
+    func testRealFfmpegLoudnormProducesANormalizedAudioArtifact() async throws {
+        let ffmpeg = try XCTUnwrap(Shell.which("ffmpeg"), "ffmpeg is required for the real normalize_audio integration test")
+        let ffprobe = try XCTUnwrap(Shell.which("ffprobe"), "ffprobe is required for the real normalize_audio integration test")
+        let workspace = try makeWorkspace()
+        let source = workspace.appendingPathComponent("clip.wav")
+        let generated = await Shell.run(
+            ffmpeg,
+            [
+                "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+                "-ac", "2", "-c:a", "pcm_s16le", source.path
+            ],
+            timeout: 60
+        )
+        XCTAssertTrue(generated.succeeded, generated.combinedOutput)
+        let executor = SoloProductionExecutor(
+            workspaceRoot: workspace,
+            engineInvoker: { _, _ in CommandResult(engine: .soloAutopilot, ok: true, headline: "") },
+            shellRunner: { executable, arguments, directory, timeout in
+                await Shell.run(executable, arguments, at: directory, timeout: timeout)
+            }
+        )
+        let note = try await executor.execute(step(.normalizeAudio, "clip.wav"))
+        XCTAssertEqual(note, "normalized → clip-normalized.m4a")
+        let output = workspace.appendingPathComponent("clip-normalized.m4a")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: output.path))
+        let size = try FileManager.default.attributesOfItem(atPath: output.path)[.size] as? Int ?? 0
+        XCTAssertGreaterThan(size, 1_000, "the normalized audio must contain real encoded frames")
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: workspace.path)
+            .filter { $0.contains(".ppx-partial-") }
+        XCTAssertTrue(leftovers.isEmpty, "a clean run leaves no partial behind: \(leftovers)")
+
+        let probe = await Shell.run(
+            ffprobe,
+            [
+                "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "stream=codec_name,sample_rate,channels",
+                "-of", "default=noprint_wrappers=1:nokey=0",
+                output.path
+            ],
+            timeout: 30
+        )
+        XCTAssertTrue(probe.succeeded, probe.combinedOutput)
+        XCTAssertTrue(probe.stdout.contains("codec_name=aac"), probe.stdout)
+        XCTAssertTrue(probe.stdout.contains("sample_rate=48000"), probe.stdout)
+        XCTAssertTrue(probe.stdout.contains("channels=2"), probe.stdout)
+    }
+
     func testToolClaimingSuccessWithoutOutputRefuses() async throws {
         let workspace = try makeWorkspace()
         try Data().write(to: workspace.appendingPathComponent("clip.mp3"))
@@ -289,9 +350,12 @@ final class SoloProductionExecutorTests: XCTestCase {
         let target = workspace.appendingPathComponent("clip.mov.zip")
         XCTAssertEqual(
             URL(fileURLWithPath: call?.arguments.last ?? "").lastPathComponent
-                .hasPrefix("clip.mov.zip.ppx-partial-"),
+                .hasPrefix("clip.mov.ppx-partial-"),
             true
         )
+        XCTAssertEqual(
+            URL(fileURLWithPath: call?.arguments.last ?? "").pathExtension, "zip",
+            "the archive partial keeps its extension at the end")
         XCTAssertEqual(call?.timeout, 120)
         XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "zip")
     }

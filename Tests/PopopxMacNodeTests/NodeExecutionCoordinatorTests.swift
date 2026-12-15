@@ -80,6 +80,7 @@ final class NodeExecutionCoordinatorTests: XCTestCase {
         sentinelRules: [SentinelRule] = SentinelRule.standard,
         sentinelOverride: SentinelEventCollector? = nil,
         operatorCapabilities: Set<String>? = nil,
+        approvalGate: OneShotApprovalGate? = nil,
         behavior: @escaping @Sendable (CoordinatorEngineCall) async -> CommandResult
     ) async throws -> Harness {
         let directory = DeviceDirectory()
@@ -112,6 +113,7 @@ final class NodeExecutionCoordinatorTests: XCTestCase {
             decisionPoint: decision,
             sentinel: sentinel,
             registry: registry,
+            approvalGate: approvalGate,
             engineExecutor: { call in
                 await recorder.record(call)
                 return await behavior(call)
@@ -229,6 +231,12 @@ final class NodeExecutionCoordinatorTests: XCTestCase {
         XCTAssertEqual(record?.state, .failed)
     }
 
+    private func makeApprovalGate() -> OneShotApprovalGate {
+        OneShotApprovalGate(
+            signer: OneShotApprovalSigner(key: Data(repeating: 0x22, count: 32))
+        )
+    }
+
     func testHighRiskEngineWithAWritableLedgerExecutesAfterTheAdmissionRow() async throws {
         let harness = try await makeHarness(
             capabilities: ["engine.phantom_sentinel"],
@@ -243,10 +251,19 @@ final class NodeExecutionCoordinatorTests: XCTestCase {
         )
         XCTAssertEqual(report.outcome, .completed)
         let trail = await harness.sentinel.auditTrail()
-        XCTAssertEqual(trail.count, 1, "exactly the admission row, nothing fabricated")
-        XCTAssertEqual(trail.last?.event.kind, "operation_admitted")
-        XCTAssertEqual(trail.last?.event.severity, .info)
-        XCTAssertEqual(trail.last?.event.evidence["taskID"], report.taskID)
+        XCTAssertEqual(trail.map(\.event.kind), ["operation_admitted", "completed"])
+        let admitted = trail[0].event
+        XCTAssertEqual(admitted.severity, .info)
+        XCTAssertEqual(admitted.evidence["taskID"], report.taskID)
+        XCTAssertEqual(admitted.evidence["engine"], "phantom_sentinel")
+        XCTAssertEqual(admitted.evidence["action"], "lockdown")
+        let completed = trail[1].event
+        XCTAssertEqual(completed.severity, .info)
+        XCTAssertEqual(completed.evidence["taskID"], report.taskID)
+        XCTAssertEqual(completed.evidence["engine"], "phantom_sentinel")
+        XCTAssertEqual(completed.evidence["action"], "lockdown")
+        XCTAssertEqual(completed.evidence["checksum"]?.count, 64)
+        XCTAssertTrue(completed.detail.contains("completed"), completed.detail)
 
         // The control: an ordinary engine still writes no admission row.
         let ordinary = try await makeHarness(behavior: okBehavior)
@@ -259,6 +276,44 @@ final class NodeExecutionCoordinatorTests: XCTestCase {
         )
         let events = await ordinary.sentinel.eventCount()
         XCTAssertEqual(events, 0)
+    }
+
+    func testCompletedAuditChecksumMatchesTheProducedArtifact() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ppx-audit-artifact-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let artifact = directory.appendingPathComponent("watermarked.mp4")
+        let bytes = Data(repeating: 0x5A, count: 4096)
+        try bytes.write(to: artifact)
+        let expected = try XCTUnwrap(UpdateDigest.sha256Hex(ofFile: artifact))
+
+        let harness = try await makeHarness(
+            capabilities: ["engine.zero_trust_warroom"],
+            behavior: { call in
+                CommandResult(
+                    engine: .zeroTrustWarroom,
+                    ok: true,
+                    headline: "watermarked",
+                    artifacts: [artifact.path]
+                )
+            }
+        )
+        let report = await harness.coordinator.execute(
+            session: harness.session,
+            engine: "zero_trust_warroom",
+            action: "status",
+            payload: [:],
+            origin: .localConsole
+        )
+        XCTAssertEqual(report.outcome, .completed)
+        let trail = await harness.sentinel.auditTrail()
+        XCTAssertEqual(trail.map(\.event.kind), ["operation_admitted", "completed"])
+        let completed = trail[1].event
+        XCTAssertEqual(completed.evidence["checksum"], expected)
+        XCTAssertEqual(completed.evidence["artifactCount"], "1")
+        XCTAssertEqual(completed.evidence["artifact"], artifact.path)
+        XCTAssertEqual(completed.evidence["taskID"], report.taskID)
     }
 
     func testUnknownEngineIsRefusedBeforeAnyTask() async throws {
@@ -488,6 +543,404 @@ final class NodeExecutionCoordinatorTests: XCTestCase {
         XCTAssertTrue(report.detail.contains("deadline"), report.detail)
         let trail = await harness.sentinel.auditTrail()
         XCTAssertTrue(trail.isEmpty, "a deadline sweep is not a sentinel failure event")
+    }
+
+    // MARK: Human approval gate
+
+    func testWarroomWatermarkWithoutCredentialPausesInAwaitingApproval() async throws {
+        let gate = makeApprovalGate()
+        let harness = try await makeHarness(
+            capabilities: ["engine.zero_trust_warroom"],
+            approvalGate: gate,
+            behavior: okBehavior
+        )
+        let payload: [String: JSONValue] = [
+            "source": .string("clip.mp4"),
+            "owner": .string("owner-a")
+        ]
+        let report = await harness.coordinator.execute(
+            session: harness.session,
+            engine: "zero_trust_warroom",
+            action: "embed",
+            payload: payload,
+            origin: .localConsole
+        )
+        XCTAssertEqual(report.outcome, .paused)
+        XCTAssertTrue(report.detail.contains("awaitingApproval"), report.detail)
+        let expected = NodeExecutionCoordinator.approvalBinding(
+            engine: "zero_trust_warroom", action: "embed", payload: payload)
+        XCTAssertEqual(report.approvalKind, expected.kind)
+        XCTAssertEqual(report.approvalTarget, expected.target)
+        XCTAssertEqual(report.approvalDigest, expected.digest)
+        let approvalID = try XCTUnwrap(report.approvalID)
+        XCTAssertNil(report.engineResult)
+
+        let record = await harness.runtime.record(report.taskID)
+        XCTAssertEqual(record?.state, .awaitingApproval)
+        XCTAssertEqual(record?.gates, [.identity, .authorization, .approval])
+        XCTAssertEqual(record?.satisfied, [.identity, .authorization])
+        let calls = await harness.recorder.count()
+        XCTAssertEqual(calls, 0, "no engine dispatch before the human approval is consumed")
+        let events = await harness.sentinel.eventCount()
+        XCTAssertEqual(events, 0, "a paused approval has not been admitted yet")
+
+        let ticketValue = await gate.ticket(id: approvalID)
+        let ticket = try XCTUnwrap(ticketValue)
+        XCTAssertEqual(ticket.binding.kind, expected.kind)
+        XCTAssertEqual(ticket.binding.target, expected.target)
+        XCTAssertEqual(ticket.binding.digest, expected.digest)
+        let mappedTask = await harness.coordinator.taskID(forApprovalID: approvalID)
+        XCTAssertEqual(mappedTask, report.taskID)
+    }
+
+    func testApprovedWarroomEmbedExecutesOnceAndClosesTheAuditTrail() async throws {
+        let gate = makeApprovalGate()
+        let harness = try await makeHarness(
+            capabilities: ["engine.zero_trust_warroom"],
+            approvalGate: gate,
+            behavior: okBehavior
+        )
+        let payload: [String: JSONValue] = ["source": .string("clip.mp4")]
+        let pending = await harness.coordinator.execute(
+            session: harness.session,
+            engine: "zero_trust_warroom",
+            action: "embed",
+            payload: payload,
+            origin: .localConsole
+        )
+        XCTAssertEqual(pending.outcome, .paused)
+        let approvalID = try XCTUnwrap(pending.approvalID)
+        let ticketValue = await gate.ticket(id: approvalID)
+        let ticket = try XCTUnwrap(ticketValue)
+        let decided = try await gate.decide(
+            id: approvalID, verb: "approve", receipt: ticket.receipt)
+        XCTAssertEqual(decided, .approved)
+
+        let final = await harness.coordinator.resolveApproval(
+            taskID: pending.taskID,
+            session: harness.session,
+            approvalID: approvalID,
+            approvalReceipt: ticket.receipt
+        )
+        XCTAssertEqual(final.outcome, .completed)
+        XCTAssertEqual(final.taskID, pending.taskID)
+        XCTAssertEqual(final.approvalID, approvalID)
+        XCTAssertEqual(final.approvalDigest, pending.approvalDigest)
+        XCTAssertEqual(final.engineResult?.headline, "engine card for embed")
+        let calls = await harness.recorder.count()
+        XCTAssertEqual(calls, 1)
+        let record = await harness.runtime.record(pending.taskID)
+        XCTAssertEqual(record?.state, .completed)
+        XCTAssertEqual(record?.gates, [.identity, .authorization, .approval])
+        XCTAssertEqual(record?.satisfied, [.identity, .authorization, .approval])
+        let gateState = await gate.state(id: approvalID)
+        XCTAssertEqual(gateState, .consumed)
+
+        let trail = await harness.sentinel.auditTrail()
+        XCTAssertEqual(trail.map(\.event.kind), ["operation_admitted", "completed"])
+        let admitted = trail[0].event
+        XCTAssertEqual(admitted.evidence["taskID"], pending.taskID)
+        XCTAssertEqual(admitted.evidence["engine"], "zero_trust_warroom")
+        XCTAssertEqual(admitted.evidence["action"], "embed")
+        XCTAssertEqual(admitted.evidence["approvalID"], approvalID)
+        XCTAssertEqual(admitted.evidence["approvalDigest"], pending.approvalDigest)
+        let completed = trail[1].event
+        XCTAssertEqual(completed.evidence["taskID"], pending.taskID)
+        XCTAssertEqual(completed.evidence["engine"], "zero_trust_warroom")
+        XCTAssertEqual(completed.evidence["action"], "embed")
+        XCTAssertEqual(completed.evidence["approvalID"], approvalID)
+        XCTAssertEqual(completed.evidence["checksum"]?.count, 64)
+
+        // One-shot: the consumed credential cannot authorize a second run.
+        do {
+            _ = try await gate.authorize(
+                id: approvalID,
+                receipt: ticket.receipt,
+                kind: ticket.binding.kind,
+                target: ticket.binding.target,
+                digest: ticket.binding.digest
+            )
+            XCTFail("a consumed approval must not authorize twice")
+        } catch let error as OneShotApprovalError {
+            XCTAssertEqual(error, .alreadyUsed)
+        }
+        let mappedAfter = await harness.coordinator.taskID(forApprovalID: approvalID)
+        XCTAssertNil(mappedAfter)
+        let replay = await harness.coordinator.resolveApproval(
+            taskID: pending.taskID,
+            session: harness.session,
+            approvalID: approvalID,
+            approvalReceipt: ticket.receipt
+        )
+        XCTAssertEqual(replay.outcome, .refused)
+        let callsAfterReplay = await harness.recorder.count()
+        XCTAssertEqual(callsAfterReplay, 1)
+    }
+
+    func testExecuteConsumesAnExternallyApprovedTicketAndRefusesReuse() async throws {
+        let gate = makeApprovalGate()
+        let harness = try await makeHarness(
+            capabilities: ["engine.zero_trust_warroom"],
+            approvalGate: gate,
+            behavior: okBehavior
+        )
+        let payload: [String: JSONValue] = [
+            "source": .string("clip.mp4"),
+            "leak": .string("owner-a")
+        ]
+        let binding = NodeExecutionCoordinator.approvalBinding(
+            engine: "zero_trust_warroom", action: "trace", payload: payload)
+        let ticket = try await gate.request(
+            kind: binding.kind,
+            target: binding.target,
+            digest: binding.digest,
+            title: "approve trace"
+        )
+        _ = try await gate.decide(id: ticket.id, verb: "approve", receipt: ticket.receipt)
+        let report = await harness.coordinator.execute(
+            session: harness.session,
+            engine: "zero_trust_warroom",
+            action: "trace",
+            payload: payload,
+            origin: .localConsole,
+            approvalID: ticket.id,
+            approvalReceipt: ticket.receipt
+        )
+        XCTAssertEqual(report.outcome, .completed)
+        XCTAssertEqual(report.approvalID, ticket.id)
+        XCTAssertEqual(report.approvalDigest, binding.digest)
+        let calls = await harness.recorder.count()
+        XCTAssertEqual(calls, 1)
+        let record = await harness.runtime.record(report.taskID)
+        XCTAssertEqual(record?.gates, [.identity, .authorization, .approval])
+        XCTAssertEqual(record?.satisfied, [.identity, .authorization, .approval])
+        let gateState = await gate.state(id: ticket.id)
+        XCTAssertEqual(gateState, .consumed)
+        let trail = await harness.sentinel.auditTrail()
+        XCTAssertEqual(trail.map(\.event.kind), ["operation_admitted", "completed"])
+
+        let replayed = await harness.coordinator.execute(
+            session: harness.session,
+            engine: "zero_trust_warroom",
+            action: "trace",
+            payload: payload,
+            origin: .localConsole,
+            approvalID: ticket.id,
+            approvalReceipt: ticket.receipt
+        )
+        XCTAssertEqual(replayed.outcome, .refused)
+        XCTAssertTrue(replayed.detail.contains("already used"), replayed.detail)
+        let callsAfterReplay = await harness.recorder.count()
+        XCTAssertEqual(callsAfterReplay, 1)
+        let replayedRecord = await harness.runtime.record(replayed.taskID)
+        XCTAssertEqual(replayedRecord?.state, .awaitingApproval)
+        XCTAssertEqual(replayedRecord?.satisfied, [.identity, .authorization])
+    }
+
+    func testTamperedWarroomPayloadFailsWithBindingMismatch() async throws {
+        let gate = makeApprovalGate()
+        let harness = try await makeHarness(
+            capabilities: ["engine.zero_trust_warroom"],
+            approvalGate: gate,
+            behavior: okBehavior
+        )
+        let approvedPayload: [String: JSONValue] = [
+            "source": .string("clip.mp4"),
+            "leak": .string("owner-a")
+        ]
+        let binding = NodeExecutionCoordinator.approvalBinding(
+            engine: "zero_trust_warroom", action: "embed", payload: approvedPayload)
+        let ticket = try await gate.request(
+            kind: binding.kind,
+            target: binding.target,
+            digest: binding.digest,
+            title: "approve embed"
+        )
+        _ = try await gate.decide(id: ticket.id, verb: "approve", receipt: ticket.receipt)
+
+        let tampered: [String: JSONValue] = [
+            "source": .string("clip.mp4"),
+            "leak": .string("owner-b")
+        ]
+        let report = await harness.coordinator.execute(
+            session: harness.session,
+            engine: "zero_trust_warroom",
+            action: "embed",
+            payload: tampered,
+            origin: .localConsole,
+            approvalID: ticket.id,
+            approvalReceipt: ticket.receipt
+        )
+        XCTAssertEqual(report.outcome, .refused)
+        XCTAssertTrue(report.detail.contains("bindingMismatch"), report.detail)
+        let calls = await harness.recorder.count()
+        XCTAssertEqual(calls, 0, "a payload changed after approval must never reach the engine")
+        let record = await harness.runtime.record(report.taskID)
+        XCTAssertEqual(record?.state, .awaitingApproval)
+        let gateState = await gate.state(id: ticket.id)
+        XCTAssertEqual(gateState, .approved, "the mismatched credential is not consumed")
+        let trail = await harness.sentinel.auditTrail()
+        XCTAssertTrue(trail.contains { entry in
+            entry.event.kind == "policy_denial"
+                && (entry.event.evidence["approvalError"]?.contains("bindingMismatch") ?? false)
+        })
+        XCTAssertFalse(trail.contains { $0.event.kind == "operation_admitted" })
+    }
+
+    func testUnapprovedWarroomCredentialPausesWithoutDispatch() async throws {
+        let gate = makeApprovalGate()
+        let harness = try await makeHarness(
+            capabilities: ["engine.zero_trust_warroom"],
+            approvalGate: gate,
+            behavior: okBehavior
+        )
+        let payload: [String: JSONValue] = ["source": .string("clip.mp4")]
+        let binding = NodeExecutionCoordinator.approvalBinding(
+            engine: "zero_trust_warroom", action: "embed", payload: payload)
+        let ticket = try await gate.request(
+            kind: binding.kind,
+            target: binding.target,
+            digest: binding.digest,
+            title: "approve embed"
+        )
+        let report = await harness.coordinator.execute(
+            session: harness.session,
+            engine: "zero_trust_warroom",
+            action: "embed",
+            payload: payload,
+            origin: .localConsole,
+            approvalID: ticket.id,
+            approvalReceipt: ticket.receipt
+        )
+        XCTAssertEqual(report.outcome, .paused)
+        XCTAssertTrue(report.detail.contains("not been approved"), report.detail)
+        let calls = await harness.recorder.count()
+        XCTAssertEqual(calls, 0)
+        let record = await harness.runtime.record(report.taskID)
+        XCTAssertEqual(record?.state, .awaitingApproval)
+        let gateState = await gate.state(id: ticket.id)
+        XCTAssertEqual(gateState, .pendingUserApproval)
+    }
+
+    func testExplicitRequiresApprovalFlagGatesAndAuditsAnOrdinaryEngine() async throws {
+        let gate = makeApprovalGate()
+        let harness = try await makeHarness(approvalGate: gate, behavior: okBehavior)
+        let payload: [String: JSONValue] = [
+            "topic": .string("demo"),
+            "requiresApproval": .bool(true)
+        ]
+        let pending = await harness.coordinator.execute(
+            session: harness.session,
+            engine: "solo_autopilot",
+            action: "run",
+            payload: payload,
+            origin: .localConsole
+        )
+        XCTAssertEqual(pending.outcome, .paused)
+        let approvalID = try XCTUnwrap(pending.approvalID)
+        let record = await harness.runtime.record(pending.taskID)
+        XCTAssertEqual(record?.state, .awaitingApproval)
+        XCTAssertEqual(record?.gates, [.identity, .authorization, .approval])
+        let calls = await harness.recorder.count()
+        XCTAssertEqual(calls, 0)
+
+        let ticketValue = await gate.ticket(id: approvalID)
+        let ticket = try XCTUnwrap(ticketValue)
+        _ = try await gate.decide(id: approvalID, verb: "approve", receipt: ticket.receipt)
+        let final = await harness.coordinator.resolveApproval(
+            taskID: pending.taskID,
+            session: harness.session,
+            approvalID: approvalID,
+            approvalReceipt: ticket.receipt
+        )
+        XCTAssertEqual(final.outcome, .completed)
+        let trail = await harness.sentinel.auditTrail()
+        XCTAssertEqual(trail.map(\.event.kind), ["operation_admitted", "completed"])
+    }
+
+    func testWarroomCancellationAfterApprovalRecordsCancelledAuditEvent() async throws {
+        let gate = makeApprovalGate()
+        let harness = try await makeHarness(
+            capabilities: ["engine.zero_trust_warroom"],
+            approvalGate: gate,
+            behavior: cooperativeHang
+        )
+        let payload: [String: JSONValue] = ["source": .string("clip.mp4")]
+        let binding = NodeExecutionCoordinator.approvalBinding(
+            engine: "zero_trust_warroom", action: "embed", payload: payload)
+        let ticket = try await gate.request(
+            kind: binding.kind,
+            target: binding.target,
+            digest: binding.digest,
+            title: "approve embed"
+        )
+        _ = try await gate.decide(id: ticket.id, verb: "approve", receipt: ticket.receipt)
+        let execution = Task {
+            await harness.coordinator.execute(
+                session: harness.session,
+                engine: "zero_trust_warroom",
+                action: "embed",
+                payload: payload,
+                origin: .localConsole,
+                approvalID: ticket.id,
+                approvalReceipt: ticket.receipt
+            )
+        }
+        let maybeRunning = await waitForRunning(harness.coordinator)
+        let running = try XCTUnwrap(maybeRunning)
+        let cancellation = await harness.coordinator.cancel(
+            taskID: running.taskID, session: harness.session, reason: "stop export")
+        XCTAssertNotEqual(cancellation.phase, .cancellationFailed)
+        let report = await execution.value
+        XCTAssertEqual(report.outcome, .cancelled)
+        let trail = await harness.sentinel.auditTrail()
+        XCTAssertEqual(trail.map(\.event.kind), ["operation_admitted", "cancelled"])
+        XCTAssertEqual(trail[1].event.evidence["taskID"], report.taskID)
+        XCTAssertEqual(trail[1].event.evidence["approvalID"], ticket.id)
+        XCTAssertEqual(trail[1].event.evidence["engine"], "zero_trust_warroom")
+        XCTAssertEqual(trail[1].event.evidence["action"], "embed")
+    }
+
+    func testCancellingOrRejectingAPendingApprovalRevokesTheTicket() async throws {
+        let gate = makeApprovalGate()
+        let harness = try await makeHarness(
+            capabilities: ["engine.zero_trust_warroom"],
+            approvalGate: gate,
+            behavior: okBehavior
+        )
+        let payload: [String: JSONValue] = ["source": .string("clip.mp4")]
+        let pending = await harness.coordinator.execute(
+            session: harness.session,
+            engine: "zero_trust_warroom",
+            action: "embed",
+            payload: payload,
+            origin: .localConsole
+        )
+        let approvalID = try XCTUnwrap(pending.approvalID)
+        let _ = await harness.coordinator.cancel(
+            taskID: pending.taskID, session: harness.session, reason: "owner changed mind")
+        let record = await harness.runtime.record(pending.taskID)
+        XCTAssertEqual(record?.state, .cancelled)
+        let gateState = await gate.state(id: approvalID)
+        XCTAssertEqual(gateState, .denied)
+        let mapped = await harness.coordinator.taskID(forApprovalID: approvalID)
+        XCTAssertNil(mapped)
+
+        let second = await harness.coordinator.execute(
+            session: harness.session,
+            engine: "zero_trust_warroom",
+            action: "embed",
+            payload: payload,
+            origin: .localConsole
+        )
+        let secondID = try XCTUnwrap(second.approvalID)
+        let cancelled = await harness.coordinator.cancelPendingApproval(
+            approvalID: secondID, reason: "owner rejected")
+        XCTAssertTrue(cancelled)
+        let secondRecord = await harness.runtime.record(second.taskID)
+        XCTAssertEqual(secondRecord?.state, .cancelled)
+        let secondGateState = await gate.state(id: secondID)
+        XCTAssertEqual(secondGateState, .denied)
     }
 
     // MARK: Snapshot
