@@ -395,10 +395,11 @@ public actor ChannelTranscoder {
 
     // MARK: Fast remux
 
-    /// Lossless fast remux for sources that already carry H.264/HEVC video and
-    /// AAC audio in an MP4-family container: compressed samples are copied
-    /// packet-for-packet into the same fMP4 HLS layout (init + segments +
-    /// playlist), with no decode or re-encode.
+    /// Fast path for sources that already carry H.264/HEVC video (and AAC
+    /// audio) in an MP4-family container. A video-only source is remuxed
+    /// packet-for-packet into the fMP4 HLS layout; with an audio track
+    /// AVAssetWriter's HLS profile refuses dual passthrough, so both tracks
+    /// are encoded through the mobile golden settings instead.
     public func remux(
         sourceURL: URL,
         into directory: URL
@@ -422,20 +423,41 @@ public actor ChannelTranscoder {
             200_000, min(ChannelMobileEncode.hdBitRateCap,
                          (fileSize * 8) / max(1, Int(seconds.rounded())))
         )
-        let plan = ChannelRenditionPlan(
-            id: "r\(height)p", width: width, height: height,
-            bandwidth: estimatedBandwidth, codecs: codecs,
-            frameRate: ChannelMobileEncode.standardFrameRate
-        )
+        let nominalFPS = (try? await videoTrack.load(.nominalFrameRate)) ?? 0
+        let sourceFPS = Double(nominalFPS) > 0.5 ? Double(nominalFPS) : 30
+        let plan: ChannelRenditionPlan
+        if audioTrack != nil {
+            plan = ChannelRenditionPlan(
+                id: "r\(height)p", width: width, height: height,
+                bandwidth: estimatedBandwidth,
+                codecs: ChannelMobileEncode.h264CodecString
+                    + ",\(ChannelMobileEncode.audioCodecString)",
+                frameRate: max(1, Int(sourceFPS.rounded()))
+            )
+        } else {
+            plan = ChannelRenditionPlan(
+                id: "r\(height)p", width: width, height: height,
+                bandwidth: estimatedBandwidth, codecs: codecs,
+                frameRate: ChannelMobileEncode.standardFrameRate
+            )
+        }
         let renditionDirectory = directory.appendingPathComponent(plan.id, isDirectory: true)
         try FileManager.default.createDirectory(
             at: renditionDirectory, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
-        let rendition = try await remuxRendition(
-            asset: asset, videoTrack: videoTrack, audioTrack: audioTrack,
-            plan: plan, directory: renditionDirectory
-        )
+        let rendition: ChannelTranscodedRendition
+        if audioTrack != nil {
+            rendition = try await transcodeRendition(
+                asset: asset, videoTrack: videoTrack, audioTrack: audioTrack,
+                plan: plan, directory: renditionDirectory
+            )
+        } else {
+            rendition = try await remuxRendition(
+                asset: asset, videoTrack: videoTrack, audioTrack: audioTrack,
+                plan: plan, directory: renditionDirectory
+            )
+        }
         return ChannelTranscodeOutput(
             durationMs: Int((seconds * 1000).rounded()),
             renditions: [rendition], hasAudio: audioTrack != nil

@@ -14167,6 +14167,22 @@ public actor LocalWebConsoleServer {
                 throw WEBConsoleError.channels(failure)
             }
 
+        case ConsoleRoute.directChannelControl:
+            // POST: native direct video channel verbs. The request carries one
+            // verb; all authentication, invite redemption and signing live in
+            // DirectVideoChannelService / the facade, never in this transport.
+            let body: DirectChannelControlRequest = try decode(DirectChannelControlRequest.self, from: request)
+            let verb = body.verb.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !verb.isEmpty, verb.count <= 64 else {
+                throw WEBConsoleError.channels(.invalid("verb is required"))
+            }
+            switch await facade.directChannelControl(body) {
+            case let .success(report):
+                return try json(report)
+            case let .failure(failure):
+                throw WEBConsoleError.channels(failure)
+            }
+
         case ConsoleRoute.privacyAuthorize:
             // The one console-only privacy route: it raises the TCC dialog, which no
             // tool path may do. The reply is the state macOS settled on, plus the

@@ -19,6 +19,8 @@ final class NodeConfigurationTests: XCTestCase {
         settings.delistd = DelistdConfig.disabled
         settings.cctvql = CctvQLConfig.disabled
         settings.externalIM = ExternalIMConfig.disabled
+        settings.videoChannelDeliveryMode = .dualHybrid
+        settings.directChannelEnabled = true
         return settings
     }
 

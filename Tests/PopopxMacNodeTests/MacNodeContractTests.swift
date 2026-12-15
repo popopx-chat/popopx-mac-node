@@ -309,7 +309,7 @@ final class MacNodeContractTests: XCTestCase {
         // `/api/channels/cover`) and four POST-only writes
         // (`/api/channels/control`, `/api/channels/receipt`,
         // `/api/channels/proof`, `/api/channels/btcpay`).
-        XCTAssertEqual(routes.count, 84)
+        XCTAssertEqual(routes.count, 85)
         for route in routes {
             XCTAssertTrue(route.hasPrefix("/"), route)
             XCTAssertFalse(route.contains(".."), route)

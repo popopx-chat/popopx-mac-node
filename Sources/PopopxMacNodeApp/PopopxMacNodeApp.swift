@@ -43,6 +43,26 @@ enum PopopxMacNodeMain {
     static func main() {
         let arguments = CommandLine.arguments
 
+        // The isolated CLI host must redirect every AppPaths-derived path before
+        // the static root is resolved for the first time.
+        if let index = arguments.firstIndex(of: "--root"), arguments.indices.contains(index + 1) {
+            let raw = arguments[index + 1]
+            let url = raw.hasPrefix("/")
+                ? URL(fileURLWithPath: raw)
+                : URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(raw)
+            setenv("POPOPX_MACNODE_ROOT", url.standardizedFileURL.path, 1)
+        }
+
+        if arguments.contains("--direct-channel-standalone") {
+            Task {
+                let code = await DirectChannelStandalone.run(arguments: arguments)
+                fflush(stdout)
+                fflush(stderr)
+                exit(code)
+            }
+            dispatchMain()
+        }
+
         if arguments.contains("--version") || arguments.contains("-v") {
             print(NodeVersion.current.description)
             exit(0)
@@ -82,6 +102,11 @@ enum PopopxMacNodeMain {
     Usage:
       PopopxMacNodeApp                     Start the menu-bar agent.
       PopopxMacNodeApp --headless          Run the node with no GUI (servers only).
+      PopopxMacNodeApp --direct-channel-standalone --root DIR [--host H] [--port N]
+                                           Serve the native direct video channel with
+                                           no GUI/Keychain; supports --mode, --invite,
+                                           --publish-source, --watermark-source and
+                                           --watermark-approve/--watermark-publish.
       PopopxMacNodeApp --version           Print the version and exit.
       PopopxMacNodeApp --render-icon PATH [--size PX]
                                            Write the brand icon as a PNG and exit.
@@ -370,6 +395,16 @@ public actor NodeConsole: NodeConsoleFacade {
     /// after the store write has been read back; a bare run keeps the document
     /// value, because a volatile store cannot survive the process.
     private let sentinelSecrets: any HubSecretStoring
+    /// Native direct video channel: the LAN-facing HLS/catalogue gateway, its
+    /// POSIX HTTP front, the owner-approved watermark workflow and the
+    /// three-way delivery runtime that hot-switches the direct and Service
+    /// Suite bridge lanes without restarting the node.
+    private var directVideoChannel: DirectVideoChannelService?
+    private var directChannelServer: DirectVideoChannelServer?
+    private var directChannelWorkflow: DirectChannelWatermarkWorkflow?
+    private var channelDeliveryRuntime: ChannelDeliveryRuntime?
+    private var boundDirectHost = ""
+    private var boundDirectPort: UInt16 = 0
     /// Owns the one model pull the node allows at a time. It lives here, not in a
     /// browser tab: closing the console must not cancel a multi-gigabyte download,
     /// and every poll and every menu-bar read sees the same progress card.
@@ -553,6 +588,8 @@ public actor NodeConsole: NodeConsoleFacade {
         // ledger's restart demotion records it as indeterminate instead.
         await meshRuntime?.stop()
         meshRuntime = nil
+        directChannelServer?.stop()
+        directChannelServer = nil
         channelsInvoicePoller?.cancel()
         channelsInvoicePoller = nil
         await signaling.stop()
@@ -2385,6 +2422,58 @@ public actor NodeConsole: NodeConsoleFacade {
             ttlSeconds: ChannelLimits.relayCacheTTLSeconds
         )
         channelsRelayCache = relayCache
+        let current = await settings.current()
+        let directConfig = Self.directChannelRuntimeConfig(from: current)
+        let direct = DirectVideoChannelService(
+            root: AppPaths.directChannel,
+            ledgerURL: AppPaths.directChannelLedgerFile,
+            keyDirectory: AppPaths.directChannelKeyDirectory,
+            mediaDirectory: AppPaths.directChannelMediaDirectory,
+            stagingDirectory: AppPaths.directChannelStagingDirectory,
+            serviceId: directConfig.serviceId,
+            displayName: directConfig.channelName,
+            enabled: directConfig.directActive
+        )
+        let runtime = ChannelDeliveryRuntime(config: directConfig, directChannel: direct)
+        _ = await runtime.apply(directConfig)
+        let approvalSigner = OneShotApprovalSigner.loadOrCreate(at: AppPaths.oneShotApprovalKeyFile)
+        let workflowGate = OneShotApprovalGate(signer: approvalSigner, notify: { [weak self] ticket in
+            await self?.deliverGovernanceCard(ticket, domain: "direct_channel")
+        })
+        let workflow = DirectChannelWatermarkWorkflow(
+            gate: workflowGate,
+            direct: direct,
+            outputDirectory: AppPaths.output,
+            embed: { [weak self] payload in
+                guard let self else {
+                    return CommandResult(
+                        engine: .zeroTrustWarroom,
+                        ok: false,
+                        headline: "node stopped before embed"
+                    )
+                }
+                return await self.engines.invoke(.zeroTrustWarroom, action: "embed", payload: payload)
+            },
+            publish: { [weak self] sourceURL, channelID, title, description, requestedVideo, watermark in
+                guard let self else { throw ChannelFailure.unavailable("node stopped before publication") }
+                return try await self.publishDirectWatermarkedVideo(
+                    sourceURL: sourceURL,
+                    channelID: channelID,
+                    title: title,
+                    description: description,
+                    requestedVideo: requestedVideo,
+                    watermark: watermark
+                )
+            }
+        )
+        directVideoChannel = direct
+        channelDeliveryRuntime = runtime
+        directChannelWorkflow = workflow
+        directChannelServer = DirectVideoChannelServer(
+            service: direct,
+            host: directConfig.bindHost,
+            port: directConfig.bindPort
+        )
         channels = ChannelService(
             sink: ChannelPhoneSink({ [weak self] frame, channel in
                 await self?.deliverChannelUpdate(frame, channel: channel)
@@ -2394,14 +2483,132 @@ public actor NodeConsole: NodeConsoleFacade {
             nodeID: nodeID,
             secrets: channelsSecrets,
             transport: URLSessionExternalIMTransport(),
-            relayCache: relayCache
+            relayCache: relayCache,
+            directChannel: direct
         )
+        await syncDirectChannelServer(active: directConfig.directActive, host: directConfig.bindHost, port: directConfig.bindPort)
         startChannelInvoicePolling()
         await hub.publish(
             .system,
             "POPOPX 频道服务已装配 / POPOPX Channels assembled",
             level: .notice,
             payload: ["nodeID": .string(nodeID)]
+        )
+    }
+
+    /// The runtime config the active settings document maps to. Bind overrides
+    /// come from the environment so an isolated CLI run can pick its own LAN
+    /// port without editing the owner's document; the gateway origin is what a
+    /// phone on the same LAN can actually reach.
+    static func directChannelRuntimeConfig(
+        from document: NodeSettings,
+        existing: RuntimeConfig? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> RuntimeConfig {
+        let host = environment["POPOPX_DIRECT_CHANNEL_HOST"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? existing?.bindHost
+            ?? "0.0.0.0"
+        let port = environment["POPOPX_DIRECT_CHANNEL_PORT"].flatMap { UInt16($0) }
+            ?? existing?.bindPort
+            ?? 18_920
+        let gateway = DirectChannelWire.normalizeOrigin(environment["POPOPX_DIRECT_CHANNEL_GATEWAY"])
+            ?? existing?.gatewayOrigin
+            ?? DirectChannelNetwork.gatewayOrigin(port: port)
+        let cleanedName = DirectChannelWire.cleanText(document.nodeName, limit: 160)
+        let channelName = cleanedName.isEmpty ? existing?.channelName : cleanedName
+        return RuntimeConfig(
+            mode: document.resolvedVideoChannelDeliveryMode,
+            directChannelEnabled: document.isDirectChannelEnabled,
+            bindHost: host,
+            bindPort: port,
+            gatewayOrigin: gateway,
+            serviceId: existing?.serviceId,
+            channelName: channelName,
+            suiteBridgeOrigin: existing?.suiteBridgeOrigin
+        )
+    }
+
+    /// Starts, stops or rebinds the LAN listener to match the delivery runtime.
+    /// Switching to a mode whose direct lane is off closes the socket at once;
+    /// switching back reopens it on the same ledger and keys.
+    @discardableResult
+    private func syncDirectChannelServer(active: Bool, host: String, port: UInt16) async -> String? {
+        if !active {
+            directChannelServer?.stop()
+            return nil
+        }
+        if let server = directChannelServer, server.isRunning, boundDirectHost == host, boundDirectPort == port {
+            return nil
+        }
+        directChannelServer?.stop()
+        let server = DirectVideoChannelServer(service: directVideoChannel!, host: host, port: port)
+        directChannelServer = server
+        do {
+            let bound = try server.start()
+            boundDirectHost = host
+            boundDirectPort = bound
+            await hub.publish(
+                .system,
+                "直连视频号已监听 \(host):\(bound) / direct video channel listening",
+                level: .success,
+                payload: ["host": .string(host), "port": .int(Int(bound))]
+            )
+            return nil
+        } catch {
+            let failure = Self.channelFailure(error)
+            await hub.publish(
+                .system,
+                "直连视频号监听失败 / direct video channel failed to bind: \(failure)",
+                level: .warning,
+                payload: ["host": .string(host), "port": .int(Int(port))]
+            )
+            return "\(failure)"
+        }
+    }
+
+    private func publishDirectWatermarkedVideo(
+        sourceURL: URL,
+        channelID: String,
+        title: String,
+        description: String,
+        requestedVideo: String?,
+        watermark: DirectChannelWatermarkInfo
+    ) async throws -> ChannelControlReport {
+        guard let channels else {
+            throw ChannelFailure.unavailable("频道服务未装配 / no channel service is assembled")
+        }
+        return try await channels.publishExternalSource(
+            sourceURL: sourceURL,
+            channelID: channelID,
+            requestedVideo: requestedVideo,
+            title: title,
+            description: description,
+            deleteSource: false,
+            watermark: watermark
+        )
+    }
+
+    /// Applies the settings document's delivery mode and direct switch without
+    /// rebuilding the ledger, keys, sessions or the channel service.
+    private func applyChannelDelivery(from document: NodeSettings) async {
+        guard let runtime = channelDeliveryRuntime else { return }
+        let existing = await runtime.currentConfig()
+        let config = Self.directChannelRuntimeConfig(from: document, existing: existing)
+        let status = await runtime.apply(config)
+        _ = await syncDirectChannelServer(
+            active: status.directActive,
+            host: config.bindHost,
+            port: config.bindPort
+        )
+        await hub.publish(
+            .system,
+            "视频号投递模式已切换为 \(config.mode.rawValue) / video channel delivery mode \(config.mode.rawValue)",
+            level: .notice,
+            payload: [
+                "mode": .string(config.mode.rawValue),
+                "directActive": .bool(status.directActive),
+                "suiteBridgeActive": .bool(status.suiteBridgeActive)
+            ]
         )
     }
 
@@ -2620,6 +2827,196 @@ public actor NodeConsole: NodeConsoleFacade {
         } catch {
             return .failure(Self.channelFailure(error))
         }
+    }
+
+    /// Console control plane for the native direct video channel: status,
+    /// invites (with a scannable QR), watermark approval, publication, video
+    /// and session management, plus the three-way delivery hot switch. Every
+    /// verb returns the same report shape so the browser, the menu bar and
+    /// the standalone CLI read one truth.
+    public func directChannelControl(
+        _ request: DirectChannelControlRequest
+    ) async -> Result<DirectChannelControlReport, ChannelFailure> {
+        guard let direct = directVideoChannel else {
+            return .failure(.unavailable("本地直连视频号未装配 / no direct video channel is assembled"))
+        }
+        let verb = request.verb.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        do {
+            switch verb {
+            case "status":
+                let report = await enrichedDirectReport(await direct.status(), verb: "status")
+                return .success(report)
+            case "invite", "invite_create", "create_invite":
+                let config = await channelDeliveryRuntime?.currentConfig()
+                let gateway = request.gatewayOrigin ?? config?.gatewayOrigin
+                let report = try await direct.createInvite(
+                    singleUse: request.singleUse ?? false,
+                    ttlSeconds: request.expiresInSeconds,
+                    label: request.label ?? request.title ?? "",
+                    gatewayOrigin: gateway
+                )
+                return .success(await enrichedDirectReport(report, verb: "invite_create", includeQR: true, pixelSize: request.pixelSize ?? 512))
+            case "invites", "list_invites":
+                return .success(await enrichedDirectReport(try await direct.listInvites(), verb: "invites"))
+            case "revoke_invite":
+                let id = request.inviteId ?? request.video ?? ""
+                return .success(await enrichedDirectReport(try await direct.revokeInvite(id: id), verb: "revoke_invite"))
+            case "revoke_sessions", "revoke_sessions_all":
+                if request.channel?.lowercased() == "suite" {
+                    await channelDeliveryRuntime?.revokeSuiteBridgeTokens()
+                    let base = await direct.status()
+                    return .success(await enrichedDirectReport(base, verb: "revoke_sessions"))
+                }
+                return .success(await enrichedDirectReport(try await direct.revokeAllSessions(), verb: "revoke_sessions"))
+            case "videos", "list_videos":
+                return .success(await enrichedDirectReport(try await direct.listVideos(), verb: "videos"))
+            case "remove_video", "video_remove":
+                guard let videoID = request.video else {
+                    throw ChannelFailure.invalid("video id is required")
+                }
+                return .success(await enrichedDirectReport(try await direct.removeVideo(videoID: videoID), verb: "remove_video"))
+            case "set_display_name", "display_name":
+                let name = request.title ?? request.label ?? request.detail ?? ""
+                return .success(await enrichedDirectReport(try await direct.setDisplayName(name), verb: "set_display_name"))
+            case "set_mode", "mode", "set_video_channel_delivery_mode":
+                guard let mode = request.mode else {
+                    throw ChannelFailure.invalid("mode is required (directOnly, suiteBridgeOnly or dualHybrid)")
+                }
+                var document = await settings.current()
+                if document.resolvedVideoChannelDeliveryMode != mode {
+                    document = document.withVideoChannelDeliveryMode(mode)
+                    _ = await updateSettings(document)
+                }
+                return .success(await enrichedDirectReport(await direct.status(), verb: "set_mode"))
+            case "set_direct_enabled", "direct_enabled":
+                guard let enabled = request.directChannelEnabled else {
+                    throw ChannelFailure.invalid("directChannelEnabled is required")
+                }
+                var document = await settings.current()
+                if document.isDirectChannelEnabled != enabled {
+                    document = document.withDirectChannelEnabled(enabled)
+                    _ = await updateSettings(document)
+                }
+                return .success(await enrichedDirectReport(await direct.status(), verb: "set_direct_enabled"))
+            case "issue_suite_token", "suite_bridge_token":
+                guard let runtime = channelDeliveryRuntime else {
+                    throw ChannelFailure.unavailable("delivery runtime is not assembled")
+                }
+                guard let token = await runtime.issueSuiteBridgeToken(ttlSeconds: request.expiresInSeconds) else {
+                    throw ChannelFailure.refused("Service Suite bridge lane is not active in this mode")
+                }
+                var report = await enrichedDirectReport(await direct.status(), verb: "issue_suite_token")
+                report.token = token
+                report.detail = "suite bridge token issued; direct tickets remain isolated"
+                return .success(report)
+            case "revoke_suite_tokens":
+                guard let runtime = channelDeliveryRuntime else {
+                    throw ChannelFailure.unavailable("delivery runtime is not assembled")
+                }
+                await runtime.revokeSuiteBridgeTokens()
+                return .success(await enrichedDirectReport(await direct.status(), verb: "revoke_suite_tokens"))
+            case "publish", "publish_external":
+                guard let channels else {
+                    throw ChannelFailure.unavailable("频道服务未装配 / no channel service is assembled")
+                }
+                let rawSource = request.source ?? request.detail ?? ""
+                guard !rawSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw ChannelFailure.invalid("publish needs a source file path")
+                }
+                let sourceURL = URL(fileURLWithPath: (rawSource as NSString).expandingTildeInPath).standardizedFileURL
+                let channelID = request.channelId ?? request.channel ?? "direct"
+                let title = request.title ?? sourceURL.deletingPathExtension().lastPathComponent
+                let outcome = try await channels.publishExternalSource(
+                    sourceURL: sourceURL,
+                    channelID: channelID,
+                    requestedVideo: request.video,
+                    title: title,
+                    description: request.description ?? "",
+                    deleteSource: false,
+                    watermark: nil
+                )
+                var report = await enrichedDirectReport(await direct.status(), verb: "publish_external")
+                report.ok = outcome.ok
+                report.detail = outcome.detail
+                report.videoId = outcome.video ?? request.video
+                report.manifestDigest = outcome.manifestDigest
+                return .success(report)
+            case "watermark_request":
+                guard let workflow = directChannelWorkflow else {
+                    throw ChannelFailure.unavailable("watermark workflow is not assembled")
+                }
+                let rawSource = request.source ?? ""
+                let output = try await workflow.requestEmbed(
+                    inputPath: rawSource,
+                    queueID: request.queueId ?? 0,
+                    queueName: request.queueName,
+                    channelID: request.channelId ?? request.channel ?? "direct",
+                    title: request.title ?? "",
+                    description: request.description ?? "",
+                    requestedVideoID: request.video
+                )
+                return .success(await enrichedDirectReport(output, verb: "watermark_request"))
+            case "watermark_approve":
+                guard let workflow = directChannelWorkflow else {
+                    throw ChannelFailure.unavailable("watermark workflow is not assembled")
+                }
+                let output = try await workflow.approve(approvalId: request.approvalId ?? "")
+                return .success(await enrichedDirectReport(output, verb: "watermark_approve"))
+            case "watermark_reject":
+                guard let workflow = directChannelWorkflow else {
+                    throw ChannelFailure.unavailable("watermark workflow is not assembled")
+                }
+                let output = try await workflow.reject(approvalId: request.approvalId ?? "")
+                return .success(await enrichedDirectReport(output, verb: "watermark_reject"))
+            case "watermark_publish":
+                guard let workflow = directChannelWorkflow else {
+                    throw ChannelFailure.unavailable("watermark workflow is not assembled")
+                }
+                let output = try await workflow.publishApproved(approvalId: request.approvalId ?? "")
+                return .success(await enrichedDirectReport(output, verb: "watermark_publish"))
+            case "pending_approvals", "watermark_pending":
+                var base = await direct.status()
+                base.verb = "pending_approvals"
+                return .success(await enrichedDirectReport(base, verb: "pending_approvals"))
+            default:
+                throw ChannelFailure.invalid("unknown direct channel verb: \(verb)")
+            }
+        } catch {
+            return .failure(Self.channelFailure(error))
+        }
+    }
+
+    private func enrichedDirectReport(
+        _ base: DirectChannelControlReport,
+        verb: String? = nil,
+        includeQR: Bool = false,
+        pixelSize: Int = 512
+    ) async -> DirectChannelControlReport {
+        var report = base
+        if let verb { report.verb = verb }
+        if let runtime = channelDeliveryRuntime {
+            let status = await runtime.status()
+            report.mode = status.mode
+            report.directActive = status.directActive
+            report.suiteBridgeActive = status.suiteBridgeActive
+            report.bindHost = status.bindHost
+            report.bindPort = status.bindPort
+            if report.gatewayOrigin == nil { report.gatewayOrigin = status.gatewayOrigin }
+            if report.serviceId == nil { report.serviceId = status.serviceId }
+            report.suiteBridgeTokenCount = status.suiteBridgeTokenCount
+            if report.enabled == nil { report.enabled = status.directEnabled }
+        }
+        if let workflow = directChannelWorkflow {
+            report.pendingApprovals = await workflow.pendingApprovals()
+            report.pendingCount = await workflow.pendingCount()
+        }
+        if includeQR, let link = report.link, report.qrPngBase64 == nil {
+            report.qrPngBase64 = DirectVideoChannelService.renderQR(link: link, pixelSize: pixelSize)?.png.base64EncodedString()
+        }
+        if report.identity == nil {
+            report.identity = try? await directVideoChannel?.identity()
+        }
+        return report
     }
 
     /// `ChannelFailure` already carries its class and status; anything else a
@@ -4753,6 +5150,7 @@ public actor NodeConsole: NodeConsoleFacade {
         await configureGovernance(from: stored)
         await configureExternalIM(from: stored)
         await configureSparkleUpdate(from: stored)
+        await applyChannelDelivery(from: stored)
         await hub.publish(
             .settings,
             "配置已保存（修订 \(stored.revision)）/ settings saved",
@@ -7150,6 +7548,45 @@ final class NodeModel: ObservableObject {
         Task { _ = await console?.rotatePairing() }
     }
 
+    /// Switches the three-way video channel delivery mode. The save walks the
+    /// same `updateSettings` path as the web console, whose channel handler
+    /// applies the change to the delivery runtime immediately — no restart.
+    func setVideoChannelDeliveryMode(_ mode: VideoChannelDeliveryMode) {
+        Task {
+            guard let console else { return }
+            var document = await SettingsStore.shared.current()
+            guard document.resolvedVideoChannelDeliveryMode != mode else { return }
+            document = document.withVideoChannelDeliveryMode(mode)
+            _ = await console.updateSettings(document)
+            await ConsoleEventHub.shared.publish(
+                .system,
+                "视频号投递模式：\(mode.titleZh) / video channel delivery mode \(mode.rawValue)",
+                level: .notice,
+                payload: ["mode": .string(mode.rawValue)]
+            )
+            refreshNow()
+        }
+    }
+
+    func setDirectChannelEnabled(_ enabled: Bool) {
+        Task {
+            guard let console else { return }
+            var document = await SettingsStore.shared.current()
+            guard document.isDirectChannelEnabled != enabled else { return }
+            document = document.withDirectChannelEnabled(enabled)
+            _ = await console.updateSettings(document)
+            await ConsoleEventHub.shared.publish(
+                .system,
+                enabled
+                    ? "本地直连视频号已开启 / direct video channel enabled"
+                    : "本地直连视频号已关闭 / direct video channel disabled",
+                level: .notice,
+                payload: ["directChannelEnabled": .bool(enabled)]
+            )
+            refreshNow()
+        }
+    }
+
     /// Pins the local language model to a catalog id (any reference the catalog
     /// recognises works), or clears the pin with an empty string so the node goes
     /// back to the hardware tier. Same settings document the console edits, so the
@@ -8907,6 +9344,32 @@ struct MenuBarContent: View {
                         )
                     )
                 }
+            } else {
+                Text(label("加载中…", "Loading…")).disabled(true)
+            }
+        }
+
+        Menu(label("视频号投递", "Video Channel Delivery")) {
+            if let snapshot = model.snapshot {
+                Picker(label("投递模式", "Delivery mode"), selection: Binding(
+                    get: { snapshot.settings.resolvedVideoChannelDeliveryMode },
+                    set: { model.setVideoChannelDeliveryMode($0) }
+                )) {
+                    ForEach(VideoChannelDeliveryMode.allCases, id: \.self) { mode in
+                        Text(language.text(zh: mode.titleZh, en: mode.titleEn)).tag(mode)
+                    }
+                }
+                Divider()
+                Toggle(label("启用本地直连端点", "Enable local direct endpoints"), isOn: Binding(
+                    get: { snapshot.settings.isDirectChannelEnabled },
+                    set: { model.setDirectChannelEnabled($0) }
+                ))
+                Text(label(
+                    "双模并行时，本地直连与 Service Suite 桥接各自独立运行，令牌互不共享。",
+                    "In dual hybrid mode the local direct lane and the Service Suite bridge run independently with isolated tokens."
+                ))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
             } else {
                 Text(label("加载中…", "Loading…")).disabled(true)
             }

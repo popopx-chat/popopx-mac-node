@@ -715,7 +715,7 @@ final class GodsEyeViewTests: XCTestCase {
         XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.channelReceipt))
         XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.channelProof))
         XCTAssertTrue(ConsoleRoute.all.contains(ConsoleRoute.channelBTCPay))
-        XCTAssertEqual(ConsoleRoute.all.count, 84)
+        XCTAssertEqual(ConsoleRoute.all.count, 85)
         XCTAssertFalse(GodsEyeViewSnapshot.disabled.enabled)
         XCTAssertFalse(GodsEyeViewSnapshot.disabled.running)
         XCTAssertEqual(GodsEyeViewSnapshot.disabled.bindHost, "127.0.0.1")
