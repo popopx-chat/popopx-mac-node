@@ -114,6 +114,8 @@ public enum NodeConfiguration {
         "language": .user,
         "nodeName": .user,
         "lightweight": .user,
+        "videoChannelDeliveryMode": .user,
+        "directChannelEnabled": .engine,
         "wizardCompletedAt": .runtime,
         "launchAtLogin": .user,
 

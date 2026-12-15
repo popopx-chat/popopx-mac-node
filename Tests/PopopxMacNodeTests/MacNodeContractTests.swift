@@ -308,8 +308,10 @@ final class MacNodeContractTests: XCTestCase {
         // `/api/channels/manifest`, `/api/channels/segment`,
         // `/api/channels/cover`) and four POST-only writes
         // (`/api/channels/control`, `/api/channels/receipt`,
-        // `/api/channels/proof`, `/api/channels/btcpay`).
-        XCTAssertEqual(routes.count, 84)
+        // `/api/channels/proof`, `/api/channels/btcpay`), and the Self-Hosted
+        // Tip Gateway adds two: one readable GET (`/api/tipping`) and one
+        // POST-only control surface (`/api/tipping/control`).
+        XCTAssertEqual(routes.count, 87)
         for route in routes {
             XCTAssertTrue(route.hasPrefix("/"), route)
             XCTAssertFalse(route.contains(".."), route)

@@ -31,6 +31,10 @@ public actor ChannelService {
     /// Bounded ciphertext relay cache for verified relay segments; nil in
     /// builds that never assemble a relay.
     private let relayCache: ChannelRelayCache?
+    /// Optional native direct video channel: when present, every successful
+    /// publication also stages plaintext HLS files and registers the video in
+    /// the direct channel catalogue. Nil leaves the classic pipeline untouched.
+    private let directChannel: DirectVideoChannelService?
 
     public init(
         root: URL = AppPaths.channels,
@@ -45,6 +49,7 @@ public actor ChannelService {
         transport: (any ExternalIMTransport)? = nil,
         btcpayServer: String = "https://bpay.popopx.im",
         relayCache: ChannelRelayCache? = nil,
+        directChannel: DirectVideoChannelService? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.store = ChannelStore(
@@ -59,6 +64,7 @@ public actor ChannelService {
         self.transport = transport
         self.btcpayServer = btcpayServer
         self.relayCache = relayCache
+        self.directChannel = directChannel
         self.now = now
     }
 
@@ -659,6 +665,36 @@ public actor ChannelService {
         )
     }
 
+    /// Publishes a local video file straight into a channel. Used by the
+    /// direct-channel operator flow (ordinary programmes and owner-approved
+    /// zero_trust_warroom watermarked copies). When the service carries a
+    /// `DirectVideoChannelService`, the transcoded HLS files are staged and
+    /// registered in the direct catalogue in the same step.
+    public func publishExternalSource(
+        sourceURL: URL,
+        channelID: String,
+        requestedVideo: String? = nil,
+        title: String? = nil,
+        description: String = "",
+        deleteSource: Bool = false,
+        watermark: DirectChannelWatermarkInfo? = nil
+    ) async throws -> ChannelControlReport {
+        let url = sourceURL.standardizedFileURL
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue else {
+            throw ChannelFailure.invalid("the external source file does not exist")
+        }
+        return try await publishSource(
+            channelID: channelID, sourceURL: url, displayName: url.lastPathComponent,
+            requestedVideo: requestedVideo, requestedTitle: title,
+            accessOverride: nil, renditionOverride: nil,
+            coverAt: nil, deleteSource: deleteSource, decideStrategy: true,
+            reportVerb: "publish_external",
+            description: description, watermark: watermark
+        )
+    }
+
     /// The one publication pipeline: transcode (or fast-remux for external
     /// sources that already conform), 720 px cover, per-video content key
     /// sealing, Merkle root, Ed25519-signed manifest and the signed update
@@ -676,7 +712,9 @@ public actor ChannelService {
         coverAt: Double?,
         deleteSource: Bool,
         decideStrategy: Bool,
-        reportVerb: String
+        reportVerb: String,
+        description: String = "",
+        watermark: DirectChannelWatermarkInfo? = nil
     ) async throws -> ChannelControlReport {
         let at = now()
         let state = await store.current()
@@ -690,6 +728,7 @@ public actor ChannelService {
         let title = Self.cleanText(requestedTitle, limit: 160)
             ?? Self.cleanText(stem, limit: 160) ?? "Untitled"
         let videoID = try Self.videoID(requestedVideo, title: title)
+        let directDescription = DirectChannelWire.cleanText(description, limit: 4_000)
 
         let channelDirectory = await store.channelDirectory(channelID)
         let videosDirectory = channelDirectory.appendingPathComponent("videos", isDirectory: true)
@@ -709,6 +748,21 @@ public actor ChannelService {
             attributes: [.posixPermissions: 0o700]
         )
 
+        var directStaging: DirectStagingContext?
+        if let directChannel {
+            do {
+                let directory = try await directChannel.beginStaging(videoID: videoID)
+                directStaging = DirectStagingContext(
+                    service: directChannel, directory: directory,
+                    videoID: videoID, channelID: channelID, title: title,
+                    description: directDescription, watermark: watermark
+                )
+            } catch {
+                try? FileManager.default.removeItem(at: partial)
+                throw error
+            }
+        }
+
         var moved = false
         let prepared: (PreparedPublish, ChannelIngestStrategy)
         do {
@@ -716,7 +770,7 @@ public actor ChannelService {
                 source: sourceURL, into: partial, channel: channel,
                 channelID: channelID, videoID: videoID, title: title, access: access,
                 at: at, override: renditionOverride, coverAt: coverAt,
-                decideStrategy: decideStrategy
+                decideStrategy: decideStrategy, directStaging: directStaging
             )
             try await commit(
                 output: prepared.0, channel: channel, channelID: channelID, videoID: videoID,
@@ -728,16 +782,49 @@ public actor ChannelService {
                 try? FileManager.default.removeItem(at: final)
             }
             try? FileManager.default.removeItem(at: partial)
+            if let directStaging {
+                await directStaging.service.discardStaging(directStaging.directory)
+            }
             throw error
-        }
-        if deleteSource {
-            try? FileManager.default.removeItem(at: sourceURL)
         }
 
         guard let video = (await store.current()).videos.first(where: {
             $0.channel == channelID && $0.id == videoID
         }) else {
+            try? FileManager.default.removeItem(at: final)
+            if let directStaging {
+                await directStaging.service.discardStaging(directStaging.directory)
+            }
             throw ChannelFailure.failed("the video row could not be read back")
+        }
+        if let directStaging {
+            let registration = DirectChannelVideoRegistration(
+                videoID: videoID,
+                channelID: channelID,
+                title: title,
+                description: directDescription,
+                durationMs: prepared.0.durationMs,
+                hasAudio: prepared.0.hasAudio,
+                renditions: prepared.0.directRenditions,
+                watermark: directStaging.watermark,
+                manifestSha256: video.manifestSha256,
+                publishedAtMs: Int(at.timeIntervalSince1970 * 1_000)
+            )
+            do {
+                _ = try await directStaging.service.commitStaging(
+                    registration: registration,
+                    stagingDirectory: directStaging.directory
+                )
+            } catch {
+                await rollbackPublication(
+                    channelID: channelID, videoID: videoID, final: final, at: at
+                )
+                await directStaging.service.discardStaging(directStaging.directory)
+                throw error
+            }
+        }
+        if deleteSource {
+            try? FileManager.default.removeItem(at: sourceURL)
         }
         let signingKey = try await store.signingKey(channelID)
         var frame = ChannelUpdateFrame(
@@ -1183,13 +1270,26 @@ public actor ChannelService {
         var segmentBytes: Int
         var durationMs: Int
         var strategy: ChannelIngestStrategy
+        var directRenditions: [DirectChannelRenditionRegistration] = []
+        var hasAudio: Bool = false
+    }
+
+    private struct DirectStagingContext {
+        let service: DirectVideoChannelService
+        let directory: URL
+        let videoID: String
+        let channelID: String
+        let title: String
+        let description: String
+        let watermark: DirectChannelWatermarkInfo?
     }
 
     private func transcode(
         source: URL, into partial: URL, channel: ChannelRecord,
         channelID: String, videoID: String, title: String, access: String,
         at: Date, override: ChannelRenditionPlan?,
-        coverAt: Double? = nil, decideStrategy: Bool = false
+        coverAt: Double? = nil, decideStrategy: Bool = false,
+        directStaging: DirectStagingContext? = nil
     ) async throws -> (PreparedPublish, ChannelIngestStrategy) {
         var strategy = ChannelIngestStrategy.transcode
         if decideStrategy, override == nil {
@@ -1239,6 +1339,13 @@ public actor ChannelService {
             coverData = data
         }
         try coverData.write(to: partial.appendingPathComponent("cover.jpg"), options: [.atomic])
+        if let directStaging {
+            try Self.copyPlainFile(
+                from: partial.appendingPathComponent("cover.jpg"),
+                to: directStaging.directory.appendingPathComponent("cover.jpg"),
+                label: "cover"
+            )
+        }
         let coverRef = ChannelFileRef(
             name: "cover.jpg", sha256: Digest.sha256Hex(coverData), bytes: coverData.count
         )
@@ -1248,6 +1355,7 @@ public actor ChannelService {
         var segmentCount = 0
         var segmentBytes = 0
         var playlistBytes = 0
+        var directRenditions: [DirectChannelRenditionRegistration] = []
         for rendition in output.renditions {
             let plan = rendition.plan
             let playlistData: Data
@@ -1255,6 +1363,43 @@ public actor ChannelService {
                 playlistData = try Data(contentsOf: rendition.playlistURL)
             } catch {
                 throw ChannelFailure.failed("a playlist could not be read back")
+            }
+            if let directStaging {
+                let planStaging = directStaging.directory.appendingPathComponent(
+                    plan.id, isDirectory: true
+                )
+                do {
+                    try FileManager.default.createDirectory(
+                        at: planStaging, withIntermediateDirectories: false,
+                        attributes: [.posixPermissions: 0o700]
+                    )
+                } catch {
+                    throw ChannelFailure.failed("direct channel staging could not be created")
+                }
+                try Self.copyPlainData(
+                    playlistData,
+                    to: planStaging.appendingPathComponent("media.m3u8"),
+                    label: "playlist"
+                )
+                try Self.copyPlainFile(
+                    from: rendition.initURL,
+                    to: planStaging.appendingPathComponent("init.mp4"),
+                    label: "init segment"
+                )
+                for segment in rendition.segments {
+                    try Self.copyPlainFile(
+                        from: segment.url,
+                        to: planStaging.appendingPathComponent(segment.name),
+                        label: "segment"
+                    )
+                }
+                directRenditions.append(DirectChannelRenditionRegistration(
+                    id: plan.id, width: plan.width, height: plan.height,
+                    bandwidth: plan.bandwidth, codecs: plan.codecs,
+                    frameRate: plan.frameRate, initName: "init.mp4",
+                    segmentNames: rendition.segments.map(\.name),
+                    segmentDurationMs: rendition.segments.first?.durationMs ?? 0
+                ))
             }
             let initRef = try sealFile(
                 at: rendition.initURL, name: "\(plan.id)/init.mp4", contentKey: contentKey
@@ -1294,9 +1439,37 @@ public actor ChannelService {
             coverRef: coverRef, coverBytes: coverData.count,
             playlistBytes: playlistBytes, segmentCount: segmentCount,
             segmentBytes: segmentBytes, durationMs: output.durationMs,
-            strategy: strategy
+            strategy: strategy, directRenditions: directRenditions,
+            hasAudio: output.hasAudio
         )
         return (prepared, strategy)
+    }
+
+    private static func copyPlainData(_ data: Data, to destination: URL, label: String) throws {
+        do {
+            try data.write(to: destination, options: [.atomic])
+        } catch {
+            throw ChannelFailure.failed("direct channel staging could not copy the \(label)")
+        }
+    }
+
+    private static func copyPlainFile(from source: URL, to destination: URL, label: String) throws {
+        do {
+            try FileManager.default.copyItem(at: source, to: destination)
+        } catch {
+            throw ChannelFailure.failed("direct channel staging could not copy the \(label)")
+        }
+    }
+
+    private func rollbackPublication(channelID: String, videoID: String, final: URL, at: Date) async {
+        try? await store.update { state in
+            state.videos.removeAll { $0.channel == channelID && $0.id == videoID }
+            state.audit.append(ChannelAuditRow(
+                at: at.ppxISO8601, channel: channelID, action: "publish",
+                outcome: "rolled_back", subjectFingerprint: ""
+            ))
+        }
+        try? FileManager.default.removeItem(at: final)
     }
 
     private func commit(

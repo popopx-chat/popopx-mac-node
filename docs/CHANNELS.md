@@ -521,10 +521,12 @@ own channels.
   detection is magic-first (`ftyp` brand, EBML `webm`/`matroska`, RIFF `AVI`);
   the extension only breaks ties inside one family.
 - Strategy (`ChannelExternalIngest.decide`): standard MP4-family container with
-  H.264/HEVC video and (if present) AAC audio → `fast_remux` (packet-for-packet
-  passthrough into the same init/segments/playlist layout, seconds, no re-encode);
-  anything else → `transcode` through VideoToolbox with the mobile golden encode
-  and compressed cover. MKV/WebM/AVI are recognised but refused with an honest
+  H.264/HEVC video and (if present) AAC audio → `fast_remux` (video-only sources
+  pass packet-for-packet into the same init/segments/playlist layout with no
+  re-encode; because AVAssetWriter's HLS profile refuses dual passthrough, an
+  audio track routes both tracks through the mobile golden encode); anything
+  else → `transcode` through VideoToolbox with the mobile golden encode and
+  compressed cover. MKV/WebM/AVI are recognised but refused with an honest
   "needs a demuxer this node does not bundle" error.
 - Console panel (`发布新视频`): system file picker (`<input type=file>` opens the
   macOS file chooser) or drag-and-drop; files are uploaded in 2 MiB base64 chunks
