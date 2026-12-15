@@ -68,12 +68,20 @@ public actor ENGRenderGate {
     private var holders: [String: Holder] = [:]
     private var waiters: [Waiter] = []
     private let maxLightConcurrent: Int
+    private let totalMemoryGB: @Sendable () -> Int
+    private let freeMemoryGB: @Sendable () -> Int
     private var totalAdmitted = 0
     private var totalRefusedImpossible = 0
     private var peakResidentGB = 0
 
-    public init(maxLightConcurrent: Int = 2) {
+    public init(
+        maxLightConcurrent: Int = 2,
+        totalMemoryGB: @escaping @Sendable () -> Int = { ENGSysMemory.totalGB },
+        freeMemoryGB: @escaping @Sendable () -> Int = { ENGSysMemory.freeGB() }
+    ) {
         self.maxLightConcurrent = max(1, maxLightConcurrent)
+        self.totalMemoryGB = totalMemoryGB
+        self.freeMemoryGB = freeMemoryGB
     }
 
     /// Suspends until admitted. `nil` means "this machine can never satisfy the
@@ -83,7 +91,7 @@ public actor ENGRenderGate {
     public func reserve(weight: ENGRenderGate.Weight, memoryGB: Int) async -> String? {
         let requirement = max(1, memoryGB)
         let token = "slot-\(TextKit.fingerprint(UUID().uuidString, length: 12))"
-        if requirement > max(1, ENGSysMemory.totalGB) {
+        if requirement > max(1, totalMemoryGB()) {
             totalRefusedImpossible += 1
             return nil
         }
@@ -92,6 +100,10 @@ public actor ENGRenderGate {
         }
         let granted = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             waiters.append(Waiter(token: token, weight: weight, memoryGB: requirement, continuation: continuation))
+            // An empty holder set means nobody can make room: `pump` wakes the
+            // impossible waiter with `false` immediately instead of parking it
+            // forever without a release ever arriving.
+            pump()
         }
         return granted ? token : nil
     }
@@ -110,7 +122,7 @@ public actor ENGRenderGate {
             "maxLightConcurrent": .int(maxLightConcurrent),
             "queued": .int(waiters.count),
             "reservedGB": .int(reserved),
-            "freeGB": .int(ENGSysMemory.freeGB()),
+            "freeGB": .int(freeMemoryGB()),
             "totalAdmitted": .int(totalAdmitted),
             "refusedImpossible": .int(totalRefusedImpossible),
             "peakResidentGB": .int(peakResidentGB)
@@ -130,7 +142,7 @@ public actor ENGRenderGate {
         if weight == .light && lightActive >= maxLightConcurrent { return nil }
 
         let reserved = holders.values.reduce(0) { $0 + $1.memoryGB }
-        let projectedFree = ENGSysMemory.freeGB() - reserved
+        let projectedFree = freeMemoryGB() - reserved
         if projectedFree < memoryGB {
             if holders.isEmpty {
                 // Nobody is holding memory and the job still does not fit: the

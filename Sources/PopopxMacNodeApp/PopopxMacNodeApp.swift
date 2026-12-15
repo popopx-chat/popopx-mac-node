@@ -322,6 +322,9 @@ public actor NodeConsole: NodeConsoleFacade {
     /// redeems the approved receipt on the follow-up trigger. Its own gate so a
     /// camera revoke can never cancel a pending lockdown approval.
     private var sentinelGate: OneShotApprovalGate?
+    /// The execution funnel's gate: high-risk engine actions mint a card here
+    /// and redeem its one-shot receipt before dispatch.
+    private var executionGate: OneShotApprovalGate?
     /// The last frame pushed to the phone's discover stream. Compared as encoded
     /// JSON so a tick that changes nothing does not spam the paired session.
     private var lastCapabilitySummary = ""
@@ -1471,6 +1474,12 @@ public actor NodeConsole: NodeConsoleFacade {
                 operatorCapabilities: NodeExecutionCoordinator.grantedOperations
             )
         }
+        if executionGate == nil {
+            let signer = OneShotApprovalSigner.loadOrCreate(at: AppPaths.oneShotApprovalKeyFile)
+            executionGate = OneShotApprovalGate(signer: signer, notify: { [weak self] ticket in
+                await self?.deliverGovernanceCard(ticket, domain: "execution")
+            })
+        }
         if executionCoordinator == nil,
            let runtime = executionRuntime,
            let sentinel = executionSentinel,
@@ -1481,6 +1490,7 @@ public actor NodeConsole: NodeConsoleFacade {
                 decisionPoint: zeroTrust,
                 sentinel: sentinel,
                 registry: principalRegistry,
+                approvalGate: executionGate,
                 engineExecutor: { [weak self] call in
                     guard let self else {
                         return CommandResult.failure(
@@ -2903,6 +2913,16 @@ public actor NodeConsole: NodeConsoleFacade {
             sentinelGate = gate
             await engines.attachSentinelApprovalGate(gate)
         }
+        if executionGate == nil {
+            let signer = OneShotApprovalSigner.loadOrCreate(at: AppPaths.oneShotApprovalKeyFile)
+            let gate = OneShotApprovalGate(signer: signer, notify: { [weak self] ticket in
+                await self?.deliverGovernanceCard(ticket, domain: "execution")
+            })
+            executionGate = gate
+            await executionCoordinator?.attachApprovalGate(gate)
+        } else if let gate = executionGate, let coordinator = executionCoordinator {
+            await coordinator.attachApprovalGate(gate)
+        }
         if deviceRegistry == nil {
             let signer = OneShotApprovalSigner.loadOrCreate(at: AppPaths.oneShotApprovalKeyFile)
             let deviceGate = OneShotApprovalGate(signer: signer, notify: { [weak self] ticket in
@@ -3364,6 +3384,73 @@ public actor NodeConsole: NodeConsoleFacade {
                 return fail("缺少审批 ID 或回执 / approval id and receipt are required")
             }
             let domain = (payload.domain ?? "device").lowercased()
+            if domain == "execution" {
+                guard let executionGate, let coordinator = executionCoordinator,
+                      let principalRegistry else {
+                    return fail("执行审批未装配 / execution approval is not assembled")
+                }
+                let state: OneShotApprovalState
+                do {
+                    state = try await executionGate.decide(id: id, verb: action, receipt: receipt)
+                } catch {
+                    return fail((error as? OneShotApprovalError)?.description ?? String(describing: error))
+                }
+                var detail = "领域 / domain: \(domain) · \(state.rawValue)"
+                var metrics: [String: JSONValue] = [
+                    "domain": .string(domain),
+                    "approvalState": .string(state.rawValue),
+                    "approvalID": .string(id)
+                ]
+                if state == .approved, let taskID = await coordinator.taskID(forApprovalID: id) {
+                    let session: VerifiedPrincipalSession
+                    do {
+                        if source == "phone", !command.senderPublicKey.isEmpty,
+                           command.senderPublicKey != "local-console" {
+                            session = try await principalRegistry.mintChannelSession(
+                                publicKeyBase64URL: command.senderPublicKey
+                            )
+                        } else {
+                            session = try await principalRegistry.mintOperatorSession(
+                                capabilities: NodeExecutionCoordinator.grantedOperations
+                            )
+                        }
+                    } catch {
+                        return fail("执行主体校验失败 / identity refused: \(error)")
+                    }
+                    let report = await coordinator.resolveApproval(
+                        taskID: taskID,
+                        session: session,
+                        approvalID: id,
+                        approvalReceipt: receipt
+                    )
+                    detail += "\n执行 / execution: \(report.outcome.rawValue) · \(report.detail)"
+                    metrics["taskID"] = .string(report.taskID)
+                    metrics["executionOutcome"] = .string(report.outcome.rawValue)
+                    metrics["engine"] = .string(report.engine)
+                    metrics["action"] = .string(report.action)
+                    if let digest = report.approvalDigest {
+                        metrics["approvalDigest"] = .string(digest)
+                    }
+                    if let result = report.engineResult {
+                        metrics["engineOk"] = .bool(result.ok)
+                        metrics["engineHeadline"] = .string(result.headline)
+                    }
+                } else if state == .denied {
+                    let cancelled = await coordinator.cancelPendingApproval(
+                        approvalID: id,
+                        reason: "owner denied execution approval"
+                    )
+                    if cancelled { detail += "\n待批任务已取消 / pending task cancelled" }
+                }
+                let snapshot = await registry.snapshot()
+                let policy = await center.snapshot()
+                return status(
+                    ok: true,
+                    headline: action == "approve" ? "审批已批准 / approval granted" : "审批已拒绝 / approval denied",
+                    detail: detail,
+                    snapshot: snapshot, policy: policy, extraMetrics: metrics
+                )
+            }
             if domain == "sentinel" {
                 guard let sentinelGate else {
                     return fail("哨兵审批未装配 / sentinel approval is not assembled")

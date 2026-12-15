@@ -74,8 +74,9 @@ public enum ENGFFmpeg {
         return directory.appendingPathComponent("\(safe).\(fileExtension)")
     }
 
-    /// `-show_entries packet=pts_time,flags -of csv` — the packet table the
+    /// `-show_entries packet=pts_time,flags -of csv=p=0` — the packet table the
     /// watermark extractor reads. Keyframe rows carry a `K` in the flags field.
+    /// `parsePacketTable` also tolerates the legacy `packet,` row prefix.
     public static func keyframeTimes(
         ffprobe: String,
         input: URL,
@@ -85,7 +86,7 @@ public enum ENGFFmpeg {
             "-v", "error",
             "-select_streams", "v",
             "-show_entries", "packet=pts_time,flags",
-            "-of", "csv",
+            "-of", "csv=p=0",
             input.path
         ]
         let result = await Shell.run(ffprobe, arguments, timeout: timeout)
@@ -94,6 +95,8 @@ public enum ENGFFmpeg {
     }
 
     /// Parses `pts_time,flags` rows, keeping only keyframes, in ascending order.
+    /// Rows may optionally start with the `packet` section column emitted by
+    /// ffprobe's plain `-of csv` (`packet,0.000000,K__`).
     public static func parsePacketTable(_ csv: String) -> [Double] {
         var times: [Double] = []
         times.reserveCapacity(256)
@@ -101,8 +104,11 @@ public enum ENGFFmpeg {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
             let fields = line.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            guard fields.count >= 2, fields[1].contains("K") else { continue }
-            guard let value = Double(fields[0].replacingOccurrences(of: "N/A", with: "")) else { continue }
+            let hasLeadingPacket = fields.count >= 3 && fields[0] == "packet"
+            let timeIndex = hasLeadingPacket ? 1 : 0
+            let flagsIndex = hasLeadingPacket ? 2 : 1
+            guard fields.count > flagsIndex, fields[flagsIndex].contains("K") else { continue }
+            guard let value = Double(fields[timeIndex].replacingOccurrences(of: "N/A", with: "")) else { continue }
             if value.isFinite { times.append(value) }
         }
         return times.sorted()

@@ -97,6 +97,12 @@ public struct CoordinatorExecutionReport: Sendable, Equatable {
     /// The engine's own card when the engine ran; `nil` when refused before
     /// dispatch. Callers must not invent one.
     public var engineResult: CommandResult?
+    /// Set when a human approval gate is involved: the pending ticket id (on a
+    /// pause) or the consumed id (after an approved run).
+    public var approvalID: String?
+    public var approvalDigest: String?
+    public var approvalKind: String?
+    public var approvalTarget: String?
 
     public init(
         taskID: String,
@@ -106,7 +112,11 @@ public struct CoordinatorExecutionReport: Sendable, Equatable {
         action: String,
         outcome: CoordinatorOutcome,
         detail: String,
-        engineResult: CommandResult? = nil
+        engineResult: CommandResult? = nil,
+        approvalID: String? = nil,
+        approvalDigest: String? = nil,
+        approvalKind: String? = nil,
+        approvalTarget: String? = nil
     ) {
         self.taskID = taskID
         self.correlationID = correlationID
@@ -116,6 +126,24 @@ public struct CoordinatorExecutionReport: Sendable, Equatable {
         self.outcome = outcome
         self.detail = detail
         self.engineResult = engineResult
+        self.approvalID = approvalID
+        self.approvalDigest = approvalDigest
+        self.approvalKind = approvalKind
+        self.approvalTarget = approvalTarget
+    }
+}
+
+/// The kind/target/digest a one-shot human approval is bound to. Recomputed on
+/// consumption from the call so an edited payload or action fails the binding.
+public struct CoordinatorApprovalBinding: Sendable, Equatable {
+    public var kind: String
+    public var target: String
+    public var digest: String
+
+    public init(kind: String, target: String, digest: String) {
+        self.kind = kind
+        self.target = target
+        self.digest = digest
     }
 }
 
@@ -236,19 +264,30 @@ public actor NodeExecutionCoordinator {
         var origin: CoordinatorOrigin
     }
 
+    private struct PendingApproval {
+        let taskID: String
+        let ticketID: String
+        let call: CoordinatorEngineCall
+        let binding: CoordinatorApprovalBinding
+    }
+
     private let runtime: ExecutionTaskRuntime
     private let decisionPoint: ZeroTrustDecisionPoint
     private let sentinel: SentinelEventCollector
     private let registry: VerifiedPrincipalRegistry
+    private var approvalGate: OneShotApprovalGate?
     private let engineExecutor: CoordinatorEngineExecutor
     private let clock: @Sendable () -> Date
     private var ownership: [String: Ownership] = [:]
+    private var pendingApprovals: [String: PendingApproval] = [:]
+    private var pendingApprovalTaskByTicket: [String: String] = [:]
 
     public init(
         runtime: ExecutionTaskRuntime,
         decisionPoint: ZeroTrustDecisionPoint,
         sentinel: SentinelEventCollector,
         registry: VerifiedPrincipalRegistry,
+        approvalGate: OneShotApprovalGate? = nil,
         clock: @escaping @Sendable () -> Date = { Date() },
         engineExecutor: @escaping CoordinatorEngineExecutor
     ) {
@@ -256,8 +295,15 @@ public actor NodeExecutionCoordinator {
         self.decisionPoint = decisionPoint
         self.sentinel = sentinel
         self.registry = registry
+        self.approvalGate = approvalGate
         self.clock = clock
         self.engineExecutor = engineExecutor
+    }
+
+    /// Wires the human approval gate after construction when the composition
+    /// root assembles governance before the execution funnel.
+    public func attachApprovalGate(_ gate: OneShotApprovalGate) {
+        approvalGate = gate
     }
 
     public func registryHandle() -> VerifiedPrincipalRegistry { registry }
@@ -266,7 +312,54 @@ public actor NodeExecutionCoordinator {
     /// audit write is a precondition, not a courtesy: the record is the only
     /// evidence the owner will ever have of what a lockdown actually did.
     /// Everything else keeps the existing best-effort post-hoc audit.
-    public static let auditGatedEngines: Set<String> = [EngineKind.phantomSentinel.rawValue]
+    public static let auditGatedEngines: Set<String> = [
+        EngineKind.phantomSentinel.rawValue,
+        EngineKind.zeroTrustWarroom.rawValue
+    ]
+
+    /// Video watermark embedding and leak tracing are human-approved actions.
+    public static let approvalGatedEngineActions: [String: Set<String>] = [
+        EngineKind.zeroTrustWarroom.rawValue: [
+            "embed", "mark", "distribute",
+            "trace", "extract", "identify", "decode"
+        ]
+    ]
+
+    public static func requiresApproval(
+        engine: String,
+        action: String,
+        payload: [String: JSONValue] = [:]
+    ) -> Bool {
+        let normalized = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if approvalGatedEngineActions[engine]?.contains(normalized) == true { return true }
+        return payload["requiresApproval"]?.boolValue == true
+    }
+
+    /// The exact binding a `OneShotApprovalGate` ticket must carry for this
+    /// call. Credential transport fields are excluded so resubmitting the same
+    /// command with its id/receipt does not change the content digest.
+    public static func approvalBinding(
+        engine: String,
+        action: String,
+        payload: [String: JSONValue]
+    ) -> CoordinatorApprovalBinding {
+        let normalized = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var content = payload
+        for key in ["approvalId", "approvalReceipt", "approval_id", "approval_receipt"] {
+            content.removeValue(forKey: key)
+        }
+        let digest = MeshCrypto.canonicalDigest([
+            "version": .int(1),
+            "engine": .string(engine),
+            "action": .string(normalized),
+            "payload": .object(content)
+        ])
+        return CoordinatorApprovalBinding(
+            kind: "execution.\(engine)",
+            target: "\(engine).\(normalized)",
+            digest: digest
+        )
+    }
 
     // MARK: Execute
 
@@ -282,7 +375,10 @@ public actor NodeExecutionCoordinator {
         origin: CoordinatorOrigin,
         correlationID: String? = nil,
         executionID: UUID = UUID(),
-        timeoutSeconds: TimeInterval = ExecutionTaskRuntime.defaultTimeoutSeconds
+        timeoutSeconds: TimeInterval = ExecutionTaskRuntime.defaultTimeoutSeconds,
+        requiresApproval: Bool = false,
+        approvalID: String? = nil,
+        approvalReceipt: String? = nil
     ) async -> CoordinatorExecutionReport {
         let callID = correlationID ?? "corr-\(UUID().uuidString)"
         guard EngineKind(rawValue: engine) != nil else {
@@ -312,10 +408,17 @@ public actor NodeExecutionCoordinator {
         }
 
         let task: ExecutionTaskRecord
+        let approvalRequired = requiresApproval
+            || Self.requiresApproval(engine: engine, action: action, payload: payload)
+        let binding = approvalRequired
+            ? Self.approvalBinding(engine: engine, action: action, payload: payload)
+            : nil
         do {
             task = try await runtime.submit(
                 subject: "engine:\(engine).\(action)",
-                gates: [.identity, .authorization],
+                gates: approvalRequired
+                    ? [.identity, .authorization, .approval]
+                    : [.identity, .authorization],
                 timeoutSeconds: timeoutSeconds
             )
         } catch {
@@ -369,33 +472,6 @@ public actor NodeExecutionCoordinator {
             )
         }
 
-        // A high-risk operation must be auditable *before* it runs. If the
-        // ledger cannot take the admission row, the operation is refused —
-        // an unrecorded lockdown is exactly what the audit exists to prevent.
-        if Self.auditGatedEngines.contains(engine) {
-            do {
-                _ = try await sentinel.record(SentinelEvent(
-                    at: clock(),
-                    kind: "operation_admitted",
-                    severity: .info,
-                    subject: principal.deviceID,
-                    detail: TextKit.truncate("\(engine).\(action) admitted for a verified principal", to: 200),
-                    evidence: ["engine": engine, "action": action, "taskID": task.id]
-                ))
-            } catch {
-                _ = try? await runtime.fail(
-                    id: task.id,
-                    reason: "audit trail unavailable: high-risk operation refused")
-                return CoordinatorExecutionReport(
-                    taskID: task.id, correlationID: callID,
-                    deviceID: principal.deviceID,
-                    engine: engine, action: action,
-                    outcome: .blocked,
-                    detail: "audit trail unavailable — high-risk operation refused (\(error))"
-                )
-            }
-        }
-
         let call = CoordinatorEngineCall(
             taskID: task.id,
             correlationID: callID,
@@ -408,10 +484,184 @@ public actor NodeExecutionCoordinator {
             origin: origin,
             executionID: executionID
         )
+
+        // High-risk operations carry a third gate: a human-approved, one-shot
+        // credential bound to this engine/action/payload. Without a valid
+        // receipt the task stays in awaitingApproval and nothing is dispatched.
+        var approvedTicketID: String?
+        if let binding {
+            let payloadID = payload["approvalId"]?.stringValue
+                ?? payload["approval_id"]?.stringValue
+            let payloadReceipt = payload["approvalReceipt"]?.stringValue
+                ?? payload["approval_receipt"]?.stringValue
+            let suppliedID = (approvalID ?? payloadID)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let suppliedReceipt = (approvalReceipt ?? payloadReceipt)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let hasAnyCredential = !suppliedID.isEmpty || !suppliedReceipt.isEmpty
+
+            if hasAnyCredential {
+                guard !suppliedID.isEmpty, !suppliedReceipt.isEmpty else {
+                    let detail = "approval refused: incomplete approval credential"
+                    await record(kind: "policy_denial", severity: .warning,
+                                 subject: principal.deviceID, detail: detail,
+                                 evidence: ["engine": engine, "action": action, "taskID": task.id])
+                    return report(
+                        for: call, outcome: .refused, detail: detail,
+                        approvalTicketID: suppliedID.isEmpty ? nil : suppliedID,
+                        approvalBinding: binding)
+                }
+                guard let gate = approvalGate else {
+                    let detail = "approval refused: approval gate unavailable"
+                    await record(kind: "policy_denial", severity: .warning,
+                                 subject: principal.deviceID, detail: detail,
+                                 evidence: ["engine": engine, "action": action, "taskID": task.id,
+                                            "approvalID": suppliedID])
+                    return report(
+                        for: call, outcome: .refused, detail: detail,
+                        approvalTicketID: suppliedID, approvalBinding: binding)
+                }
+                do {
+                    _ = try await gate.authorize(
+                        id: suppliedID,
+                        receipt: suppliedReceipt,
+                        kind: binding.kind,
+                        target: binding.target,
+                        digest: binding.digest
+                    )
+                    approvedTicketID = suppliedID
+                } catch let error as OneShotApprovalError {
+                    let detail = Self.approvalErrorDetail(error)
+                    await record(kind: "policy_denial", severity: .warning,
+                                 subject: principal.deviceID, detail: detail,
+                                 evidence: ["engine": engine, "action": action, "taskID": task.id,
+                                            "approvalID": suppliedID, "approvalError": detail])
+                    let outcome: CoordinatorOutcome = error == .notApproved ? .paused : .refused
+                    return report(
+                        for: call, outcome: outcome, detail: detail,
+                        approvalTicketID: suppliedID, approvalBinding: binding)
+                } catch {
+                    let detail = "approval refused: \(error)"
+                    await record(kind: "policy_denial", severity: .warning,
+                                 subject: principal.deviceID, detail: detail,
+                                 evidence: ["engine": engine, "action": action, "taskID": task.id,
+                                            "approvalID": suppliedID])
+                    return report(
+                        for: call, outcome: .refused, detail: detail,
+                        approvalTicketID: suppliedID, approvalBinding: binding)
+                }
+                do {
+                    _ = try await runtime.satisfy(.approval, id: task.id)
+                } catch {
+                    let detail = "approval could not advance the task: \(error)"
+                    await record(kind: "step_failed", severity: .warning,
+                                 subject: principal.deviceID, detail: detail,
+                                 evidence: ["engine": engine, "action": action, "taskID": task.id,
+                                            "approvalID": suppliedID])
+                    _ = try? await runtime.fail(id: task.id, reason: detail)
+                    return report(
+                        for: call, outcome: .failed, detail: detail,
+                        approvalTicketID: suppliedID, approvalBinding: binding)
+                }
+            } else {
+                if let gate = approvalGate {
+                    do {
+                        let ticket = try await gate.request(
+                            kind: binding.kind,
+                            target: binding.target,
+                            digest: binding.digest,
+                            title: "批准高风险操作 / Approve high-risk operation: \(engine).\(action)",
+                            detail: "task \(task.id) · engine \(engine) · action \(action) · digest \(binding.digest)"
+                        )
+                        pendingApprovals[task.id] = PendingApproval(
+                            taskID: task.id,
+                            ticketID: ticket.id,
+                            call: call,
+                            binding: binding
+                        )
+                        pendingApprovalTaskByTicket[ticket.id] = task.id
+                        return report(
+                            for: call, outcome: .paused,
+                            detail: "awaitingApproval — human approval required for \(engine).\(action)",
+                            approvalTicketID: ticket.id, approvalBinding: binding)
+                    } catch {
+                        let detail = "approval request failed: \(error)"
+                        await record(kind: "policy_denial", severity: .warning,
+                                     subject: principal.deviceID, detail: detail,
+                                     evidence: ["engine": engine, "action": action, "taskID": task.id])
+                        _ = try? await runtime.fail(id: task.id, reason: detail)
+                        return report(
+                            for: call, outcome: .blocked, detail: detail,
+                            approvalBinding: binding)
+                    }
+                }
+                return report(
+                    for: call, outcome: .paused,
+                    detail: "awaitingApproval — human approval required for \(engine).\(action) (no approval gate attached)",
+                    approvalBinding: binding)
+            }
+        }
+
+        return await runAdmitted(
+            call: call,
+            principalDeviceID: principal.deviceID,
+            auditRequired: Self.auditGatedEngines.contains(engine) || approvalRequired,
+            approvalTicketID: approvedTicketID,
+            approvalBinding: binding
+        )
+    }
+
+    /// Runs a task that already cleared identity, authorization and (when
+    /// required) the human approval gate. The admission row is written before
+    /// dispatch for audited operations; a successful run closes the audit with
+    /// a `completed` row carrying the artifact checksum.
+    private func runAdmitted(
+        call: CoordinatorEngineCall,
+        principalDeviceID: String,
+        auditRequired: Bool,
+        approvalTicketID: String?,
+        approvalBinding: CoordinatorApprovalBinding?
+    ) async -> CoordinatorExecutionReport {
+        if auditRequired {
+            var evidence = [
+                "engine": call.engine,
+                "action": call.action,
+                "taskID": call.taskID,
+                "correlationID": call.correlationID
+            ]
+            if let approvalTicketID { evidence["approvalID"] = approvalTicketID }
+            if let approvalBinding {
+                evidence["approvalKind"] = approvalBinding.kind
+                evidence["approvalTarget"] = approvalBinding.target
+                evidence["approvalDigest"] = approvalBinding.digest
+            }
+            do {
+                _ = try await sentinel.record(SentinelEvent(
+                    at: clock(),
+                    kind: "operation_admitted",
+                    severity: .info,
+                    subject: principalDeviceID,
+                    detail: TextKit.truncate(
+                        "\(call.engine).\(call.action) admitted for a verified principal",
+                        to: 200),
+                    evidence: evidence
+                ))
+            } catch {
+                _ = try? await runtime.fail(
+                    id: call.taskID,
+                    reason: "audit trail unavailable: high-risk operation refused")
+                return report(
+                    for: call, outcome: .blocked,
+                    detail: "audit trail unavailable — high-risk operation refused (\(error))",
+                    approvalTicketID: approvalTicketID,
+                    approvalBinding: approvalBinding)
+            }
+        }
+
         let capture = EngineResultCapture()
         let started: ExecutionTaskRecord
         do {
-            started = try await runtime.start(id: task.id) {
+            started = try await runtime.start(id: call.taskID) {
                 // Cooperative cancellation passes through this task; engines
                 // that ignore it still settle as cancelled below.
                 let result = await self.engineExecutor(call)
@@ -422,76 +672,238 @@ public actor NodeExecutionCoordinator {
                 return .failed(reason: TextKit.truncate(result.headline, to: 200))
             }
         } catch {
-            return CoordinatorExecutionReport(
-                taskID: task.id, correlationID: callID,
-                deviceID: principal.deviceID,
-                engine: engine, action: action,
-                outcome: .failed,
-                detail: "runtime refused to start: \(error)"
-            )
+            return report(
+                for: call, outcome: .failed,
+                detail: "runtime refused to start: \(error)",
+                approvalTicketID: approvalTicketID,
+                approvalBinding: approvalBinding)
         }
         let engineResult = await capture.take()
 
         switch started.state {
         case .completed:
-            return CoordinatorExecutionReport(
-                taskID: task.id, correlationID: callID,
-                deviceID: principal.deviceID,
-                engine: engine, action: action,
-                outcome: .completed,
+            if auditRequired {
+                var evidence = [
+                    "engine": call.engine,
+                    "action": call.action,
+                    "taskID": call.taskID,
+                    "correlationID": call.correlationID,
+                    "checksum": Self.artifactChecksum(for: engineResult),
+                    "artifactCount": String(engineResult?.artifacts.count ?? 0)
+                ]
+                if let approvalTicketID { evidence["approvalID"] = approvalTicketID }
+                if let approvalBinding {
+                    evidence["approvalKind"] = approvalBinding.kind
+                    evidence["approvalTarget"] = approvalBinding.target
+                    evidence["approvalDigest"] = approvalBinding.digest
+                }
+                if let artifact = engineResult?.artifacts.first, !artifact.isEmpty {
+                    evidence["artifact"] = artifact
+                }
+                await record(
+                    kind: "completed", severity: .info,
+                    subject: principalDeviceID,
+                    detail: "\(call.engine).\(call.action) completed for a verified principal",
+                    evidence: evidence
+                )
+            }
+            return report(
+                for: call, outcome: .completed,
                 detail: started.failureReason ?? "completed",
-                engineResult: engineResult
-            )
+                engineResult: engineResult,
+                approvalTicketID: approvalTicketID,
+                approvalBinding: approvalBinding)
         case .cancelled:
-            return CoordinatorExecutionReport(
-                taskID: task.id, correlationID: callID,
-                deviceID: principal.deviceID,
-                engine: engine, action: action,
-                outcome: .cancelled,
+            if auditRequired {
+                var evidence = [
+                    "engine": call.engine,
+                    "action": call.action,
+                    "taskID": call.taskID,
+                    "correlationID": call.correlationID
+                ]
+                if let approvalTicketID { evidence["approvalID"] = approvalTicketID }
+                if let approvalBinding {
+                    evidence["approvalKind"] = approvalBinding.kind
+                    evidence["approvalTarget"] = approvalBinding.target
+                    evidence["approvalDigest"] = approvalBinding.digest
+                }
+                await record(
+                    kind: "cancelled", severity: .info,
+                    subject: principalDeviceID,
+                    detail: started.cancelReason ?? "cancelled",
+                    evidence: evidence
+                )
+            }
+            return report(
+                for: call, outcome: .cancelled,
                 detail: started.cancelReason ?? "cancelled",
-                engineResult: engineResult
-            )
+                engineResult: engineResult,
+                approvalTicketID: approvalTicketID,
+                approvalBinding: approvalBinding)
         case .expired:
             await record(kind: "task_timeout", severity: .warning,
-                         subject: principal.deviceID, detail: "deadline exceeded",
-                         evidence: ["engine": engine, "action": action])
-            return CoordinatorExecutionReport(
-                taskID: task.id, correlationID: callID,
-                deviceID: principal.deviceID,
-                engine: engine, action: action,
-                outcome: .failed,
+                         subject: principalDeviceID, detail: "deadline exceeded",
+                         evidence: ["engine": call.engine, "action": call.action, "taskID": call.taskID])
+            return report(
+                for: call, outcome: .failed,
                 detail: "expired before the engine finished",
-                engineResult: engineResult
-            )
+                engineResult: engineResult,
+                approvalTicketID: approvalTicketID,
+                approvalBinding: approvalBinding)
         case .failed:
             let reason = started.failureReason ?? "engine failed"
             let decision = await record(kind: "step_failed", severity: .warning,
-                                        subject: principal.deviceID, detail: reason,
-                                        evidence: ["engine": engine, "action": action])
+                                        subject: principalDeviceID, detail: reason,
+                                        evidence: ["engine": call.engine, "action": call.action,
+                                                   "taskID": call.taskID])
             let outcome: CoordinatorOutcome
             switch decision?.action {
             case .blockOperation?: outcome = .blocked
             case .pauseTask?: outcome = .paused
             default: outcome = .failed
             }
-            return CoordinatorExecutionReport(
-                taskID: task.id, correlationID: callID,
-                deviceID: principal.deviceID,
-                engine: engine, action: action,
-                outcome: outcome,
+            return report(
+                for: call, outcome: outcome,
                 detail: reason,
-                engineResult: engineResult
-            )
+                engineResult: engineResult,
+                approvalTicketID: approvalTicketID,
+                approvalBinding: approvalBinding)
         default:
-            return CoordinatorExecutionReport(
-                taskID: task.id, correlationID: callID,
-                deviceID: principal.deviceID,
-                engine: engine, action: action,
-                outcome: .failed,
+            return report(
+                for: call, outcome: .failed,
                 detail: started.state.rawValue,
-                engineResult: engineResult
+                engineResult: engineResult,
+                approvalTicketID: approvalTicketID,
+                approvalBinding: approvalBinding)
+        }
+    }
+
+    /// Continues a waiting task after the owner approved its card. The gate
+    /// consumes the one-shot credential before the runtime is advanced, and a
+    /// changed engine/action/payload recomputes a different digest and fails
+    /// with `bindingMismatch`.
+    public func resolveApproval(
+        taskID: String,
+        session: VerifiedPrincipalSession,
+        approvalID: String,
+        approvalReceipt: String
+    ) async -> CoordinatorExecutionReport {
+        guard let pending = pendingApprovals[taskID] else {
+            return CoordinatorExecutionReport(
+                taskID: taskID, correlationID: "-",
+                deviceID: session.principal.deviceID,
+                engine: "-", action: "-",
+                outcome: .refused,
+                detail: CoordinatorRefusal.policyRefused("no pending approval for task \(taskID)").description
             )
         }
+        let cleanID = approvalID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanReceipt = approvalReceipt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let principal: VerifiedExecutionPrincipal
+        do {
+            principal = try await session.validate(capability: "engine.\(pending.call.engine)")
+        } catch {
+            await record(kind: "auth_failure", severity: .warning,
+                         subject: session.principal.deviceID, detail: "\(error)")
+            return report(
+                for: pending.call, outcome: .refused,
+                detail: "identity refused: \(error)",
+                approvalTicketID: cleanID.isEmpty ? nil : cleanID,
+                approvalBinding: pending.binding)
+        }
+        let isOperator = principal.assurance == .operatorLoopback
+        guard isOperator || principal.deviceID == pending.call.deviceID else {
+            return report(
+                for: pending.call, outcome: .refused,
+                detail: CoordinatorRefusal.notOwner(taskID).description,
+                approvalTicketID: cleanID.isEmpty ? nil : cleanID,
+                approvalBinding: pending.binding)
+        }
+        guard !cleanID.isEmpty, !cleanReceipt.isEmpty else {
+            let detail = "approval refused: incomplete approval credential"
+            await record(kind: "policy_denial", severity: .warning,
+                         subject: principal.deviceID, detail: detail,
+                         evidence: ["engine": pending.call.engine, "action": pending.call.action,
+                                    "taskID": taskID, "approvalID": cleanID])
+            return report(
+                for: pending.call, outcome: .refused, detail: detail,
+                approvalBinding: pending.binding)
+        }
+        guard let gate = approvalGate else {
+            let detail = "approval refused: approval gate unavailable"
+            await record(kind: "policy_denial", severity: .warning,
+                         subject: principal.deviceID, detail: detail,
+                         evidence: ["engine": pending.call.engine, "action": pending.call.action,
+                                    "taskID": taskID, "approvalID": cleanID])
+            return report(
+                for: pending.call, outcome: .refused, detail: detail,
+                approvalTicketID: cleanID, approvalBinding: pending.binding)
+        }
+        do {
+            _ = try await gate.authorize(
+                id: cleanID,
+                receipt: cleanReceipt,
+                kind: pending.binding.kind,
+                target: pending.binding.target,
+                digest: pending.binding.digest
+            )
+        } catch let error as OneShotApprovalError {
+            let detail = Self.approvalErrorDetail(error)
+            await record(kind: "policy_denial", severity: .warning,
+                         subject: principal.deviceID, detail: detail,
+                         evidence: ["engine": pending.call.engine, "action": pending.call.action,
+                                    "taskID": taskID, "approvalID": cleanID, "approvalError": detail])
+            let outcome: CoordinatorOutcome = error == .notApproved ? .paused : .refused
+            return report(
+                for: pending.call, outcome: outcome, detail: detail,
+                approvalTicketID: cleanID, approvalBinding: pending.binding)
+        } catch {
+            let detail = "approval refused: \(error)"
+            await record(kind: "policy_denial", severity: .warning,
+                         subject: principal.deviceID, detail: detail,
+                         evidence: ["engine": pending.call.engine, "action": pending.call.action,
+                                    "taskID": taskID, "approvalID": cleanID])
+            return report(
+                for: pending.call, outcome: .refused, detail: detail,
+                approvalTicketID: cleanID, approvalBinding: pending.binding)
+        }
+        pendingApprovals.removeValue(forKey: taskID)
+        pendingApprovalTaskByTicket.removeValue(forKey: pending.ticketID)
+        do {
+            _ = try await runtime.satisfy(.approval, id: taskID)
+        } catch {
+            let detail = "approval could not advance the task: \(error)"
+            await record(kind: "step_failed", severity: .warning,
+                         subject: principal.deviceID, detail: detail,
+                         evidence: ["engine": pending.call.engine, "action": pending.call.action,
+                                    "taskID": taskID, "approvalID": cleanID])
+            _ = try? await runtime.fail(id: taskID, reason: detail)
+            return report(
+                for: pending.call, outcome: .failed, detail: detail,
+                approvalTicketID: cleanID, approvalBinding: pending.binding)
+        }
+        return await runAdmitted(
+            call: pending.call,
+            principalDeviceID: principal.deviceID,
+            auditRequired: true,
+            approvalTicketID: cleanID,
+            approvalBinding: pending.binding
+        )
+    }
+
+    /// Maps a pending approval card back to the task waiting on it.
+    public func taskID(forApprovalID approvalID: String) -> String? {
+        pendingApprovalTaskByTicket[approvalID]
+    }
+
+    /// Revokes a pending approval's task (owner rejected the card or the card
+    /// expired). Removes the pending context and settles the waiting record.
+    @discardableResult
+    public func cancelPendingApproval(approvalID: String, reason: String) async -> Bool {
+        guard let taskID = pendingApprovalTaskByTicket[approvalID] else { return false }
+        await clearPendingApproval(taskID: taskID)
+        guard let record = try? await runtime.cancel(id: taskID, reason: reason) else { return false }
+        return record.state == .cancelled || record.state == .cancelling
     }
 
     // MARK: Cancel
@@ -526,6 +938,7 @@ public actor NodeExecutionCoordinator {
             let record = try await runtime.cancel(id: taskID, reason: reason)
             switch record.state {
             case .cancelled:
+                await clearPendingApproval(taskID: taskID)
                 return CancellationReport(
                     taskID: taskID, phase: .executionTerminated,
                     detail: mayKeepRunning
@@ -534,6 +947,7 @@ public actor NodeExecutionCoordinator {
                     engineMayKeepRunning: mayKeepRunning
                 )
             case .cancelling:
+                await clearPendingApproval(taskID: taskID)
                 return CancellationReport(
                     taskID: taskID, phase: .executionStopping,
                     detail: mayKeepRunning
@@ -561,7 +975,13 @@ public actor NodeExecutionCoordinator {
     /// Deadline sweep; the composition root calls this from its clock tick.
     @discardableResult
     public func tick(now: Date? = nil) async -> ExecutionTaskTickReport {
-        await runtime.tick(now: now)
+        let report = await runtime.tick(now: now)
+        for taskID in Array(pendingApprovals.keys) {
+            if let record = await runtime.record(taskID), record.state != .awaitingApproval {
+                await clearPendingApproval(taskID: taskID)
+            }
+        }
+        return report
     }
 
     public func snapshot(limit: Int = 20) async -> CoordinatorSnapshot {
@@ -606,6 +1026,70 @@ public actor NodeExecutionCoordinator {
 
     // MARK: Internals
 
+    private func report(
+        for call: CoordinatorEngineCall,
+        outcome: CoordinatorOutcome,
+        detail: String,
+        engineResult: CommandResult? = nil,
+        approvalTicketID: String? = nil,
+        approvalBinding: CoordinatorApprovalBinding? = nil
+    ) -> CoordinatorExecutionReport {
+        CoordinatorExecutionReport(
+            taskID: call.taskID,
+            correlationID: call.correlationID,
+            deviceID: call.deviceID,
+            engine: call.engine,
+            action: call.action,
+            outcome: outcome,
+            detail: detail,
+            engineResult: engineResult,
+            approvalID: approvalTicketID,
+            approvalDigest: approvalBinding?.digest,
+            approvalKind: approvalBinding?.kind,
+            approvalTarget: approvalBinding?.target
+        )
+    }
+
+    /// Carries the literal `bindingMismatch` token so a changed payload can be
+    /// told apart from an unapproved or expired ticket in logs and tests.
+    static func approvalErrorDetail(_ error: OneShotApprovalError) -> String {
+        if case let .bindingMismatch(field) = error {
+            return "approval refused: bindingMismatch(\(field)) — \(error.description)"
+        }
+        return "approval refused: \(error.description)"
+    }
+
+    /// SHA-256 of the primary readable artifact, falling back to an engine
+    /// supplied checksum metric and finally a deterministic card digest. The
+    /// audit row always carries a 64-hex checksum.
+    static func artifactChecksum(for result: CommandResult?) -> String {
+        guard let result else {
+            return Digest.sha256Hex("no-engine-result")
+        }
+        for artifact in result.artifacts {
+            if let url = AppPaths.resolve(userPath: artifact),
+               let digest = UpdateDigest.sha256Hex(ofFile: url) {
+                return digest
+            }
+        }
+        for key in ["checksum", "sha256", "outputSHA256", "artifactSHA256"] {
+            if let value = result.metrics[key]?.stringValue, !value.isEmpty {
+                return value
+            }
+        }
+        return Digest.sha256Hex("\(result.engine)|\(result.headline)|\(result.body)")
+    }
+
+    private func clearPendingApproval(taskID: String) async {
+        guard let pending = pendingApprovals.removeValue(forKey: taskID) else { return }
+        if pendingApprovalTaskByTicket[pending.ticketID] == taskID {
+            pendingApprovalTaskByTicket.removeValue(forKey: pending.ticketID)
+        }
+        if let gate = approvalGate {
+            _ = await gate.cancel(id: pending.ticketID)
+        }
+    }
+
     @discardableResult
     private func record(
         kind: String,
@@ -624,7 +1108,9 @@ public actor NodeExecutionCoordinator {
     private func evictOwnership() {
         guard ownership.count > ExecutionTaskRuntime.taskLimit else { return }
         let overflow = ownership.count - ExecutionTaskRuntime.taskLimit
-        let victims = Array(ownership.keys.prefix(overflow))
+        let victims = ownership.keys
+            .filter { pendingApprovals[$0] == nil }
+            .prefix(overflow)
         for key in victims {
             ownership.removeValue(forKey: key)
         }
