@@ -7681,6 +7681,11 @@ final class NodeModel: ObservableObject {
     private var server: LocalWebConsoleServer?
     private var refreshTask: Task<Void, Never>?
     private var signalsInstalled = false
+    /// Dispatch signal sources must stay strongly retained for the lifetime of
+    /// the process; a local source is released at the end of the install loop
+    /// and its signal is then silently ignored.
+    private var signalSources: [DispatchSourceSignal] = []
+    private var shutdownInProgress = false
     private var wizardWindow: NSWindow?
     private var onboardingWindow: NSWindow?
 
@@ -8309,14 +8314,19 @@ final class NodeModel: ObservableObject {
         for sig in [SIGINT, SIGTERM] {
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
             source.setEventHandler { [weak self] in
-                // Remove the headless credential file synchronously: `exit(0)`
-                // below can win the race against the async teardown, and the
-                // file is the one artefact worth cleaning before we go.
+                // Remove the headless credential file synchronously, then wait
+                // for the console listener and pollers to stop before exiting.
                 ConsoleCredentialFile.remove(at: AppPaths.consoleTokenFile)
-                Task { await self?.shutdown() }
-                exit(0)
+                Task { @MainActor [weak self] in
+                    guard let self else { exit(0) }
+                    guard !self.shutdownInProgress else { return }
+                    self.shutdownInProgress = true
+                    await self.shutdown()
+                    exit(0)
+                }
             }
             source.resume()
+            signalSources.append(source)
         }
     }
 }

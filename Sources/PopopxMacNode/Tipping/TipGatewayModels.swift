@@ -335,6 +335,16 @@ public struct TipAmount: Equatable, Comparable, Sendable, CustomStringConvertibl
         return "\(whole).\(fraction.padding(toLength: decimals, withPad: "0", startingAt: 0))"
     }
 
+    /// Integer base units for wallet URIs, built as a decimal string so large
+    /// values never pass through binary floating point.
+    public func baseUnits(decimals: Int) -> String? {
+        guard decimals >= 0, fraction.count <= decimals else { return nil }
+        let padded = fraction.padding(toLength: decimals, withPad: "0", startingAt: 0)
+        let digits = String(whole) + padded
+        let trimmed = digits.drop(while: { $0 == "0" })
+        return trimmed.isEmpty ? "0" : String(trimmed)
+    }
+
     public static func < (lhs: TipAmount, rhs: TipAmount) -> Bool {
         if lhs.whole != rhs.whole { return lhs.whole < rhs.whole }
         return lhs.fraction < rhs.fraction
@@ -474,11 +484,13 @@ public struct TipQuote: Codable, Sendable, Equatable, Identifiable {
     public var status: TipOrderStatus
     public var engineInvoiceID: String
     public var updatedAt: Date
+    public var paymentURI: String
 
     public var id: String { coin.rawValue }
 
     public init(coin: TipCoin, address: String, amountDue: String, amountPaid: String = "0",
-                status: TipOrderStatus = .unpaid, engineInvoiceID: String, updatedAt: Date) {
+                status: TipOrderStatus = .unpaid, engineInvoiceID: String, updatedAt: Date,
+                paymentURI: String? = nil) {
         self.coin = coin
         self.address = address
         self.amountDue = amountDue
@@ -486,6 +498,36 @@ public struct TipQuote: Codable, Sendable, Equatable, Identifiable {
         self.status = status
         self.engineInvoiceID = engineInvoiceID
         self.updatedAt = updatedAt
+        self.paymentURI = paymentURI ?? TipPaymentURI.uri(coin: coin, address: address, amountDue: amountDue)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case coin, address, amountDue, amountPaid, status, engineInvoiceID, updatedAt, paymentURI
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        coin = try container.decode(TipCoin.self, forKey: .coin)
+        address = try container.decode(String.self, forKey: .address)
+        amountDue = try container.decode(String.self, forKey: .amountDue)
+        amountPaid = try container.decode(String.self, forKey: .amountPaid)
+        status = try container.decode(TipOrderStatus.self, forKey: .status)
+        engineInvoiceID = try container.decode(String.self, forKey: .engineInvoiceID)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        paymentURI = try container.decodeIfPresent(String.self, forKey: .paymentURI)
+            ?? TipPaymentURI.uri(coin: coin, address: address, amountDue: amountDue)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(coin, forKey: .coin)
+        try container.encode(address, forKey: .address)
+        try container.encode(amountDue, forKey: .amountDue)
+        try container.encode(amountPaid, forKey: .amountPaid)
+        try container.encode(status, forKey: .status)
+        try container.encode(engineInvoiceID, forKey: .engineInvoiceID)
+        try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encode(paymentURI, forKey: .paymentURI)
     }
 }
 
@@ -547,7 +589,10 @@ public struct TipOrder: Codable, Sendable, Equatable, Identifiable {
     public var deliveryStatus: TipDeliveryStatus
 
     public var cardQuotes: [TipCardQuote] {
-        quotes.map { TipCardQuote(coin: $0.coin.rawValue, address: $0.address, amountDue: $0.amountDue) }
+        quotes.map {
+            TipCardQuote(coin: $0.coin.rawValue, address: $0.address,
+                         amountDue: $0.amountDue, paymentURI: $0.paymentURI)
+        }
     }
 
     public var card: TipInvoiceCard {
@@ -557,15 +602,73 @@ public struct TipOrder: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public enum TipPaymentURI {
+    public static let polygonUSDTContract = "0xc2132D05D31c914a87C6611C10748AEb04B58e8F"
+    public static let polygonChainID = 137
+    public static let tronUSDTContract = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+
+    /// Wallet payment URI for one coin quote. Native coins use BIP-21; the
+    /// TRON token uses a tron: URI carrying the token contract; Polygon USDT
+    /// uses EIP-681 with base units at chain id 137.
+    public static func uri(coin: TipCoin, address: String, amountDue: String) -> String {
+        let amount = amountDue.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch coin {
+        case .btc:
+            return "bitcoin:\(address)?amount=\(amount)"
+        case .ltc:
+            return "litecoin:\(address)?amount=\(amount)"
+        case .usdtTRC20:
+            return "tron:\(address)?amount=\(amount)&token=USDT&contract=\(tronUSDTContract)"
+        case .usdtPolygon:
+            let units = TipAmount(amount, maxFractionDigits: coin.decimals)?.baseUnits(decimals: coin.decimals) ?? "0"
+            return "ethereum:\(polygonUSDTContract)@\(polygonChainID)/transfer?address=\(address)&uint256=\(units)"
+        }
+    }
+}
+
 public struct TipCardQuote: Codable, Sendable, Equatable {
     public var coin: String
     public var address: String
     public var amountDue: String
+    public var paymentURI: String
 
-    public init(coin: String, address: String, amountDue: String) {
+    public init(coin: String, address: String, amountDue: String, paymentURI: String? = nil) {
         self.coin = coin
         self.address = address
         self.amountDue = amountDue
+        if let paymentURI {
+            self.paymentURI = paymentURI
+        } else if let parsed = TipCoin.parse(coin) {
+            self.paymentURI = TipPaymentURI.uri(coin: parsed, address: address, amountDue: amountDue)
+        } else {
+            self.paymentURI = ""
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case coin, address, amountDue, paymentURI
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        coin = try container.decode(String.self, forKey: .coin)
+        address = try container.decode(String.self, forKey: .address)
+        amountDue = try container.decode(String.self, forKey: .amountDue)
+        if let stored = try container.decodeIfPresent(String.self, forKey: .paymentURI) {
+            paymentURI = stored
+        } else if let parsed = TipCoin.parse(coin) {
+            paymentURI = TipPaymentURI.uri(coin: parsed, address: address, amountDue: amountDue)
+        } else {
+            paymentURI = ""
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(coin, forKey: .coin)
+        try container.encode(address, forKey: .address)
+        try container.encode(amountDue, forKey: .amountDue)
+        try container.encode(paymentURI, forKey: .paymentURI)
     }
 }
 
@@ -889,6 +992,7 @@ public enum TipGatewayText {
         lines.append("请使用以下任一币种与精确金额支付 / Pay with any listed coin and exact amount:")
         for quote in order.quotes {
             lines.append("- \(quote.coin.rawValue): \(quote.amountDue) -> \(quote.address)")
+            lines.append("  URI: \(quote.paymentURI)")
         }
         lines.append("付款后本节点自动确认并通过 SMP 下发签章回执 / The node confirms automatically and returns a signed receipt over SMP.")
         return lines.joined(separator: "\n")

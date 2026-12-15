@@ -922,14 +922,37 @@ final class TipGatewayTests: XCTestCase {
         XCTAssertFalse(compose.contains("0.0.0.0"))
         XCTAssertFalse(compose.contains("8080:8080"))
         XCTAssertTrue(compose.contains("internal: true"))
+        XCTAssertTrue(compose.contains("tip-edge:"))
+        XCTAssertTrue(compose.contains("driver: bridge"))
         XCTAssertTrue(compose.contains("TIP_GATEWAY_COINS: \"LTC,BTC\""))
         XCTAssertTrue(compose.contains("coin-ltc"))
         XCTAssertTrue(compose.contains("coin-btc"))
         XCTAssertFalse(compose.contains("coin-usdt-trc20"))
         XCTAssertFalse(compose.contains("coin-usdt-polygon"))
         XCTAssertTrue(compose.contains("${TIP_GATEWAY_TOKEN:?injected by popopx-mac-node}"))
+        XCTAssertTrue(compose.contains("TIP_GATEWAY_ROLE: \"core\""))
+        XCTAssertTrue(compose.contains("TIP_GATEWAY_ROLE: \"coin\""))
+        XCTAssertTrue(compose.contains("TIP_GATEWAY_MODULE: \"BTC\""))
+        XCTAssertTrue(compose.contains("build:"))
+        XCTAssertTrue(compose.contains("context: ./engine"))
+        XCTAssertTrue(compose.contains("dockerfile: Dockerfile"))
+        XCTAssertTrue(compose.contains("image: popopx/tip-gateway-engine:local"))
+        XCTAssertTrue(compose.contains("tip-core-data:/data"))
+        XCTAssertTrue(compose.contains("tip-coin-ltc-data:/data"))
+        XCTAssertTrue(compose.contains("condition: service_healthy"))
+        XCTAssertTrue(compose.contains("no-new-privileges:true"))
+        XCTAssertTrue(compose.contains("healthcheck:"))
         XCTAssertNil(compose.range(of: "[0-9a-f]{64}", options: .regularExpression))
         XCTAssertFalse(compose.lowercased().contains(forbiddenBrand.lowercased()))
+        // Only the core service publishes a host port; coin modules stay internal.
+        let publishedLines = compose.split(separator: "\n").filter { $0.contains("127.0.0.1:34567:8080") }
+        XCTAssertEqual(publishedLines.count, 1)
+        // Only the core joins the edge bridge; both coins stay internal-only.
+        XCTAssertEqual(compose.components(separatedBy: "      - tip-edge").count - 1, 1)
+        XCTAssertEqual(compose.components(separatedBy: "      - tip-internal").count - 1, 3)
+        XCTAssertTrue(compose.contains("    networks:\n      - tip-edge\n      - tip-internal\n"))
+        XCTAssertFalse(compose.contains("popopx/tip-gateway-core:local"))
+        XCTAssertFalse(compose.contains("popopx/tip-gateway-coin-"))
 
         let polygonOnly = TipGatewayCompose.render(port: 34_568, enabledCoins: [.usdtPolygon])
         XCTAssertTrue(polygonOnly.contains("coin-usdt-polygon"))
@@ -937,6 +960,98 @@ final class TipGatewayTests: XCTestCase {
         XCTAssertFalse(polygonOnly.contains("coin-ltc"))
         XCTAssertFalse(polygonOnly.contains("coin-btc"))
         XCTAssertFalse(polygonOnly.contains("0.0.0.0"))
+        XCTAssertFalse(polygonOnly.contains("tip-coin-ltc-data"))
+    }
+
+    func testBuiltInEngineBuildContextIsNeutralAndImplementsTheLoopbackContract() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("popopx-tip-engine-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let paths = TipGatewayPaths(directory: root)
+        try TipGatewayEngineImage.write(to: paths.directory)
+
+        let dockerfile = try String(contentsOf: paths.engineDockerfile, encoding: .utf8)
+        let script = try String(contentsOf: paths.engineScript, encoding: .utf8)
+        XCTAssertTrue(dockerfile.contains("FROM python:3.12-alpine"))
+        XCTAssertTrue(dockerfile.contains("COPY engine.py /app/engine.py"))
+        XCTAssertTrue(dockerfile.contains("USER 65534:65534"))
+        XCTAssertFalse(dockerfile.lowercased().contains(forbiddenBrand.lowercased()))
+        XCTAssertFalse(dockerfile.contains("0.0.0.0"))
+
+        XCTAssertTrue(script.contains("/healthz"))
+        for endpoint in ["/api/health", "/api/coins/status", "/api/invoices", "/api/wallets/sync",
+                         "/api/wallets/collect", "/coin/address", "/coin/status", "/coin/configure", "/coin/collect"] {
+            XCTAssertTrue(script.contains(endpoint), "engine script missing \(endpoint)")
+        }
+        XCTAssertTrue(script.contains("hmac.compare_digest"))
+        XCTAssertTrue(script.contains("autoCollect"))
+        XCTAssertTrue(script.contains("TIP_GATEWAY_TOKEN"))
+        XCTAssertTrue(script.contains("/data"))
+        XCTAssertFalse(script.lowercased().contains(forbiddenBrand.lowercased()))
+        XCTAssertFalse(script.contains("0.0.0.0"))
+        XCTAssertNil(script.range(of: "[0-9a-f]{64}", options: .regularExpression))
+        XCTAssertEqual(try permissions(at: paths.engineDockerfile) & 0o777, 0o600)
+        XCTAssertEqual(try permissions(at: paths.engineScript) & 0o777, 0o600)
+    }
+
+    func testPaymentURIsUseCoinSchemesAndPreserveLegacyQuoteDecoding() throws {
+        XCTAssertEqual(TipAmount("25.5", maxFractionDigits: 6)?.baseUnits(decimals: 6), "25500000")
+        XCTAssertEqual(TipAmount("1.25", maxFractionDigits: 6)?.baseUnits(decimals: 6), "1250000")
+        XCTAssertEqual(TipAmount("0.000001", maxFractionDigits: 6)?.baseUnits(decimals: 6), "1")
+        XCTAssertEqual(TipAmount("1", maxFractionDigits: 8)?.baseUnits(decimals: 8), "100000000")
+        XCTAssertEqual(TipAmount("0.5", maxFractionDigits: 8)?.baseUnits(decimals: 8), "50000000")
+        XCTAssertNil(TipAmount("1.1234567", maxFractionDigits: 8)?.baseUnits(decimals: 6))
+
+        let btc = TipTestAddress.make(for: .btc, seed: "uri-btc")
+        let ltc = TipTestAddress.make(for: .ltc, seed: "uri-ltc")
+        let trc = TipTestAddress.make(for: .usdtTRC20, seed: "uri-trc")
+        let polygon = TipTestAddress.make(for: .usdtPolygon, seed: "uri-poly")
+        XCTAssertEqual(TipPaymentURI.uri(coin: .btc, address: btc, amountDue: "25.5"),
+                       "bitcoin:\(btc)?amount=25.5")
+        XCTAssertEqual(TipPaymentURI.uri(coin: .ltc, address: ltc, amountDue: "25.5"),
+                       "litecoin:\(ltc)?amount=25.5")
+        XCTAssertEqual(TipPaymentURI.uri(coin: .usdtTRC20, address: trc, amountDue: "25.5"),
+                       "tron:\(trc)?amount=25.5&token=USDT&contract=\(TipPaymentURI.tronUSDTContract)")
+        XCTAssertEqual(TipPaymentURI.uri(coin: .usdtPolygon, address: polygon, amountDue: "1.25"),
+                       "ethereum:\(TipPaymentURI.polygonUSDTContract)@137/transfer?address=\(polygon)&uint256=1250000")
+
+        let quote = TipQuote(coin: .usdtPolygon, address: polygon, amountDue: "1.25",
+                             engineInvoiceID: "inv-1", updatedAt: Date(timeIntervalSince1970: 1_800_000_000))
+        XCTAssertEqual(quote.paymentURI, TipPaymentURI.uri(coin: .usdtPolygon, address: polygon, amountDue: "1.25"))
+        let encoded = String(data: try TipJSON.encode(quote), encoding: .utf8) ?? ""
+        XCTAssertTrue(encoded.contains("\"paymentURI\""))
+
+        let legacy = """
+        {"coin":"LTC","address":"\(ltc)","amountDue":"2.5","amountPaid":"0","status":"UNPAID","engineInvoiceID":"inv-legacy","updatedAt":"2026-12-15T00:00:00Z"}
+        """
+        let decoded = try TipJSON.decode(TipQuote.self, from: Data(legacy.utf8))
+        XCTAssertEqual(decoded.paymentURI, "litecoin:\(ltc)?amount=2.5")
+        XCTAssertEqual(decoded.engineInvoiceID, "inv-legacy")
+    }
+
+    func testHeadlessSignalHandlersAreRetainedAndShutdownAwaitedBeforeExit() throws {
+        let appURL = repoRoot().appendingPathComponent("Sources/PopopxMacNodeApp/PopopxMacNodeApp.swift")
+        let rawSource = try String(contentsOf: appURL, encoding: .utf8)
+        let source = strippingSwiftComments(rawSource)
+        for snippet in [
+            "private var signalSources: [DispatchSourceSignal] = []",
+            "signal(SIGINT, SIG_IGN)",
+            "signal(SIGTERM, SIG_IGN)",
+            "DispatchSource.makeSignalSource(signal: sig, queue: .main)",
+            "signalSources.append(source)",
+            "Task { @MainActor [weak self] in",
+            "await self.shutdown()",
+            "exit(0)"
+        ] {
+            XCTAssertTrue(source.contains(snippet), "headless signal handler missing: \(snippet)")
+        }
+        guard let handlerRange = source.range(of: "private func installSignalHandlers()"),
+              let shutdownRange = source.range(of: "await self.shutdown()", range: handlerRange.upperBound..<source.endIndex),
+              let exitRange = source.range(of: "exit(0)", range: shutdownRange.upperBound..<source.endIndex) else {
+            return XCTFail("could not locate shutdown-then-exit ordering in signal handler")
+        }
+        XCTAssertLessThan(shutdownRange.lowerBound, exitRange.lowerBound)
+        XCTAssertFalse(source.contains("Task { await self?.shutdown() }"))
     }
 
     func testOrchestratorLifecycleInjectsCredentialOnlyThroughProcessEnvironment() async throws {
@@ -1024,11 +1139,20 @@ final class TipGatewayTests: XCTestCase {
         let up = try XCTUnwrap(composeCommands.first)
         XCTAssertEqual(up.arguments, [
             "compose", "-p", "popopx-tip-gateway", "-f", paths.composeFile.path,
-            "up", "-d", "--remove-orphans"
+            "up", "-d", "--build", "--remove-orphans", "--wait"
         ])
         XCTAssertEqual(up.environment["TIP_GATEWAY_TOKEN"], token)
         XCTAssertEqual(up.environment["COMPOSE_PROJECT_NAME"], "popopx-tip-gateway")
         XCTAssertEqual(up.environment["TIP_GATEWAY_BIND"], "127.0.0.1")
+        XCTAssertEqual(up.timeout, 300)
+        let dockerfile = try String(contentsOf: paths.engineDockerfile, encoding: .utf8)
+        let engineScript = try String(contentsOf: paths.engineScript, encoding: .utf8)
+        XCTAssertTrue(dockerfile.contains("FROM python:3.12-alpine"))
+        XCTAssertTrue(engineScript.contains("/api/invoices"))
+        XCTAssertFalse(dockerfile.contains(token))
+        XCTAssertFalse(engineScript.contains(token))
+        XCTAssertEqual(try permissions(at: paths.engineDockerfile) & 0o777, 0o600)
+        XCTAssertEqual(try permissions(at: paths.engineScript) & 0o777, 0o600)
 
         let stopped = try await orchestrator.stop()
         XCTAssertTrue(stopped.initialized)
@@ -1051,11 +1175,11 @@ final class TipGatewayTests: XCTestCase {
 
         let composeCalls = runner.commands.filter { $0.executable == "docker" && $0.arguments.first == "compose" }
         XCTAssertEqual(composeCalls.count, 5)
-        XCTAssertEqual(Array(composeCalls[0].arguments.suffix(3)), ["up", "-d", "--remove-orphans"])
+        XCTAssertEqual(Array(composeCalls[0].arguments.suffix(5)), ["up", "-d", "--build", "--remove-orphans", "--wait"])
         XCTAssertEqual(Array(composeCalls[1].arguments.suffix(1)), ["stop"])
-        XCTAssertEqual(Array(composeCalls[2].arguments.suffix(2)), ["up", "-d"])
+        XCTAssertEqual(Array(composeCalls[2].arguments.suffix(3)), ["up", "-d", "--wait"])
         XCTAssertEqual(Array(composeCalls[3].arguments.suffix(1)), ["restart"])
-        XCTAssertEqual(Array(composeCalls[4].arguments.suffix(3)), ["up", "-d", "--remove-orphans"])
+        XCTAssertEqual(Array(composeCalls[4].arguments.suffix(5)), ["up", "-d", "--build", "--remove-orphans", "--wait"])
         for call in composeCalls {
             XCTAssertEqual(call.environment["TIP_GATEWAY_TOKEN"], token)
             XCTAssertFalse(call.arguments.contains(where: { $0.contains(token) }))
@@ -1374,6 +1498,9 @@ final class TipGatewayTests: XCTestCase {
             XCTAssertEqual(quote.amountPaid, "0")
             XCTAssertEqual(quote.status, .unpaid)
             XCTAssertTrue(quote.coin.validateAddress(quote.address))
+            XCTAssertFalse(quote.paymentURI.isEmpty)
+            XCTAssertTrue(quote.paymentURI.contains(quote.address))
+            XCTAssertTrue(quote.paymentURI.contains("25.5"))
             XCTAssertEqual(quote.updatedAt, harness.startedAt)
         }
         XCTAssertGreaterThan(harness.service.pendingNotifier.currentGeneration, generationBefore)
@@ -1413,6 +1540,7 @@ final class TipGatewayTests: XCTestCase {
         XCTAssertEqual(card.status, "UNPAID")
         XCTAssertEqual(card.quotes, order.cardQuotes)
         XCTAssertEqual(card.quotes.count, 3)
+        XCTAssertTrue(card.quotes.allSatisfy { !$0.paymentURI.isEmpty })
         let body = TipGatewayText.invoiceBody(order: order)
         XCTAssertTrue(body.contains(TipGatewayBrand.displayName))
         XCTAssertTrue(body.contains(order.id))
@@ -1421,8 +1549,10 @@ final class TipGatewayTests: XCTestCase {
         for quote in order.quotes {
             XCTAssertTrue(body.contains(quote.coin.rawValue))
             XCTAssertTrue(body.contains(quote.address))
+            XCTAssertTrue(body.contains("URI: \(quote.paymentURI)"))
         }
         let encoded = String(data: try TipJSON.encode(order), encoding: .utf8) ?? ""
+        XCTAssertTrue(encoded.contains("\"paymentURI\""))
         XCTAssertFalse(encoded.contains(harness.token))
         XCTAssertFalse(body.contains(harness.token))
 

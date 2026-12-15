@@ -26,6 +26,15 @@ public struct TipGatewayPaths: Sendable, Equatable {
     public var ledgerFile: URL { directory.appendingPathComponent("ledger.json") }
     public var credentialFile: URL { directory.appendingPathComponent("engine-token") }
     public var receiptKeyFile: URL { directory.appendingPathComponent("receipt-signing.key") }
+    public var engineDirectory: URL {
+        directory.appendingPathComponent(TipGatewayEngineImage.buildDirectoryName, isDirectory: true)
+    }
+    public var engineDockerfile: URL {
+        engineDirectory.appendingPathComponent(TipGatewayEngineImage.dockerfileName)
+    }
+    public var engineScript: URL {
+        engineDirectory.appendingPathComponent(TipGatewayEngineImage.scriptName)
+    }
 }
 
 public struct TipGatewayStatus: Codable, Sendable, Equatable {
@@ -77,47 +86,96 @@ public enum TipGatewayCompose {
     public static let bindHost = "127.0.0.1"
     public static let containerPort = 8080
 
+    public static let healthcheckCommand =
+        "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"
+
     public static func render(port: UInt16, enabledCoins: [TipCoin]) -> String {
         let coins = TipCoin.allCases.filter { enabledCoins.contains($0) }
+        func buildBlock(indent: String) -> [String] {
+            [
+                "\(indent)build:",
+                "\(indent)  context: ./\(TipGatewayEngineImage.buildDirectoryName)",
+                "\(indent)  dockerfile: \(TipGatewayEngineImage.dockerfileName)",
+                "\(indent)image: \(TipGatewayEngineImage.imageTag)"
+            ]
+        }
+        func hardenedBlock(indent: String) -> [String] {
+            [
+                "\(indent)read_only: true",
+                "\(indent)tmpfs:",
+                "\(indent)  - /tmp",
+                "\(indent)security_opt:",
+                "\(indent)  - no-new-privileges:true",
+                "\(indent)cap_drop:",
+                "\(indent)  - ALL",
+                "\(indent)healthcheck:",
+                "\(indent)  test: [\"CMD\", \"python3\", \"-c\", \"\(healthcheckCommand)\"]",
+                "\(indent)  interval: 5s",
+                "\(indent)  timeout: 3s",
+                "\(indent)  retries: 12",
+                "\(indent)  start_period: 3s"
+            ]
+        }
         var lines: [String] = [
             "# POPOPX Self-Hosted Tip Gateway — generated local compose template.",
             "# Loopback only: the published port binds 127.0.0.1 and coin modules expose no host port.",
+            "# The core joins the minimal edge bridge solely so Docker can publish that loopback port;",
+            "# every coin module stays on the internal-only network.",
+            "# Every service builds from the neutral ./engine context written alongside this file.",
             "name: \(projectName)",
             "services:",
-            "  \(coreServiceName):",
-            "    image: popopx/tip-gateway-core:local",
+            "  \(coreServiceName):"
+        ]
+        lines.append(contentsOf: buildBlock(indent: "    "))
+        lines.append(contentsOf: [
             "    restart: unless-stopped",
             "    ports:",
             "      - \"\(bindHost):\(port):\(containerPort)\"",
             "    environment:",
             "      TIP_GATEWAY_TOKEN: \"${TIP_GATEWAY_TOKEN:?injected by popopx-mac-node}\"",
             "      TIP_GATEWAY_BIND: \"\(bindHost)\"",
-            "      TIP_GATEWAY_COINS: \"\(coins.map(\.rawValue).joined(separator: ","))\"",
-            "    read_only: true",
-            "    tmpfs:",
-            "      - /tmp",
+            "      TIP_GATEWAY_ROLE: \"core\"",
+            "      TIP_GATEWAY_COINS: \"\(coins.map(\.rawValue).joined(separator: ","))\""
+        ])
+        lines.append(contentsOf: hardenedBlock(indent: "    "))
+        lines.append(contentsOf: [
+            "    volumes:",
+            "      - tip-core-data:/data",
             "    networks:",
+            "      - tip-edge",
             "      - tip-internal"
-        ]
+        ])
+        var volumeNames = ["  tip-core-data:"]
         for coin in coins {
             lines.append(contentsOf: [
-                "  \(coin.moduleName):",
-                "    image: popopx/tip-gateway-\(coin.moduleName):local",
+                "  \(coin.moduleName):"
+            ])
+            lines.append(contentsOf: buildBlock(indent: "    "))
+            lines.append(contentsOf: [
                 "    restart: unless-stopped",
                 "    environment:",
-                "      TIP_GATEWAY_UPSTREAM: \"http://\(coreServiceName):\(containerPort)\"",
-                "      TIP_GATEWAY_MODULE: \"\(coin.rawValue)\"",
-                "    read_only: true",
-                "    tmpfs:",
-                "      - /tmp",
+                "      TIP_GATEWAY_TOKEN: \"${TIP_GATEWAY_TOKEN:?injected by popopx-mac-node}\"",
+                "      TIP_GATEWAY_BIND: \"\(bindHost)\"",
+                "      TIP_GATEWAY_ROLE: \"coin\"",
+                "      TIP_GATEWAY_MODULE: \"\(coin.rawValue)\""
+            ])
+            lines.append(contentsOf: hardenedBlock(indent: "    "))
+            lines.append(contentsOf: [
+                "    volumes:",
+                "      - tip-\(coin.moduleName)-data:/data",
                 "    networks:",
                 "      - tip-internal",
                 "    depends_on:",
-                "      - \(coreServiceName)"
+                "      \(coreServiceName):",
+                "        condition: service_healthy"
             ])
+            volumeNames.append("  tip-\(coin.moduleName)-data:")
         }
+        lines.append(contentsOf: ["volumes:"] + volumeNames)
         lines.append(contentsOf: [
             "networks:",
+            "  tip-edge:",
+            "    driver: bridge",
             "  tip-internal:",
             "    internal: true"
         ])
@@ -199,6 +257,14 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
         }
     }
 
+    private func writeEngineImage() throws {
+        do {
+            try TipGatewayEngineImage.write(to: paths.directory)
+        } catch {
+            throw TipGatewayFailure.failed("本地收款引擎构建文件无法写入 / the local engine build context could not be saved")
+        }
+    }
+
     private func runCompose(token: String, arguments: [String], operation: String) async throws {
         let command = TipCommand(
             executable: "docker",
@@ -207,7 +273,8 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
                 "TIP_GATEWAY_TOKEN": token,
                 "COMPOSE_PROJECT_NAME": TipGatewayCompose.projectName,
                 "TIP_GATEWAY_BIND": TipGatewayCompose.bindHost
-            ]
+            ],
+            timeout: 300
         )
         let outcome = await runner.run(command)
         if outcome.ok { return }
@@ -269,8 +336,9 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
         let port = existing?.port ?? portFactory()
         let rendered = TipGatewayCompose.render(port: port, enabledCoins: normalized)
         do {
+            try writeEngineImage()
             try writeCompose(rendered)
-            try await runCompose(token: token, arguments: ["up", "-d", "--remove-orphans"], operation: "initialize")
+            try await runCompose(token: token, arguments: ["up", "-d", "--build", "--remove-orphans", "--wait"], operation: "initialize")
         } catch {
             let attempted = State(
                 port: port, enabledCoins: normalized, runtime: runtime,
@@ -295,7 +363,8 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
             throw TipGatewayFailure.failed("本地编排模板缺失 / the local compose template is missing")
         }
         let token = try await vault.loadOrCreateToken().token
-        try await runCompose(token: token, arguments: ["up", "-d"], operation: "start")
+        try writeEngineImage()
+        try await runCompose(token: token, arguments: ["up", "-d", "--wait"], operation: "start")
         var next = saved
         next.running = true
         next.updatedAt = Date()
@@ -327,6 +396,7 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
             throw TipGatewayFailure.failed("本地编排模板缺失 / the local compose template is missing")
         }
         let token = try await vault.loadOrCreateToken().token
+        try writeEngineImage()
         try await runCompose(token: token, arguments: ["restart"], operation: "restart")
         var next = saved
         next.running = true
@@ -344,8 +414,9 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
         if let saved = existing, saved.initialized {
             let token = try await vault.loadOrCreateToken().token
             let rendered = TipGatewayCompose.render(port: saved.port, enabledCoins: normalized)
+            try writeEngineImage()
             try writeCompose(rendered)
-            try await runCompose(token: token, arguments: ["up", "-d", "--remove-orphans"], operation: "reconcile")
+            try await runCompose(token: token, arguments: ["up", "-d", "--build", "--remove-orphans", "--wait"], operation: "reconcile")
             var next = saved
             next.enabledCoins = normalized
             next.updatedAt = Date()
