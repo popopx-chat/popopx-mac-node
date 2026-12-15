@@ -405,6 +405,13 @@ public actor NodeConsole: NodeConsoleFacade {
     private var channelDeliveryRuntime: ChannelDeliveryRuntime?
     private var boundDirectHost = ""
     private var boundDirectPort: UInt16 = 0
+    /// Self-Hosted Tip Gateway: the loopback-only tipping stack (local order
+    /// ledger, wallet/collection sync, signed receipts) plus its background
+    /// active poller. Built once at `start()`; the poller sleeps while no
+    /// unexpired pending order exists and is cancelled in `stop()`.
+    private var tipGateway: TipGatewayService?
+    private var tipGatewayOrchestrator: TipGatewayOrchestrator?
+    private var tipGatewayPoller: Task<Void, Never>?
     /// Owns the one model pull the node allows at a time. It lives here, not in a
     /// browser tab: closing the console must not cancel a multi-gigabyte download,
     /// and every poll and every menu-bar read sees the same progress card.
@@ -498,6 +505,7 @@ public actor NodeConsole: NodeConsoleFacade {
         await configureGovernance(from: current)
         await configureExternalIM(from: current)
         await configureChannels()
+        await configureTipping()
         await configureWatchdog()
         if let bridge = signaling as? MacNodePopopxBridge {
             await bridge.setInboundFileHandler { [weak self] url in
@@ -592,6 +600,8 @@ public actor NodeConsole: NodeConsoleFacade {
         directChannelServer = nil
         channelsInvoicePoller?.cancel()
         channelsInvoicePoller = nil
+        tipGatewayPoller?.cancel()
+        tipGatewayPoller = nil
         await signaling.stop()
         await hub.publish(.system, "节点已停止 / node stopped", level: .warning)
     }
@@ -844,6 +854,13 @@ public actor NodeConsole: NodeConsoleFacade {
             )
             return
         }
+        // Self-Hosted Tip Gateway: SMP users open a tip order and receive a
+        // structured multi-coin invoice card; receipts are returned by the
+        // poller once the loopback engine reports a strict PAID settlement.
+        if command.serviceId == TippingCommand.serviceID {
+            await routeTipping(command)
+            return
+        }
         // The privacy namespaces are tools, not subscription businesses, so they are
         // intercepted before the engine dispatch. They then share one handler with
         // the loopback entry point — a capability cannot be reachable from one side
@@ -879,6 +896,99 @@ public actor NodeConsole: NodeConsoleFacade {
                 "delivered": .bool(delivered),
                 "deterministic": .bool(result.deterministic)
             ]
+        )
+    }
+
+    /// Self-Hosted Tip Gateway commands off SMP: an order becomes a structured
+    /// multi-coin invoice card with an expiry; the reply is delivered back on
+    /// the same service namespace. No third-party brand ever enters the card.
+    private func routeTipping(_ command: NodeCommand) async {
+        let result = await handleTippingCommand(
+            command, source: command.authenticated ? "phone" : "phone-unauthenticated"
+        )
+        record(result)
+        let delivered = await signaling.deliver(result, to: command.serviceId)
+        await hub.publish(
+            .system,
+            delivered ? "打赏收款回执已回传 / tipping reply delivered" : "打赏收款回执待回传 / queued in outbox",
+            level: result.ok ? .notice : .warning,
+            payload: [
+                "commandId": .string(command.id),
+                "action": .string(command.action),
+                "delivered": .bool(delivered)
+            ]
+        )
+    }
+
+    private func handleTippingCommand(_ command: NodeCommand, source: String) async -> CommandResult {
+        let label = TipGatewayBrand.cardLabel
+        let action = command.action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let tipping = tipGateway else {
+            return CommandResult(
+                commandID: command.id, engine: .creatorPaywallHub, ok: false, deterministic: true,
+                headline: "本地打赏收款服务未装配 / no tip gateway service is assembled",
+                cardLabel: label
+            )
+        }
+        if TippingCommand.createActions.contains(action) {
+            guard let request = Self.tipOrderRequest(from: command.payload) else {
+                return CommandResult(
+                    commandID: command.id, engine: .creatorPaywallHub, ok: false, deterministic: true,
+                    headline: "打赏请求无效 / malformed tip request", cardLabel: label
+                )
+            }
+            do {
+                let order = try await tipping.createOrder(
+                    request,
+                    payer: Self.tipPayer(command.senderPublicKey),
+                    originServiceID: command.serviceId,
+                    originCommandID: command.id
+                )
+                return CommandResult(
+                    commandID: command.id, engine: .creatorPaywallHub, ok: true, deterministic: true,
+                    headline: "打赏订单已创建 / tip order created",
+                    body: TipGatewayText.invoiceBody(order: order),
+                    metrics: Self.tipMetrics(order: order, source: source),
+                    cardLabel: label
+                )
+            } catch {
+                return CommandResult(
+                    commandID: command.id, engine: .creatorPaywallHub, ok: false, deterministic: true,
+                    headline: Self.tipFailureMessage(error), cardLabel: label
+                )
+            }
+        }
+        if TippingCommand.statusActions.contains(action) {
+            guard let orderID = Self.tipOrderID(from: command.payload) else {
+                return CommandResult(
+                    commandID: command.id, engine: .creatorPaywallHub, ok: false, deterministic: true,
+                    headline: "缺少打赏订单编号 / tip order id is required", cardLabel: label
+                )
+            }
+            do {
+                guard let order = try await tipping.order(id: orderID) else {
+                    return CommandResult(
+                        commandID: command.id, engine: .creatorPaywallHub, ok: false, deterministic: true,
+                        headline: "未找到打赏订单 / tip order was not found", cardLabel: label
+                    )
+                }
+                return CommandResult(
+                    commandID: command.id, engine: .creatorPaywallHub, ok: true, deterministic: true,
+                    headline: "打赏订单状态 / tip order status: \(order.status.rawValue)",
+                    body: TipGatewayText.statusBody(order: order),
+                    metrics: Self.tipMetrics(order: order, source: source),
+                    cardLabel: label
+                )
+            } catch {
+                return CommandResult(
+                    commandID: command.id, engine: .creatorPaywallHub, ok: false, deterministic: true,
+                    headline: Self.tipFailureMessage(error), cardLabel: label
+                )
+            }
+        }
+        return CommandResult(
+            commandID: command.id, engine: .creatorPaywallHub, ok: false, deterministic: true,
+            headline: "未知打赏操作 / unknown tipping action: \(action)", cardLabel: label
         )
     }
 
@@ -2496,6 +2606,195 @@ public actor NodeConsole: NodeConsoleFacade {
         )
     }
 
+    // MARK: Self-Hosted Tip Gateway
+
+    /// Builds the one tipping service for the process and starts its background
+    /// poller. In a bundled app the engine credential lives in the Keychain; a
+    /// bare CLI run has no bundle identity, so it falls back to the 0600
+    /// hardened credential file under the tip-gateway directory.
+    private func configureTipping() async {
+        if tipGateway == nil {
+            let paths = TipGatewayPaths(directory: AppPaths.tipGateway)
+            let storage: any TipCredentialStorage
+            if Bundle.main.bundleIdentifier != nil {
+                storage = TipKeychainCredentialStorage(store: HubSecrets.makeStore())
+            } else {
+                storage = TipFileCredentialStorage(url: paths.credentialFile)
+            }
+            let vault = TipCredentialVault(storage: storage)
+            let orchestrator = TipGatewayOrchestrator(
+                runner: TipProcessCommandRunner(),
+                vault: vault,
+                paths: paths
+            )
+            let engine = TipEngineClient(
+                portProvider: { await orchestrator.engineEndpoint()?.port },
+                tokenProvider: { await orchestrator.engineEndpoint()?.token },
+                transport: URLSessionExternalIMTransport()
+            )
+            let signer = TipReceiptSigner.loadOrCreate(at: paths.receiptKeyFile)
+            tipGatewayOrchestrator = orchestrator
+            tipGateway = TipGatewayService(
+                paths: paths,
+                orchestrator: orchestrator,
+                engine: engine,
+                signer: signer,
+                delivery: { [weak self] notice in
+                    guard let self else { return false }
+                    return await self.deliverTipSettlement(notice)
+                }
+            )
+        }
+        if let service = tipGateway, tipGatewayPoller == nil {
+            tipGatewayPoller = Task {
+                await TipGatewayPoller(service: service).run()
+            }
+        }
+        let status = await tipGatewayOrchestrator?.status()
+        await hub.publish(
+            .system,
+            "节点自托管打赏收款已装配 / Self-Hosted Tip Gateway assembled",
+            level: .notice,
+            payload: [
+                "loopbackOnly": .bool(true),
+                "initialized": .bool(status?.initialized ?? false),
+                "credentialBacking": .string(status?.credentialBacking ?? "")
+            ]
+        )
+    }
+
+    /// Delivers the thank-you + signed receipt over SMP once the poller has
+    /// observed a strict PAID settlement. The result carries only public
+    /// payment metadata; the engine credential never enters this path.
+    private func deliverTipSettlement(_ notice: TipSettlementNotice) async -> Bool {
+        let order = notice.order
+        let receipt = notice.receipt
+        guard !order.originServiceID.isEmpty,
+              receipt.orderID == order.id,
+              receipt.verifies else { return false }
+        let result = Self.tipSettlementResult(notice)
+        record(result)
+        let delivered = await signaling.deliver(result, to: order.originServiceID)
+        await hub.publish(
+            .system,
+            delivered ? "打赏回执已回传 / tip receipt delivered" : "打赏回执待回传 / tip receipt queued in outbox",
+            level: delivered ? .notice : .warning,
+            payload: [
+                "orderId": .string(order.id),
+                "receiptId": .string(receipt.receiptID),
+                "delivered": .bool(delivered)
+            ]
+        )
+        return delivered
+    }
+
+    private static func tipSettlementResult(_ notice: TipSettlementNotice) -> CommandResult {
+        let order = notice.order
+        let receipt = notice.receipt
+        return CommandResult(
+            commandID: order.originCommandID,
+            engine: .creatorPaywallHub,
+            ok: true,
+            deterministic: true,
+            headline: "打赏已到账，感谢支持 / Tip received. Thank you!",
+            body: TipGatewayText.settlementBody(order: order, receipt: receipt),
+            metrics: tipMetrics(order: order, source: "poller", receipt: receipt),
+            cardLabel: TipGatewayBrand.cardLabel
+        )
+    }
+
+    private static func tipMetrics(order: TipOrder, source: String, receipt: TipReceipt? = nil) -> [String: JSONValue] {
+        let quotes: [JSONValue] = order.quotes.map { quote in
+            .object([
+                "coin": .string(quote.coin.rawValue),
+                "address": .string(quote.address),
+                "amountDue": .string(quote.amountDue),
+                "amountPaid": .string(quote.amountPaid),
+                "status": .string(quote.status.rawValue),
+                "engineInvoiceID": .string(quote.engineInvoiceID)
+            ])
+        }
+        let card = order.card
+        let cardValue: JSONValue = .object([
+            "orderID": .string(card.orderID),
+            "createdAt": .string(tipISO(card.createdAt)),
+            "expiresAt": .string(tipISO(card.expiresAt)),
+            "memo": .string(card.memo),
+            "status": .string(card.status),
+            "displayName": .string(card.displayName),
+            "quotes": .array(card.quotes.map { quote in
+                .object([
+                    "coin": .string(quote.coin),
+                    "address": .string(quote.address),
+                    "amountDue": .string(quote.amountDue)
+                ])
+            })
+        ])
+        var metrics: [String: JSONValue] = [
+            "orderId": .string(order.id),
+            "status": .string(order.status.rawValue),
+            "amount": .string(order.requestedAmount),
+            "createdAt": .string(tipISO(order.createdAt)),
+            "expiresAt": .string(tipISO(order.expiresAt)),
+            "quotes": .array(quotes),
+            "card": cardValue,
+            "source": .string(source)
+        ]
+        if let receipt = receipt ?? order.receipt {
+            metrics["paidCoin"] = .string(receipt.coin)
+            metrics["amountDue"] = .string(receipt.amountDue)
+            metrics["amountPaid"] = .string(receipt.amountPaid)
+            metrics["receiptId"] = .string(receipt.receiptID)
+            metrics["signer"] = .string(receipt.signerPublicKey)
+            metrics["signature"] = .string(receipt.signature)
+        }
+        return metrics
+    }
+
+    private static func tipISO(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.string(from: date)
+    }
+
+    static func tipFailureMessage(_ error: Error) -> String {
+        if let failure = error as? TipGatewayFailure { return failure.message }
+        return "打赏收款操作失败 / tip gateway operation failed"
+    }
+
+    private static func tipPayer(_ senderPublicKey: String) -> String {
+        let trimmed = senderPublicKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "anonymous" }
+        return Digest.short(Data(trimmed.utf8), length: 10)
+    }
+
+    private static func tipOrderRequest(from payload: String) -> TipOrderRequest? {
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 1_024 else { return nil }
+        if let decoded = NodeJSON.decode(TipOrderRequest.self, from: Data(trimmed.utf8)) {
+            return decoded
+        }
+        guard !trimmed.hasPrefix("{"), !trimmed.hasPrefix("[") else { return nil }
+        return TipOrderRequest(amount: trimmed)
+    }
+
+    private static func tipOrderID(from payload: String) -> String? {
+        let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 512 else { return nil }
+        if trimmed.hasPrefix("{"),
+           let data = trimmed.data(using: .utf8),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            for key in ["orderId", "orderID", "id", "order"] {
+                if let value = object[key] as? String {
+                    let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty, clean.count <= 128 { return clean }
+                }
+            }
+            return nil
+        }
+        return trimmed.count <= 128 ? trimmed : nil
+    }
+
     /// The runtime config the active settings document maps to. Bind overrides
     /// come from the environment so an isolated CLI run can pick its own LAN
     /// port without editing the owner's document; the gateway origin is what a
@@ -2826,6 +3125,28 @@ public actor NodeConsole: NodeConsoleFacade {
             return .success(try await channels.btcpay(request))
         } catch {
             return .failure(Self.channelFailure(error))
+        }
+    }
+
+    // MARK: NodeConsoleFacade — Self-Hosted Tip Gateway
+
+    public func tippingSnapshot() async -> TipGatewaySnapshot {
+        guard let tipGateway else { return TipGatewaySnapshot() }
+        return await tipGateway.snapshot()
+    }
+
+    public func tippingControl(
+        _ request: TipGatewayControlRequest
+    ) async -> Result<TipGatewayControlReport, ChannelFailure> {
+        guard let tipGateway else {
+            return .failure(.unavailable("本地打赏收款服务未装配 / no tip gateway service is assembled"))
+        }
+        do {
+            return .success(try await tipGateway.control(request))
+        } catch let failure as TipGatewayFailure {
+            return .failure(failure.channelFailure)
+        } catch {
+            return .failure(.failed("打赏收款操作失败 / tip gateway operation failed"))
         }
     }
 

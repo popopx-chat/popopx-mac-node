@@ -127,6 +127,7 @@ public enum NodeWire {
             || serviceId == "updates"
             || serviceId == "discover"
             || serviceId == "assistant"
+            || serviceId == TippingCommand.serviceID
     }
 
     /// The one and only parser for `::popopx_sys::NODE_CMD::{serviceId}::{action}::{payload}`.
@@ -3582,6 +3583,12 @@ public enum AppPaths {
         vault.appendingPathComponent("direct-channel", isDirectory: true)
     }
 
+    // Self-hosted tip gateway: generated compose template, local engine state,
+    // collection config, order ledger and receipt key all live under
+    // `tip-gateway/` inside Application Support. The engine token is stored in
+    // the Keychain on a bundled run (0600 file fallback otherwise).
+    public static var tipGateway: URL { root.appendingPathComponent("tip-gateway", isDirectory: true) }
+
     // P3.1 mesh runtime stores. The private seed lives under `mesh/keys/`
     // (0600, O_NOFOLLOW); every ledger below holds public metadata only.
     public static var meshRuntime: URL { root.appendingPathComponent("mesh", isDirectory: true) }
@@ -3681,7 +3688,8 @@ public enum AppPaths {
             cctv, cctvWorkspaces, backups, channels,
             channelKeyDirectory, channelContentKeyDirectory,
             directChannel, directChannelMediaDirectory,
-            directChannelStagingDirectory, directChannelKeyDirectory
+            directChannelStagingDirectory, directChannelKeyDirectory,
+            tipGateway
         ]
         for url in directories {
             try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
@@ -5240,6 +5248,15 @@ public protocol NodeConsoleFacade: Sendable {
     func directChannelControl(
         _ request: DirectChannelControlRequest
     ) async -> Result<DirectChannelControlReport, ChannelFailure>
+
+    // MARK: Self-hosted tip gateway
+
+    /// Dashboard read model for 打赏收款（Self-Hosted Tip Gateway）: engine
+    /// lifecycle, coin readiness, cumulative stats and recent tip records.
+    func tippingSnapshot() async -> TipGatewaySnapshot
+    /// Console-only verbs: scan_runtimes, initialize, start, stop, restart,
+    /// set_coins, configure_wallets, self_check, manual_collect, poll, preview.
+    func tippingControl(_ request: TipGatewayControlRequest) async -> Result<TipGatewayControlReport, ChannelFailure>
 }
 
 /// Facade-level answer when no mesh runtime is assembled or the runtime
@@ -5747,6 +5764,14 @@ public extension NodeConsoleFacade {
     ) async -> Result<DirectChannelControlReport, ChannelFailure> {
         .failure(.unavailable("本地直连视频号未装配 / no direct video channel is assembled"))
     }
+
+    // MARK: Self-hosted tip gateway
+
+    func tippingSnapshot() async -> TipGatewaySnapshot { TipGatewaySnapshot() }
+
+    func tippingControl(_ request: TipGatewayControlRequest) async -> Result<TipGatewayControlReport, ChannelFailure> {
+        .failure(.unavailable("本地打赏收款服务未装配 / no tip gateway service is assembled"))
+    }
 }
 
 // MARK: - Console API paths
@@ -6028,6 +6053,15 @@ public enum ConsoleRoute {
 
     public static let directChannelControl = "/api/direct-channel/control"
 
+    // MARK: Self-hosted tip gateway
+    //
+    // Snapshot is a GET poll; every lifecycle/config/collect verb is a POST
+    // under control. No engine credential or raw engine error ever appears in
+    // either answer.
+
+    public static let tippingSnapshot = "/api/tipping"
+    public static let tippingControl = "/api/tipping/control"
+
     /// `/v1/tools/{domain}/proposals/{id}/{verb}` — the approval gate, addressed by
     /// proposal id.
     public static func proposalDecision(_ domain: String, id: String, verb: String) -> String {
@@ -6073,7 +6107,8 @@ public enum ConsoleRoute {
         onboardingStatus, onboardingQR,
         channelsSnapshot, channelControl, channelFeed, channelLinkQR,
         channelManifest, channelSegment, channelCover, channelReceipt, channelProof,
-        channelBTCPay, directChannelControl
+        channelBTCPay, directChannelControl,
+        tippingSnapshot, tippingControl
     ]
 
     /// The tool endpoints, kept out of `all` because `all` is the SPA surface the

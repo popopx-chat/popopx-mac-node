@@ -402,6 +402,7 @@ final class ModuleErrorTaxonomyTests: XCTestCase {
         "Sources/PopopxMacNode/Policy/ZeroTrustDecisionPoint.swift::ZeroTrustRefusal",
         "Sources/PopopxMacNode/PrivacyBridges/WorkspaceSandbox.swift::WorkspaceError",
         "Sources/PopopxMacNode/Scheduler/SchedulerRecordLedger.swift::SchedulerRecordLedgerError",
+        "Sources/PopopxMacNode/Tipping/TipGatewayModels.swift::TipGatewayFailure",
         "Sources/PopopxMacNode/Updates/SparkleUpdateModels.swift::SparkleUpdateRefusal",
         "Sources/PopopxMacNode/Updates/UpdateModels.swift::Failure",
         "Sources/PopopxMacNode/Updates/UpdateModels.swift::UpdateTransportError",

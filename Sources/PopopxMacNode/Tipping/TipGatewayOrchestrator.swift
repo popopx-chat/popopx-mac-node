@@ -1,0 +1,363 @@
+//
+//  TipGatewayOrchestrator.swift
+//  PopopxMacNode — embedded lightweight container orchestration for the
+//  node-hosted tip gateway.
+//
+//  The generated compose template lives under Application Support and is
+//  loopback-only: the single published port binds 127.0.0.1, coin modules
+//  expose no host port, and the internal network is not routable outside.
+//  Only the enabled coin modules are rendered, so no unused heavy component is
+//  ever started. The engine credential is injected through the process
+//  environment of the runtime command and never written into the template.
+//
+
+import Foundation
+
+public struct TipGatewayPaths: Sendable, Equatable {
+    public let directory: URL
+
+    public init(directory: URL) {
+        self.directory = directory
+    }
+
+    public var composeFile: URL { directory.appendingPathComponent("compose.yml") }
+    public var stateFile: URL { directory.appendingPathComponent("state.json") }
+    public var configFile: URL { directory.appendingPathComponent("config.json") }
+    public var ledgerFile: URL { directory.appendingPathComponent("ledger.json") }
+    public var credentialFile: URL { directory.appendingPathComponent("engine-token") }
+    public var receiptKeyFile: URL { directory.appendingPathComponent("receipt-signing.key") }
+}
+
+public struct TipGatewayStatus: Codable, Sendable, Equatable {
+    public var initialized: Bool
+    public var running: Bool
+    public var runtime: TipRuntimeKind?
+    public var port: UInt16?
+    public var enabledCoins: [TipCoin]
+    public var credentialMasked: String
+    public var credentialBacking: String
+    public var loopbackOnly: Bool
+    public var state: String
+    public var composePresent: Bool
+    public var updatedAt: Date?
+
+    public init(initialized: Bool = false, running: Bool = false, runtime: TipRuntimeKind? = nil,
+                port: UInt16? = nil, enabledCoins: [TipCoin] = [], credentialMasked: String = "—",
+                credentialBacking: String = "", loopbackOnly: Bool = true,
+                state: String = "uninitialized", composePresent: Bool = false, updatedAt: Date? = nil) {
+        self.initialized = initialized
+        self.running = running
+        self.runtime = runtime
+        self.port = port
+        self.enabledCoins = enabledCoins
+        self.credentialMasked = credentialMasked
+        self.credentialBacking = credentialBacking
+        self.loopbackOnly = loopbackOnly
+        self.state = state
+        self.composePresent = composePresent
+        self.updatedAt = updatedAt
+    }
+}
+
+/// The loopback endpoint handed to the engine client only. Deliberately not
+/// `Codable`: no report encoder can serialise this token by accident.
+public struct TipEngineEndpoint: Sendable, Equatable {
+    public let port: UInt16
+    public let token: String
+
+    public init(port: UInt16, token: String) {
+        self.port = port
+        self.token = token
+    }
+}
+
+public enum TipGatewayCompose {
+    public static let projectName = "popopx-tip-gateway"
+    public static let coreServiceName = "tip-gateway-core"
+    public static let bindHost = "127.0.0.1"
+    public static let containerPort = 8080
+
+    public static func render(port: UInt16, enabledCoins: [TipCoin]) -> String {
+        let coins = TipCoin.allCases.filter { enabledCoins.contains($0) }
+        var lines: [String] = [
+            "# POPOPX Self-Hosted Tip Gateway — generated local compose template.",
+            "# Loopback only: the published port binds 127.0.0.1 and coin modules expose no host port.",
+            "name: \(projectName)",
+            "services:",
+            "  \(coreServiceName):",
+            "    image: popopx/tip-gateway-core:local",
+            "    restart: unless-stopped",
+            "    ports:",
+            "      - \"\(bindHost):\(port):\(containerPort)\"",
+            "    environment:",
+            "      TIP_GATEWAY_TOKEN: \"${TIP_GATEWAY_TOKEN:?injected by popopx-mac-node}\"",
+            "      TIP_GATEWAY_BIND: \"\(bindHost)\"",
+            "      TIP_GATEWAY_COINS: \"\(coins.map(\.rawValue).joined(separator: ","))\"",
+            "    read_only: true",
+            "    tmpfs:",
+            "      - /tmp",
+            "    networks:",
+            "      - tip-internal"
+        ]
+        for coin in coins {
+            lines.append(contentsOf: [
+                "  \(coin.moduleName):",
+                "    image: popopx/tip-gateway-\(coin.moduleName):local",
+                "    restart: unless-stopped",
+                "    environment:",
+                "      TIP_GATEWAY_UPSTREAM: \"http://\(coreServiceName):\(containerPort)\"",
+                "      TIP_GATEWAY_MODULE: \"\(coin.rawValue)\"",
+                "    read_only: true",
+                "    tmpfs:",
+                "      - /tmp",
+                "    networks:",
+                "      - tip-internal",
+                "    depends_on:",
+                "      - \(coreServiceName)"
+            ])
+        }
+        lines.append(contentsOf: [
+            "networks:",
+            "  tip-internal:",
+            "    internal: true"
+        ])
+        return lines.joined(separator: "\n") + "\n"
+    }
+}
+
+public protocol TipGatewayOrchestrating: Sendable {
+    func scanRuntimes() async -> TipRuntimeScan
+    func initialize(coins: [TipCoin]) async throws -> TipGatewayStatus
+    func start() async throws -> TipGatewayStatus
+    func stop() async throws -> TipGatewayStatus
+    func restart() async throws -> TipGatewayStatus
+    func reconcile(coins: [TipCoin]) async throws -> TipGatewayStatus
+    func status() async -> TipGatewayStatus
+    func engineEndpoint() async -> TipEngineEndpoint?
+}
+
+public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
+    struct State: Codable, Sendable, Equatable {
+        var port: UInt16
+        var enabledCoins: [TipCoin]
+        var runtime: TipRuntimeKind?
+        var initialized: Bool
+        var running: Bool
+        var updatedAt: Date
+    }
+
+    private let runner: any TipCommandRunning
+    private let vault: TipCredentialVault
+    private let paths: TipGatewayPaths
+    private let portFactory: @Sendable () -> UInt16
+    private let probe: TipRuntimeProbe
+    private var state: State?
+
+    public init(runner: any TipCommandRunning,
+                vault: TipCredentialVault,
+                paths: TipGatewayPaths,
+                portFactory: @escaping @Sendable () -> UInt16 = { TipGatewayOrchestrator.randomPort() }) {
+        self.runner = runner
+        self.vault = vault
+        self.paths = paths
+        self.portFactory = portFactory
+        self.probe = TipRuntimeProbe(runner: runner)
+    }
+
+    public static func randomPort() -> UInt16 {
+        UInt16.random(in: 20_000...60_000)
+    }
+
+    // MARK: State
+
+    private func loadState() -> State? {
+        if let state { return state }
+        guard FileManager.default.fileExists(atPath: paths.stateFile.path),
+              let data = try? Data(contentsOf: paths.stateFile),
+              let decoded = try? TipJSON.decode(State.self, from: data) else {
+            return nil
+        }
+        state = decoded
+        return decoded
+    }
+
+    private func persist(_ next: State) throws {
+        do {
+            let data = try TipJSON.encode(next)
+            try HardenedFileWrite.write(data, to: paths.stateFile)
+            state = next
+        } catch {
+            throw TipGatewayFailure.failed("收款引擎状态无法保存 / tip gateway state could not be saved")
+        }
+    }
+
+    private func writeCompose(_ text: String) throws {
+        do {
+            try HardenedFileWrite.write(Data(text.utf8), to: paths.composeFile)
+        } catch {
+            throw TipGatewayFailure.failed("本地编排模板无法写入 / the local compose template could not be saved")
+        }
+    }
+
+    private func runCompose(token: String, arguments: [String], operation: String) async throws {
+        let command = TipCommand(
+            executable: "docker",
+            arguments: ["compose", "-p", TipGatewayCompose.projectName, "-f", paths.composeFile.path] + arguments,
+            environment: [
+                "TIP_GATEWAY_TOKEN": token,
+                "COMPOSE_PROJECT_NAME": TipGatewayCompose.projectName,
+                "TIP_GATEWAY_BIND": TipGatewayCompose.bindHost
+            ]
+        )
+        let outcome = await runner.run(command)
+        if outcome.ok { return }
+        if !outcome.launched || outcome.exitCode == 127 {
+            throw TipGatewayFailure.unavailable("本机容器运行时不可用 / the local container runtime is unavailable")
+        }
+        if outcome.timedOut {
+            throw TipGatewayFailure.unavailable("容器运行时命令超时 / the container runtime command timed out")
+        }
+        throw TipGatewayFailure.failed("收款引擎操作失败 / tip gateway operation failed: \(operation)")
+    }
+
+    // MARK: Protocol
+
+    public func scanRuntimes() async -> TipRuntimeScan {
+        await probe.scan()
+    }
+
+    public func status() async -> TipGatewayStatus {
+        let saved = loadState()
+        let tokenExists = await vault.existingToken() != nil
+        let composePresent = FileManager.default.fileExists(atPath: paths.composeFile.path)
+        let initialized = saved?.initialized ?? false
+        let running = saved?.running ?? false
+        let stateLabel = !initialized ? "uninitialized" : (running ? "running" : "stopped")
+        return TipGatewayStatus(
+            initialized: initialized,
+            running: running,
+            runtime: saved?.runtime,
+            port: saved?.port,
+            enabledCoins: saved?.enabledCoins ?? [],
+            credentialMasked: tokenExists ? TipCredentialMask.masked : "—",
+            credentialBacking: vault.backingName,
+            loopbackOnly: true,
+            state: stateLabel,
+            composePresent: composePresent,
+            updatedAt: saved?.updatedAt
+        )
+    }
+
+    public func engineEndpoint() async -> TipEngineEndpoint? {
+        guard let saved = loadState(), saved.initialized, saved.running,
+              let token = await vault.existingToken() else { return nil }
+        return TipEngineEndpoint(port: saved.port, token: token)
+    }
+
+    public func initialize(coins: [TipCoin]) async throws -> TipGatewayStatus {
+        let normalized = TipCoin.allCases.filter { coins.contains($0) }
+        guard !normalized.isEmpty else {
+            throw TipGatewayFailure.invalid("至少启用一个币种 / at least one coin must be enabled")
+        }
+        let scan = await probe.scan()
+        guard let runtime = scan.selected else {
+            throw TipGatewayFailure.unavailable(
+                "未检测到运行中的本地容器运行时（Docker Desktop / OrbStack / Colima）/ no running local container runtime was found")
+        }
+        let token = try await vault.loadOrCreateToken().token
+        let existing = loadState()
+        let port = existing?.port ?? portFactory()
+        let rendered = TipGatewayCompose.render(port: port, enabledCoins: normalized)
+        do {
+            try writeCompose(rendered)
+            try await runCompose(token: token, arguments: ["up", "-d", "--remove-orphans"], operation: "initialize")
+        } catch {
+            let attempted = State(
+                port: port, enabledCoins: normalized, runtime: runtime,
+                initialized: false, running: false, updatedAt: Date()
+            )
+            try? persist(attempted)
+            throw error
+        }
+        let next = State(
+            port: port, enabledCoins: normalized, runtime: runtime,
+            initialized: true, running: true, updatedAt: Date()
+        )
+        try persist(next)
+        return await status()
+    }
+
+    public func start() async throws -> TipGatewayStatus {
+        guard let saved = loadState(), saved.initialized else {
+            throw TipGatewayFailure.invalid("收款引擎尚未初始化 / the tip gateway is not initialized yet")
+        }
+        guard FileManager.default.fileExists(atPath: paths.composeFile.path) else {
+            throw TipGatewayFailure.failed("本地编排模板缺失 / the local compose template is missing")
+        }
+        let token = try await vault.loadOrCreateToken().token
+        try await runCompose(token: token, arguments: ["up", "-d"], operation: "start")
+        var next = saved
+        next.running = true
+        next.updatedAt = Date()
+        try persist(next)
+        return await status()
+    }
+
+    public func stop() async throws -> TipGatewayStatus {
+        guard let saved = loadState(), saved.initialized else {
+            return await status()
+        }
+        guard saved.running else {
+            return await status()
+        }
+        let token = try await vault.loadOrCreateToken().token
+        try await runCompose(token: token, arguments: ["stop"], operation: "stop")
+        var next = saved
+        next.running = false
+        next.updatedAt = Date()
+        try persist(next)
+        return await status()
+    }
+
+    public func restart() async throws -> TipGatewayStatus {
+        guard let saved = loadState(), saved.initialized else {
+            throw TipGatewayFailure.invalid("收款引擎尚未初始化 / the tip gateway is not initialized yet")
+        }
+        guard FileManager.default.fileExists(atPath: paths.composeFile.path) else {
+            throw TipGatewayFailure.failed("本地编排模板缺失 / the local compose template is missing")
+        }
+        let token = try await vault.loadOrCreateToken().token
+        try await runCompose(token: token, arguments: ["restart"], operation: "restart")
+        var next = saved
+        next.running = true
+        next.updatedAt = Date()
+        try persist(next)
+        return await status()
+    }
+
+    public func reconcile(coins: [TipCoin]) async throws -> TipGatewayStatus {
+        let normalized = TipCoin.allCases.filter { coins.contains($0) }
+        guard !normalized.isEmpty else {
+            throw TipGatewayFailure.invalid("至少启用一个币种 / at least one coin must be enabled")
+        }
+        let existing = loadState()
+        if let saved = existing, saved.initialized {
+            let token = try await vault.loadOrCreateToken().token
+            let rendered = TipGatewayCompose.render(port: saved.port, enabledCoins: normalized)
+            try writeCompose(rendered)
+            try await runCompose(token: token, arguments: ["up", "-d", "--remove-orphans"], operation: "reconcile")
+            var next = saved
+            next.enabledCoins = normalized
+            next.updatedAt = Date()
+            try persist(next)
+        } else {
+            let port = existing?.port ?? portFactory()
+            let next = State(
+                port: port, enabledCoins: normalized, runtime: existing?.runtime,
+                initialized: false, running: false, updatedAt: Date()
+            )
+            try persist(next)
+        }
+        return await status()
+    }
+}
