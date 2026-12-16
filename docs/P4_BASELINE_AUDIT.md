@@ -186,9 +186,10 @@ P4 收口前需要补的三类：Console 变更审计、settings 变更审计、
    任务书的「统一安全边界」目前是**目标态**，不是现状。
 2. **预算规则失效**：`runsInLastHour` 无生产产出方，evaluator 恒收 0
    （AgentCapability.swift:396；全仓只有结构体默认值与 evaluator 引用）。
-3. **bestGrant 文案漂移**：注释说「most recent unrevoked」，实现取最后一条不筛撤销
-   （:727-729）；evaluator 在 :364-366 对撤销拒绝——fail-closed，但多 grant 时
-   最新已撤销会遮蔽更早的未撤销（保守拒绝）。措辞需修正。
+3. **bestGrant 文案漂移（P4-F13，已收口）**：基线时注释说「most recent unrevoked」，
+   实现取最后一条不筛撤销（:727-729），多 grant 时最新已撤销会遮蔽更早的未撤销；
+   已改为只取未撤销 grant，且无有效授权时仍由 evaluator 以 `grantRevoked`
+   fail-closed 拒绝。见 §14。
 4. **单一万能凭据**：Console 每启动随机 token 即全路由权限（无 scope）；电话配对键
    即全 `NODE_CMD` 面。没有按页/按动作的授权粒度。
 5. **硬编码安全参数**：审批 300 s、队列 32、gateway 排空 5 s（R-27）、租约默认值等。
@@ -241,3 +242,9 @@ P4 收口前需要补的三类：Console 变更审计、settings 变更审计、
 严重度口径：S2 = 阻断 P4 目标架构或形成真实安全缺口；S3 = 功能/证据缺口，
 必须在对应阶段闭合；S4 = 维护性问题。上述发现不改变 P0–P3 的既有裁决；
 P4 各阶段结束时把已闭合项回填到 `UPGRADE_RISK_REGISTER.md` 的新 R 编号。
+
+## 14. 收口记录
+
+| 项 | 状态 | 收口证据 |
+|---|---|---|
+| P4-F13 | 已收口（2026-12-16） | `AgentCapabilityRegistry.bestGrant(for:)` 仅返回最新的未撤销授权；无有效授权时评估路径把最新已撤销项交给 evaluator，仍以 `grantRevoked` fail-closed 拒绝。`AgentCapabilityEvaluationTests` 覆盖单条未撤销、早未撤销+新撤销、全部撤销三场景。 |

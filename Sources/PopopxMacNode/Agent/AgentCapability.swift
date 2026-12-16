@@ -714,10 +714,14 @@ public actor AgentCapabilityRegistry {
     /// Evaluates against the live records. Re-reads on every call; no cached
     /// decisions.
     public func evaluate(_ request: CapabilityRequest) -> CapabilityDecision {
-        evaluator.evaluate(
+        let operative = bestGrant(for: request.agentID)
+        // With no unrevoked grant left, pass the newest revoked one so the
+        // evaluator still reports .grantRevoked instead of .grantMissing.
+        let grant = operative ?? grants.last { $0.agentID == request.agentID }
+        return evaluator.evaluate(
             request,
             agent: agent(request.agentID),
-            grant: bestGrant(for: request.agentID),
+            grant: grant,
             now: clock()
         )
     }
@@ -725,7 +729,7 @@ public actor AgentCapabilityRegistry {
     /// The evaluator needs one grant; the most recent unrevoked grant for the
     /// agent is the operative one (grants supersede, they do not accumulate).
     public func bestGrant(for agentID: String) -> CapabilityGrant? {
-        grants.last { $0.agentID == agentID }
+        grants.last { $0.agentID == agentID && $0.revokedAt == nil }
     }
 
     // MARK: Persistence
