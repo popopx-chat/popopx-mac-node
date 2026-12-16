@@ -235,8 +235,8 @@ public struct TipRuntimeProbe: Sendable {
         if dockerDesktopRunning { dockerDesktopInstalled = true }
 
         func label(installed: Bool, running: Bool) -> String {
-            if running { return "运行中 / running" }
-            if installed { return "已安装未运行 / installed, not running" }
+            if running { return "可用 / ready" }
+            if installed { return "待启用 / installed" }
             return "未检测到 / not found"
         }
 

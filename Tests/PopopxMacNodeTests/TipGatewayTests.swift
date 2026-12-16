@@ -77,6 +77,93 @@ private final class TipFakeRunner: TipCommandRunning, @unchecked Sendable {
     }
 }
 
+private final class TipPrepareGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var entered = false
+    private var open = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    var didEnter: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return entered
+    }
+
+    func passThrough() async {
+        condition.lock()
+        entered = true
+        let alreadyOpen = open
+        condition.unlock()
+        if alreadyOpen { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            condition.lock()
+            if open {
+                condition.unlock()
+                continuation.resume()
+            } else {
+                waiters.append(continuation)
+                condition.unlock()
+            }
+        }
+    }
+
+    func release() {
+        condition.lock()
+        open = true
+        let pending = waiters
+        waiters.removeAll()
+        condition.unlock()
+        for continuation in pending { continuation.resume() }
+    }
+}
+
+private final class TipInstallerWorld: @unchecked Sendable {
+    private let lock = NSLock()
+    private var brewInstalled: Bool
+    private var orbInstalled: Bool
+    private var orbRunning: Bool
+    private let failHomebrewInstall: Bool
+    private let failOrbLaunch: Bool
+
+    init(brewInstalled: Bool = false, orbInstalled: Bool = false, orbRunning: Bool = false,
+         failHomebrewInstall: Bool = false, failOrbLaunch: Bool = false) {
+        self.brewInstalled = brewInstalled
+        self.orbInstalled = orbInstalled
+        self.orbRunning = orbRunning
+        self.failHomebrewInstall = failHomebrewInstall
+        self.failOrbLaunch = failOrbLaunch
+    }
+
+    func handle(_ command: TipCommand) -> TipCommandOutcome {
+        lock.lock()
+        defer { lock.unlock() }
+        switch (command.executable, command.arguments) {
+        case ("brew", ["--version"]):
+            return brewInstalled ? .success("Homebrew 4.5.0") : .notLaunched
+        case ("/bin/bash", let arguments) where arguments.first == "-c":
+            if failHomebrewInstall { return .failure(1, error: "raw installer stderr must never surface") }
+            brewInstalled = true
+            return .success()
+        case ("brew", ["install", "--cask", "orbstack"]):
+            orbInstalled = true
+            return .success()
+        case ("/usr/bin/open", ["-g", "-a", "OrbStack"]):
+            return .success()
+        case ("orbctl", ["start"]):
+            if failOrbLaunch { return .failure(1, error: "raw orbctl stderr must never surface") }
+            if orbInstalled { orbRunning = true }
+            return .success()
+        case ("orbctl", ["status"]):
+            guard orbInstalled else { return .notLaunched }
+            return orbRunning ? .success("started") : .failure(1, error: "raw status stderr must never surface")
+        case ("orbctl", ["version"]):
+            return orbInstalled ? .success("Version: 1.6.0 (1234)") : .notLaunched
+        default:
+            return .notLaunched
+        }
+    }
+}
+
 private final class TipEngineWorld: ExternalIMTransport, @unchecked Sendable {
     struct InvoiceRecord: Sendable {
         let id: String
@@ -279,12 +366,15 @@ private actor TipTestOrchestrator: TipGatewayOrchestrating {
     private var statusValue: TipGatewayStatus
     private var endpointValue: TipEngineEndpoint?
     private var scanValue: TipRuntimeScan
+    private var prepareGate: TipPrepareGate?
+    private var prepareError: TipGatewayFailure?
     private(set) var reconciledCoins: [[TipCoin]] = []
     private(set) var initializeCoins: [[TipCoin]] = []
     private(set) var startCount = 0
     private(set) var stopCount = 0
     private(set) var restartCount = 0
     private(set) var scanCount = 0
+    private(set) var prepareCount = 0
 
     init(status: TipGatewayStatus, endpoint: TipEngineEndpoint?, scan: TipRuntimeScan) {
         self.statusValue = status
@@ -300,9 +390,24 @@ private actor TipTestOrchestrator: TipGatewayOrchestrating {
         scanValue = scan
     }
 
+    func setPrepareGate(_ gate: TipPrepareGate?) {
+        prepareGate = gate
+    }
+
+    func setPrepareError(_ failure: TipGatewayFailure?) {
+        prepareError = failure
+    }
+
     func scanRuntimes() async -> TipRuntimeScan {
         scanCount += 1
         return scanValue
+    }
+
+    func prepareRuntime() async throws -> TipRuntimeKind {
+        prepareCount += 1
+        if let prepareGate { await prepareGate.passThrough() }
+        if let prepareError { throw prepareError }
+        return scanValue.selected ?? .orbStack
     }
 
     func initialize(coins: [TipCoin]) async throws -> TipGatewayStatus {
@@ -561,7 +666,9 @@ final class TipGatewayTests: XCTestCase {
     private func makeHarness(
         coins: [TipCoin] = [.usdtPolygon],
         configureWallets: Bool = true,
-        deliveryAccepted: Bool = true
+        deliveryAccepted: Bool = true,
+        bootstrapped: Bool = true,
+        scan: TipRuntimeScan = TipRuntimeFixture.scan(selected: .dockerDesktop)
     ) async throws -> TipTestHarness {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("popopx-tip-tests-\(UUID().uuidString)", isDirectory: true)
@@ -576,16 +683,18 @@ final class TipGatewayTests: XCTestCase {
         let endpoint = TipEngineEndpoint(port: port, token: token)
         let normalizedCoins = TipCoin.allCases.filter { coins.contains($0) }
         let initialStatus = TipGatewayStatus(
-            initialized: true, running: true, runtime: .dockerDesktop, port: port,
-            enabledCoins: normalizedCoins,
-            credentialMasked: TipCredentialMask.masked,
+            initialized: bootstrapped, running: bootstrapped,
+            runtime: bootstrapped ? .dockerDesktop : nil, port: bootstrapped ? port : nil,
+            enabledCoins: bootstrapped ? normalizedCoins : [],
+            credentialMasked: bootstrapped ? TipCredentialMask.masked : "—",
             credentialBacking: vault.backingName,
-            loopbackOnly: true, state: "running", composePresent: true,
+            loopbackOnly: true,
+            state: bootstrapped ? "running" : "uninitialized",
+            composePresent: bootstrapped,
             updatedAt: startedAt
         )
         let orchestrator = TipTestOrchestrator(
-            status: initialStatus, endpoint: endpoint,
-            scan: TipRuntimeFixture.scan(selected: .dockerDesktop)
+            status: initialStatus, endpoint: endpoint, scan: scan
         )
         let world = TipEngineWorld(expectedToken: token, expectedPort: port)
         for coin in normalizedCoins {
@@ -603,7 +712,7 @@ final class TipGatewayTests: XCTestCase {
             clock: { startedAt },
             delivery: { notice in await delivery.deliver(notice) }
         )
-        if !normalizedCoins.isEmpty {
+        if bootstrapped && !normalizedCoins.isEmpty {
             _ = try await service.setCoins(normalizedCoins)
             if configureWallets {
                 let wallets = normalizedCoins.map { coin in
@@ -692,8 +801,8 @@ final class TipGatewayTests: XCTestCase {
             )],
             selfCheck: TipSelfCheckReport(
                 ok: true, engineHealthy: true, checkedAt: tipTestNow,
-                coins: [TipCoinReadinessReport(coin: .btc, readiness: .ready, detail: "节点就绪 / node ready")],
-                detail: "全部币种节点就绪 / all coin nodes are ready",
+                coins: [TipCoinReadinessReport(coin: .btc, readiness: .ready, detail: "收款通道已就绪 / payment channel ready")],
+                detail: "全部收款通道已就绪 / all payment channels are ready",
                 credentialMasked: TipCredentialMask.masked
             )
         )
@@ -717,19 +826,24 @@ final class TipGatewayTests: XCTestCase {
         }
     }
 
-    private func englishRows(in page: String) -> [String: String] {
+    private func baseRows(in page: String) -> [String: (zh: String, en: String)] {
         let expression = try! NSRegularExpression(
             pattern: "[ \\t]*([A-Za-z][A-Za-z0-9_]*): \\{ zh: \"([^\"]*)\", en: \"([^\"]*)\" \\}"
         )
         let full = NSRange(page.startIndex..., in: page)
-        var rows: [String: String] = [:]
+        var rows: [String: (zh: String, en: String)] = [:]
         expression.enumerateMatches(in: page, options: [], range: full) { match, _, _ in
             guard let match, match.numberOfRanges == 4,
                   let key = Range(match.range(at: 1), in: page),
-                  let value = Range(match.range(at: 3), in: page) else { return }
-            rows[String(page[key])] = String(page[value])
+                  let zh = Range(match.range(at: 2), in: page),
+                  let en = Range(match.range(at: 3), in: page) else { return }
+            rows[String(page[key])] = (zh: String(page[zh]), en: String(page[en]))
         }
         return rows
+    }
+
+    private func englishRows(in page: String) -> [String: String] {
+        baseRows(in: page).mapValues(\.en)
     }
 
     private func strippingSwiftComments(_ source: String) -> String {
@@ -913,6 +1027,175 @@ final class TipGatewayTests: XCTestCase {
         XCTAssertNil(noneScan.selected)
         XCTAssertFalse(noneScan.available)
         XCTAssertTrue(noneScan.candidates.allSatisfy { !$0.installed && !$0.running })
+    }
+
+    func testDependencyInstallerRequiresAdministratorGuidanceOnlyWhenOrbStackIsMissing() {
+        XCTAssertTrue(TipDependencyInstaller.requiresAdminAuthorization(scan: TipRuntimeFixture.scan(selected: nil)))
+        XCTAssertFalse(TipDependencyInstaller.requiresAdminAuthorization(scan: TipRuntimeFixture.scan(selected: .dockerDesktop)))
+        XCTAssertFalse(TipDependencyInstaller.requiresAdminAuthorization(scan: TipRuntimeFixture.scan(selected: .orbStack)))
+        let orbInstalledStopped = TipRuntimeScan(
+            candidates: [
+                TipRuntimeCandidate(kind: .orbStack, installed: true, running: false, version: "1.6.0", detail: "installed"),
+                TipRuntimeCandidate(kind: .colima, installed: false, running: false),
+                TipRuntimeCandidate(kind: .dockerDesktop, installed: false, running: false)
+            ],
+            selected: nil, scannedAt: tipTestNow
+        )
+        XCTAssertFalse(TipDependencyInstaller.requiresAdminAuthorization(scan: orbInstalledStopped),
+                       "an already-installed OrbStack must not trigger the admin prompt")
+        let dockerInstalledStopped = TipRuntimeScan(
+            candidates: [
+                TipRuntimeCandidate(kind: .orbStack, installed: false, running: false),
+                TipRuntimeCandidate(kind: .colima, installed: false, running: false),
+                TipRuntimeCandidate(kind: .dockerDesktop, installed: true, running: false, version: "27.0.0")
+            ],
+            selected: nil, scannedAt: tipTestNow
+        )
+        XCTAssertTrue(TipDependencyInstaller.requiresAdminAuthorization(scan: dockerInstalledStopped),
+                      "missing OrbStack still needs the admin-authorized install")
+    }
+
+    func testDependencyInstallerSilentlyInstallsHomebrewAndOrbStackThenWaitsForReadiness() async throws {
+        let world = TipInstallerWorld()
+        let runner = TipFakeRunner { world.handle($0) }
+        let installer = TipDependencyInstaller(
+            runner: runner, readinessAttempts: 3, readinessDelayNanoseconds: 0
+        )
+        let runtime = try await installer.prepare()
+        XCTAssertEqual(runtime, .orbStack)
+        let commands = runner.commands
+
+        let bash = try XCTUnwrap(commands.first { $0.executable == "/bin/bash" })
+        XCTAssertEqual(bash.arguments, ["-c", TipDependencyInstaller.homebrewInstallScript])
+        XCTAssertEqual(bash.environment, [
+            "NONINTERACTIVE": "1", "CI": "1",
+            "HOMEBREW_NO_AUTO_UPDATE": "1", "HOMEBREW_NO_ANALYTICS": "1"
+        ])
+        XCTAssertEqual(bash.timeout, 1800)
+
+        let cask = try XCTUnwrap(commands.first {
+            $0.executable == "brew" && $0.arguments == ["install", "--cask", "orbstack"]
+        })
+        XCTAssertEqual(cask.environment, [
+            "HOMEBREW_NO_AUTO_UPDATE": "1", "HOMEBREW_NO_ANALYTICS": "1",
+            "HOMEBREW_NO_INSTALL_CLEANUP": "1", "NONINTERACTIVE": "1"
+        ])
+        XCTAssertEqual(cask.timeout, 1200)
+
+        let open = try XCTUnwrap(commands.first { $0.executable == "/usr/bin/open" })
+        XCTAssertEqual(open.arguments, ["-g", "-a", "OrbStack"])
+        XCTAssertTrue(open.environment.isEmpty)
+        XCTAssertEqual(open.timeout, 60)
+
+        let start = try XCTUnwrap(commands.first { $0.executable == "orbctl" && $0.arguments == ["start"] })
+        XCTAssertTrue(start.environment.isEmpty)
+        XCTAssertEqual(start.timeout, 180)
+
+        let installFlow: [String] = commands.compactMap { command in
+            if command.executable == "/bin/bash" { return "/bin/bash -c \(command.arguments.last ?? "")" }
+            if command.executable == "brew" && command.arguments.first == "install" {
+                return "brew \(command.arguments.joined(separator: " "))"
+            }
+            if command.executable == "/usr/bin/open" { return "/usr/bin/open \(command.arguments.joined(separator: " "))" }
+            if command.executable == "orbctl" && command.arguments == ["start"] { return "orbctl start" }
+            return nil
+        }
+        XCTAssertEqual(installFlow, [
+            "/bin/bash -c \(TipDependencyInstaller.homebrewInstallScript)",
+            "brew install --cask orbstack",
+            "/usr/bin/open -g -a OrbStack",
+            "orbctl start"
+        ])
+        let brewVersionCalls = commands.filter { $0.executable == "brew" && $0.arguments == ["--version"] }
+        XCTAssertEqual(brewVersionCalls.count, 2, "brew is probed before and verified after a silent install")
+        let statusCalls = commands.filter { $0.executable == "orbctl" && $0.arguments == ["status"] }
+        XCTAssertGreaterThanOrEqual(statusCalls.count, 2, "readiness waits for the runtime to answer")
+    }
+
+    func testDependencyInstallerSkipsHomebrewWhenPresentAndDoesNotReinstallInstalledOrbStack() async throws {
+        let brewOnlyWorld = TipInstallerWorld(brewInstalled: true)
+        let brewOnlyRunner = TipFakeRunner { brewOnlyWorld.handle($0) }
+        let brewOnlyInstaller = TipDependencyInstaller(
+            runner: brewOnlyRunner, readinessAttempts: 2, readinessDelayNanoseconds: 0
+        )
+        let brewRuntime = try await brewOnlyInstaller.prepare()
+        XCTAssertEqual(brewRuntime, .orbStack)
+        let brewCommands = brewOnlyRunner.commands
+        XCTAssertFalse(brewCommands.contains { $0.executable == "/bin/bash" })
+        XCTAssertTrue(brewCommands.contains {
+            $0.executable == "brew" && $0.arguments == ["install", "--cask", "orbstack"]
+        })
+        XCTAssertTrue(brewCommands.contains { $0.executable == "orbctl" && $0.arguments == ["start"] })
+
+        let orbOnlyWorld = TipInstallerWorld(orbInstalled: true)
+        let orbOnlyRunner = TipFakeRunner { orbOnlyWorld.handle($0) }
+        let orbOnlyInstaller = TipDependencyInstaller(
+            runner: orbOnlyRunner, readinessAttempts: 2, readinessDelayNanoseconds: 0
+        )
+        let orbRuntime = try await orbOnlyInstaller.prepare()
+        XCTAssertEqual(orbRuntime, .orbStack)
+        let orbCommands = orbOnlyRunner.commands
+        XCTAssertFalse(orbCommands.contains { $0.executable == "/bin/bash" })
+        XCTAssertFalse(orbCommands.contains {
+            $0.executable == "brew"
+                && ($0.arguments == ["install", "--cask", "orbstack"] || $0.arguments == ["--version"])
+        })
+        XCTAssertTrue(orbCommands.contains { $0.executable == "/usr/bin/open" })
+        XCTAssertTrue(orbCommands.contains { $0.executable == "orbctl" && $0.arguments == ["start"] })
+    }
+
+    func testDependencyInstallerReturnsAnAlreadyReadyRuntimeWithoutInstallingAnything() async throws {
+        let world = TipInstallerWorld(orbInstalled: true, orbRunning: true)
+        let runner = TipFakeRunner { world.handle($0) }
+        let installer = TipDependencyInstaller(
+            runner: runner, readinessAttempts: 2, readinessDelayNanoseconds: 0
+        )
+        let runtime = try await installer.prepare()
+        XCTAssertEqual(runtime, .orbStack)
+        let commands = runner.commands
+        XCTAssertFalse(commands.contains { $0.executable == "/bin/bash" })
+        XCTAssertFalse(commands.contains { $0.executable == "brew" })
+        XCTAssertFalse(commands.contains { $0.executable == "/usr/bin/open" })
+        XCTAssertFalse(commands.contains { $0.executable == "orbctl" && $0.arguments == ["start"] })
+    }
+
+    func testDependencyInstallerFailuresAreFriendlyAndStopThePipeline() async throws {
+        let world = TipInstallerWorld(failHomebrewInstall: true)
+        let runner = TipFakeRunner { world.handle($0) }
+        let installer = TipDependencyInstaller(
+            runner: runner, readinessAttempts: 2, readinessDelayNanoseconds: 0
+        )
+        let installFailure = await expectTipFailure { _ = try await installer.prepare() }
+        guard case .unavailable(let installMessage) = installFailure else {
+            return XCTFail("expected .unavailable when silent Homebrew install fails")
+        }
+        XCTAssertTrue(installMessage.contains("安全收款环境暂时未能安装"))
+        XCTAssertFalse(installMessage.contains("raw"))
+        XCTAssertFalse(installMessage.contains("stderr"))
+        let afterInstallFailure = runner.commands
+        XCTAssertFalse(afterInstallFailure.contains {
+            $0.executable == "brew" && $0.arguments.first == "install"
+        })
+        XCTAssertFalse(afterInstallFailure.contains { $0.executable == "/usr/bin/open" })
+        XCTAssertFalse(afterInstallFailure.contains { $0.executable == "orbctl" && $0.arguments == ["start"] })
+
+        let launchWorld = TipInstallerWorld(orbInstalled: true, failOrbLaunch: true)
+        let launchRunner = TipFakeRunner { launchWorld.handle($0) }
+        let launchInstaller = TipDependencyInstaller(
+            runner: launchRunner, readinessAttempts: 2, readinessDelayNanoseconds: 0
+        )
+        let launchFailure = await expectTipFailure { _ = try await launchInstaller.prepare() }
+        guard case .unavailable(let launchMessage) = launchFailure else {
+            return XCTFail("expected .unavailable when the runtime never becomes ready")
+        }
+        XCTAssertTrue(launchMessage.contains("安全收款环境暂时未能就绪"))
+        XCTAssertFalse(launchMessage.contains("raw"))
+        XCTAssertFalse(launchMessage.contains("stderr"))
+        let launchCommands = launchRunner.commands
+        XCTAssertTrue(launchCommands.contains { $0.executable == "/usr/bin/open" })
+        XCTAssertTrue(launchCommands.contains { $0.executable == "orbctl" && $0.arguments == ["start"] })
+        XCTAssertFalse(launchCommands.contains { $0.executable == "/bin/bash" })
+        XCTAssertFalse(launchCommands.contains { $0.arguments == ["install", "--cask", "orbstack"] })
     }
 
     func testComposeTemplateIsLoopbackOnlyAndSelectsOnlyEnabledCoinModules() {
@@ -1549,7 +1832,7 @@ final class TipGatewayTests: XCTestCase {
         for quote in order.quotes {
             XCTAssertTrue(body.contains(quote.coin.rawValue))
             XCTAssertTrue(body.contains(quote.address))
-            XCTAssertTrue(body.contains("URI: \(quote.paymentURI)"))
+            XCTAssertTrue(body.contains("付款链接 / Payment link: \(quote.paymentURI)"))
         }
         let encoded = String(data: try TipJSON.encode(order), encoding: .utf8) ?? ""
         XCTAssertTrue(encoded.contains("\"paymentURI\""))
@@ -1753,7 +2036,7 @@ final class TipGatewayTests: XCTestCase {
         XCTAssertEqual(partial.rows.count, 4)
         let ltcRow = partial.rows.first { $0.coin == .ltc }
         XCTAssertEqual(ltcRow?.ok, false)
-        XCTAssertEqual(ltcRow?.detail, "手动归集被拒 / manual collection was refused")
+        XCTAssertEqual(ltcRow?.detail, "提现暂时未能完成，请稍后重试 / the withdrawal could not be completed. Please try again.")
         XCTAssertEqual(partial.rows.filter(\.ok).count, 3)
         XCTAssertFalse(partial.detail.contains(harness.token))
         XCTAssertEqual(Set(harness.world.collectRequests), Set(TipCoin.allCases))
@@ -1911,7 +2194,8 @@ final class TipGatewayTests: XCTestCase {
         XCTAssertTrue(settlementBody.contains(receipt.signerPublicKey))
         XCTAssertFalse(settlementBody.contains(harness.token))
         let statusBody = TipGatewayText.statusBody(order: settledOrder)
-        XCTAssertTrue(statusBody.contains("PAID"))
+        XCTAssertTrue(statusBody.contains("已到账 / Received"))
+        XCTAssertFalse(statusBody.contains("PAID"))
         XCTAssertTrue(statusBody.contains("13 LTC"))
         XCTAssertTrue(statusBody.contains(receipt.receiptID))
         XCTAssertFalse(statusBody.contains(harness.token))
@@ -2063,7 +2347,7 @@ final class TipGatewayTests: XCTestCase {
         XCTAssertTrue(healthy.engineHealthy)
         XCTAssertEqual(healthy.credentialMasked, TipCredentialMask.masked)
         XCTAssertEqual(healthy.coins.count, 4)
-        XCTAssertTrue(healthy.coins.allSatisfy { $0.readiness == .ready && $0.badge == "节点就绪" })
+        XCTAssertTrue(healthy.coins.allSatisfy { $0.readiness == .ready && $0.badge == "收款通道就绪" })
         let healthyJSON = String(data: try TipJSON.encode(healthy), encoding: .utf8) ?? ""
         XCTAssertFalse(healthyJSON.contains(harness.token))
 
@@ -2073,11 +2357,11 @@ final class TipGatewayTests: XCTestCase {
         XCTAssertFalse(mixed.ok)
         XCTAssertTrue(mixed.engineHealthy)
         XCTAssertEqual(mixed.coins.first { $0.coin == .usdtPolygon }?.readiness, .syncing)
-        XCTAssertEqual(mixed.coins.first { $0.coin == .usdtPolygon }?.badge, "区块同步中")
+        XCTAssertEqual(mixed.coins.first { $0.coin == .usdtPolygon }?.badge, "正在接通")
         XCTAssertEqual(mixed.coins.first { $0.coin == .ltc }?.readiness, .offline)
-        XCTAssertEqual(mixed.coins.first { $0.coin == .ltc }?.badge, "离线")
-        XCTAssertEqual(mixed.coins.first { $0.coin == .usdtTRC20 }?.badge, "节点就绪")
-        XCTAssertEqual(mixed.coins.first { $0.coin == .btc }?.badge, "节点就绪")
+        XCTAssertEqual(mixed.coins.first { $0.coin == .ltc }?.badge, "暂时离线")
+        XCTAssertEqual(mixed.coins.first { $0.coin == .usdtTRC20 }?.badge, "收款通道就绪")
+        XCTAssertEqual(mixed.coins.first { $0.coin == .btc }?.badge, "收款通道就绪")
 
         harness.world.clearCoinStates()
         harness.world.setCoinState(coin: .usdtTRC20, state: "ready")
@@ -2086,14 +2370,14 @@ final class TipGatewayTests: XCTestCase {
         let missingRow = await harness.service.selfCheck(now: now)
         XCTAssertFalse(missingRow.ok)
         XCTAssertEqual(missingRow.coins.first { $0.coin == .ltc }?.readiness, .offline)
-        XCTAssertEqual(missingRow.coins.first { $0.coin == .ltc }?.badge, "离线")
-        XCTAssertTrue(missingRow.coins.first { $0.coin == .ltc }?.detail.contains("未上报") == true)
+        XCTAssertEqual(missingRow.coins.first { $0.coin == .ltc }?.badge, "暂时离线")
+        XCTAssertTrue(missingRow.coins.first { $0.coin == .ltc }?.detail.contains("正在等待收款通道响应") == true)
 
         harness.world.setHealth(false)
         let unhealthy = await harness.service.selfCheck(now: now)
         XCTAssertFalse(unhealthy.ok)
         XCTAssertFalse(unhealthy.engineHealthy)
-        XCTAssertTrue(unhealthy.coins.allSatisfy { $0.readiness == .offline && $0.badge == "离线" })
+        XCTAssertTrue(unhealthy.coins.allSatisfy { $0.readiness == .offline && $0.badge == "暂时离线" })
         XCTAssertEqual(unhealthy.credentialMasked, TipCredentialMask.masked)
         harness.world.setHealth(true)
 
@@ -2150,7 +2434,7 @@ final class TipGatewayTests: XCTestCase {
         let check = try await harness.service.control(TipGatewayControlRequest(verb: "self_check"))
         XCTAssertTrue(check.ok)
         XCTAssertEqual(check.selfCheck?.credentialMasked, TipCredentialMask.masked)
-        XCTAssertEqual(check.selfCheck?.coins.first?.badge, "节点就绪")
+        XCTAssertEqual(check.selfCheck?.coins.first?.badge, "收款通道就绪")
 
         let setCoins = try await harness.service.control(
             TipGatewayControlRequest(verb: "set_coins", coins: ["BTC"])
@@ -2255,6 +2539,322 @@ final class TipGatewayTests: XCTestCase {
         }
         guard case .invalid = missingAmount else { return XCTFail("missing amount must be invalid") }
         _ = now
+    }
+
+    func testOneClickSetupRunsSilentlyWithProgressGuidanceAndDeduplicates() async throws {
+        let gate = TipPrepareGate()
+        let harness = try await makeHarness(bootstrapped: false, scan: TipRuntimeFixture.scan(selected: nil))
+        await harness.orchestrator.setPrepareGate(gate)
+        let control = try await harness.service.control(TipGatewayControlRequest(verb: "one_click_enable"))
+        XCTAssertTrue(control.ok)
+        XCTAssertEqual(control.verb, "one_click_enable")
+        let started = try XCTUnwrap(control.snapshot?.setup)
+        XCTAssertTrue(started.active)
+        XCTAssertEqual(started.phase, .preparing)
+        XCTAssertEqual(started.step, 1)
+        XCTAssertEqual(started.totalSteps, 3)
+        XCTAssertTrue(started.requiresAdminAuthorization)
+        XCTAssertTrue(started.detail.contains("正在准备安全收款环境"))
+        XCTAssertFalse(started.detail.contains("docker"))
+        XCTAssertFalse(started.detail.contains("orbstack"))
+        let controlJSON = String(data: try TipJSON.encode(control), encoding: .utf8) ?? ""
+        XCTAssertFalse(controlJSON.contains(harness.token))
+        let entered = await waitUntil { gate.didEnter }
+        XCTAssertTrue(entered)
+        let firstPrepareCount = await harness.orchestrator.prepareCount
+        XCTAssertEqual(firstPrepareCount, 1)
+
+        let repeated = try await harness.service.control(TipGatewayControlRequest(verb: "quick_start"))
+        XCTAssertEqual(repeated.snapshot?.setup?.phase, .preparing)
+        XCTAssertEqual(repeated.snapshot?.setup?.step, 1)
+        let repeatedPrepareCount = await harness.orchestrator.prepareCount
+        XCTAssertEqual(repeatedPrepareCount, 1, "a second click while active must not start another pipeline")
+        let repeatedInitialize = await harness.orchestrator.initializeCoins
+        XCTAssertTrue(repeatedInitialize.isEmpty)
+        let startingJSON = String(data: try TipJSON.encode(repeated), encoding: .utf8) ?? ""
+        XCTAssertFalse(startingJSON.contains(harness.token))
+
+        gate.release()
+        let ready = await waitUntil {
+            let current = await harness.service.snapshot()
+            return current.setup?.phase == .ready
+        }
+        XCTAssertTrue(ready)
+        let snap = await harness.service.snapshot(now: harness.startedAt)
+        let setup = try XCTUnwrap(snap.setup)
+        XCTAssertFalse(setup.active)
+        XCTAssertEqual(setup.phase, .ready)
+        XCTAssertEqual(setup.step, 3)
+        XCTAssertFalse(setup.requiresAdminAuthorization)
+        XCTAssertTrue(setup.detail.contains("安全收款环境已就绪"))
+        XCTAssertTrue(snap.gateway.initialized)
+        XCTAssertTrue(snap.gateway.running)
+        let initializedCoins = await harness.orchestrator.initializeCoins
+        XCTAssertEqual(initializedCoins, [TipCoin.allCases])
+        let prepareAfter = await harness.orchestrator.prepareCount
+        XCTAssertEqual(prepareAfter, 1)
+        XCTAssertEqual(snap.coins.filter(\.enabled).map(\.coin), TipCoin.allCases)
+        let readyJSON = String(data: try TipJSON.encode(snap), encoding: .utf8) ?? ""
+        XCTAssertFalse(readyJSON.contains(harness.token))
+        let configText = try String(contentsOf: harness.paths.configFile, encoding: .utf8)
+        XCTAssertFalse(configText.contains(harness.token))
+        XCTAssertEqual(try permissions(at: harness.paths.configFile) & 0o777, 0o600)
+    }
+
+    func testOneClickSetupOmitsAdminGuidanceWhenRuntimeIsReady() async throws {
+        let harness = try await makeHarness(
+            bootstrapped: false, scan: TipRuntimeFixture.scan(selected: .orbStack)
+        )
+        let control = try await harness.service.control(TipGatewayControlRequest(verb: "one_click"))
+        XCTAssertTrue(control.ok)
+        XCTAssertEqual(control.verb, "one_click")
+        XCTAssertEqual(control.snapshot?.setup?.requiresAdminAuthorization, false)
+        let ready = await waitUntil {
+            let current = await harness.service.snapshot()
+            return current.setup?.phase == .ready
+        }
+        XCTAssertTrue(ready)
+        let snap = await harness.service.snapshot(now: harness.startedAt)
+        XCTAssertEqual(snap.setup?.phase, .ready)
+        XCTAssertEqual(snap.setup?.requiresAdminAuthorization, false)
+        XCTAssertTrue(snap.gateway.initialized)
+        XCTAssertTrue(snap.gateway.running)
+        let prepareCount = await harness.orchestrator.prepareCount
+        XCTAssertEqual(prepareCount, 1)
+        let initializedCoins = await harness.orchestrator.initializeCoins
+        XCTAssertEqual(initializedCoins, [TipCoin.allCases])
+    }
+
+    func testOneClickSetupReportsFriendlyFailureWithoutRawDetailAndCanRetry() async throws {
+        let gate = TipPrepareGate()
+        let harness = try await makeHarness(
+            bootstrapped: false, scan: TipRuntimeFixture.scan(selected: .dockerDesktop)
+        )
+        await harness.orchestrator.setPrepareGate(gate)
+        await harness.orchestrator.setPrepareError(.unavailable(
+            "安全收款环境暂时未能安装，请检查网络后重试 / the secure payment environment could not be installed. Please check your connection and try again."
+        ))
+        let started = try await harness.service.control(TipGatewayControlRequest(verb: "one_click_enable"))
+        XCTAssertEqual(started.snapshot?.setup?.phase, .preparing)
+        XCTAssertEqual(started.snapshot?.setup?.requiresAdminAuthorization, false)
+        let entered = await waitUntil { gate.didEnter }
+        XCTAssertTrue(entered)
+        gate.release()
+        let failed = await waitUntil {
+            let current = await harness.service.snapshot()
+            return current.setup?.phase == .failed
+        }
+        XCTAssertTrue(failed)
+        let failedSnap = await harness.service.snapshot(now: harness.startedAt)
+        let failedSetup = try XCTUnwrap(failedSnap.setup)
+        XCTAssertFalse(failedSetup.active)
+        XCTAssertEqual(failedSetup.phase, .failed)
+        XCTAssertEqual(failedSetup.step, 1)
+        XCTAssertFalse(failedSetup.requiresAdminAuthorization)
+        XCTAssertTrue(failedSetup.detail.contains("安全收款环境暂时未能安装"))
+        XCTAssertFalse(failedSetup.detail.contains("raw"))
+        XCTAssertFalse(failedSetup.detail.contains("stderr"))
+        XCTAssertFalse(failedSnap.gateway.initialized)
+        XCTAssertFalse(failedSnap.gateway.running)
+        let failedInitializes = await harness.orchestrator.initializeCoins
+        XCTAssertTrue(failedInitializes.isEmpty)
+        let failedJSON = String(data: try TipJSON.encode(failedSnap), encoding: .utf8) ?? ""
+        XCTAssertFalse(failedJSON.contains(harness.token))
+
+        let retryGate = TipPrepareGate()
+        await harness.orchestrator.setPrepareGate(retryGate)
+        await harness.orchestrator.setPrepareError(nil)
+        let retried = try await harness.service.control(TipGatewayControlRequest(verb: "quick_start"))
+        XCTAssertTrue(retried.ok)
+        XCTAssertTrue(retried.snapshot?.setup?.active == true)
+        let retryEntered = await waitUntil { retryGate.didEnter }
+        XCTAssertTrue(retryEntered)
+        retryGate.release()
+        let ready = await waitUntil {
+            let current = await harness.service.snapshot()
+            return current.setup?.phase == .ready
+        }
+        XCTAssertTrue(ready)
+        let readySnap = await harness.service.snapshot(now: harness.startedAt)
+        XCTAssertEqual(readySnap.setup?.phase, .ready)
+        XCTAssertTrue(readySnap.gateway.initialized)
+        XCTAssertTrue(readySnap.gateway.running)
+        let prepareCount = await harness.orchestrator.prepareCount
+        XCTAssertEqual(prepareCount, 2)
+        let initializedCoins = await harness.orchestrator.initializeCoins
+        XCTAssertEqual(initializedCoins, [TipCoin.allCases])
+    }
+
+    func testSaveAndStartValidatesForcesAutoCollectAndPersistsConsumerWallets() async throws {
+        let harness = try await makeHarness(coins: [])
+        let trcAddress = TipTestAddress.make(for: .usdtTRC20, seed: "save-start-trc")
+        let btcAddress = TipTestAddress.make(for: .btc, seed: "save-start-btc")
+        let ltcAddress = TipTestAddress.make(for: .ltc, seed: "save-start-ltc")
+        let polygonAddress = TipTestAddress.make(for: .usdtPolygon, seed: "save-start-poly")
+
+        let empty = await expectTipFailure { _ = try await harness.service.saveAndStart([]) }
+        guard case .invalid = empty else { return XCTFail("empty wallet selection must be invalid") }
+        let unknownCoin = await expectTipFailure {
+            _ = try await harness.service.saveAndStart([
+                TipWalletInput(coin: "DOGE", address: btcAddress, limit: "")
+            ])
+        }
+        guard case .invalid = unknownCoin else { return XCTFail("unknown coin must be invalid") }
+        let duplicate = await expectTipFailure {
+            _ = try await harness.service.saveAndStart([
+                TipWalletInput(coin: "USDT-TRC20", address: trcAddress, limit: ""),
+                TipWalletInput(coin: "USDT-TRC20", address: trcAddress, limit: "")
+            ])
+        }
+        guard case .invalid = duplicate else { return XCTFail("duplicate coin must be invalid") }
+        let badAddress = await expectTipFailure {
+            _ = try await harness.service.saveAndStart([
+                TipWalletInput(coin: "USDT-TRC20", address: btcAddress, limit: "")
+            ])
+        }
+        guard case .invalid = badAddress else { return XCTFail("wrong-network address must be invalid") }
+        let badLimit = await expectTipFailure {
+            _ = try await harness.service.saveAndStart([
+                TipWalletInput(coin: "BTC", address: btcAddress, limit: "-1")
+            ])
+        }
+        guard case .invalid = badLimit else { return XCTFail("invalid limit must be invalid") }
+        XCTAssertEqual(harness.world.requestCount, 0, "validation failures must not reach the engine")
+        let reconcilesBefore = await harness.orchestrator.reconciledCoins
+        XCTAssertTrue(reconcilesBefore.isEmpty)
+
+        let config = try await harness.service.saveAndStart([
+            TipWalletInput(coin: "BTC", address: btcAddress, limit: "", autoCollect: false),
+            TipWalletInput(coin: "USDT-TRC20", address: "  \(trcAddress)  ", limit: "", autoCollect: false)
+        ])
+        XCTAssertTrue(config.configured)
+        XCTAssertTrue(config.coins.allSatisfy(\.autoCollect))
+        XCTAssertEqual(config.enabledCoins, [.usdtTRC20, .btc])
+        let trc = try XCTUnwrap(config.config(for: .usdtTRC20))
+        let btc = try XCTUnwrap(config.config(for: .btc))
+        XCTAssertTrue(trc.enabled)
+        XCTAssertEqual(trc.address, trcAddress)
+        XCTAssertEqual(trc.limit, "100")
+        XCTAssertTrue(trc.autoCollect)
+        XCTAssertTrue(trc.isConfigured)
+        XCTAssertTrue(btc.enabled)
+        XCTAssertEqual(btc.address, btcAddress)
+        XCTAssertEqual(btc.limit, "0.01")
+        XCTAssertTrue(btc.autoCollect)
+        XCTAssertTrue(btc.isConfigured)
+        XCTAssertFalse(config.config(for: .ltc)?.enabled ?? true)
+        XCTAssertFalse(config.config(for: .usdtPolygon)?.enabled ?? true)
+
+        let syncRequests = harness.world.recordedRequests.filter { $0.url.path == "/api/wallets/sync" }
+        XCTAssertEqual(syncRequests.count, 2)
+        for request in syncRequests {
+            XCTAssertEqual(request.method, "POST")
+            XCTAssertEqual(request.headers["Authorization"], "Bearer \(harness.token)")
+            let body = try XCTUnwrap(
+                (try? JSONSerialization.jsonObject(with: try XCTUnwrap(request.body))) as? [String: Any]
+            )
+            XCTAssertEqual(body["autoCollect"] as? Bool, true, "autoCollect must be forced on")
+            if body["coin"] as? String == "USDT-TRC20" {
+                XCTAssertEqual(body["address"] as? String, trcAddress)
+                XCTAssertEqual(body["limit"] as? String, "100")
+            } else {
+                XCTAssertEqual(body["coin"] as? String, "BTC")
+                XCTAssertEqual(body["address"] as? String, btcAddress)
+                XCTAssertEqual(body["limit"] as? String, "0.01")
+            }
+        }
+        let reconciles = await harness.orchestrator.reconciledCoins
+        XCTAssertEqual(reconciles, [[.usdtTRC20, .btc]])
+        let configText = try String(contentsOf: harness.paths.configFile, encoding: .utf8)
+        XCTAssertFalse(configText.contains(harness.token))
+        XCTAssertEqual(try permissions(at: harness.paths.configFile) & 0o777, 0o600)
+
+        let snapshot = await harness.service.snapshot(now: harness.startedAt)
+        XCTAssertEqual(snapshot.coins.filter(\.enabled).map(\.coin), [.usdtTRC20, .btc])
+        XCTAssertTrue(snapshot.coins.filter(\.enabled).allSatisfy(\.isConfigured))
+        XCTAssertTrue(snapshot.coins.allSatisfy(\.autoCollect))
+        XCTAssertEqual(snapshot.coins.first { $0.coin == .btc }?.limit, "0.01")
+
+        let narrowed = try await harness.service.saveAndStart([
+            TipWalletInput(coin: "LTC", address: ltcAddress, limit: "2", autoCollect: true)
+        ])
+        XCTAssertEqual(narrowed.enabledCoins, [.ltc])
+        XCTAssertEqual(narrowed.config(for: .ltc)?.limit, "2")
+        XCTAssertFalse(narrowed.config(for: .btc)?.enabled ?? true)
+        let reconcilesAfterNarrow = await harness.orchestrator.reconciledCoins
+        XCTAssertEqual(reconcilesAfterNarrow, [[.usdtTRC20, .btc], [.ltc]])
+
+        let polygonConfig = try await harness.service.saveAndStart([
+            TipWalletInput(coin: "USDT-POLYGON", address: polygonAddress, limit: "")
+        ])
+        XCTAssertEqual(polygonConfig.enabledCoins, [.usdtPolygon])
+        XCTAssertEqual(polygonConfig.config(for: .usdtPolygon)?.limit, "100")
+        XCTAssertFalse(polygonConfig.config(for: .ltc)?.enabled ?? true)
+    }
+
+    func testSaveAndStartControlVerbUsesPlainResponsesAndRefusesBeforeActivation() async throws {
+        let harness = try await makeHarness(coins: [])
+        let ltcAddress = TipTestAddress.make(for: .ltc, seed: "control-consumer-ltc")
+        let polygonAddress = TipTestAddress.make(for: .usdtPolygon, seed: "control-consumer-poly")
+
+        let missing = await expectTipFailure {
+            _ = try await harness.service.control(TipGatewayControlRequest(verb: "save_and_start"))
+        }
+        guard case .invalid(let missingMessage) = missing else {
+            return XCTFail("missing wallets must be invalid")
+        }
+        XCTAssertTrue(missingMessage.contains("请至少选择一种收款币种"))
+        XCTAssertEqual(harness.world.requestCount, 0)
+        let reconcilesBefore = await harness.orchestrator.reconciledCoins
+        XCTAssertTrue(reconcilesBefore.isEmpty)
+
+        let alias = try await harness.service.control(TipGatewayControlRequest(
+            verb: "save_wallets_and_start",
+            wallets: [TipWalletInput(coin: "LTC", address: ltcAddress, limit: "", autoCollect: false)]
+        ))
+        XCTAssertTrue(alias.ok)
+        XCTAssertTrue(alias.detail.contains("收款钱包已保存"))
+        XCTAssertEqual(alias.snapshot?.coins.filter(\.enabled).map(\.coin), [.ltc])
+        XCTAssertEqual(alias.snapshot?.coins.first { $0.coin == .ltc }?.limit, "1")
+        XCTAssertEqual(alias.snapshot?.coins.first { $0.coin == .ltc }?.autoCollect, true)
+        let firstReconciles = await harness.orchestrator.reconciledCoins
+        XCTAssertEqual(firstReconciles, [[.ltc]])
+        let ltcSync = harness.world.recordedRequests.last { $0.url.path == "/api/wallets/sync" }
+        let ltcBody = try XCTUnwrap(
+            (try? JSONSerialization.jsonObject(with: try XCTUnwrap(ltcSync?.body))) as? [String: Any]
+        )
+        XCTAssertEqual(ltcBody["limit"] as? String, "1")
+        XCTAssertEqual(ltcBody["autoCollect"] as? Bool, true)
+
+        let primary = try await harness.service.control(TipGatewayControlRequest(
+            verb: "save_and_start",
+            wallets: [TipWalletInput(coin: "USDT-POLYGON", address: polygonAddress, limit: "", autoCollect: false)]
+        ))
+        XCTAssertTrue(primary.ok)
+        XCTAssertTrue(primary.detail.contains("收款钱包已保存"))
+        XCTAssertEqual(primary.snapshot?.coins.filter(\.enabled).map(\.coin), [.usdtPolygon])
+        XCTAssertEqual(primary.snapshot?.coins.first { $0.coin == .usdtPolygon }?.limit, "100")
+        XCTAssertFalse(primary.snapshot?.coins.first { $0.coin == .ltc }?.enabled ?? true)
+        let secondReconciles = await harness.orchestrator.reconciledCoins
+        XCTAssertEqual(secondReconciles, [[.ltc], [.usdtPolygon]])
+        let aliasJSON = String(data: try TipJSON.encode(alias), encoding: .utf8) ?? ""
+        XCTAssertFalse(aliasJSON.contains(harness.token))
+
+        let fresh = try await makeHarness(
+            bootstrapped: false, scan: TipRuntimeFixture.scan(selected: .dockerDesktop)
+        )
+        let refused = await expectTipFailure {
+            _ = try await fresh.service.saveAndStart([
+                TipWalletInput(coin: "LTC", address: ltcAddress, limit: "")
+            ])
+        }
+        guard case .refused(let refusedMessage) = refused else {
+            return XCTFail("wallet save before activation must be refused")
+        }
+        XCTAssertTrue(refusedMessage.contains("请先完成第 1 步"))
+        XCTAssertEqual(fresh.world.requestCount, 0)
+        let freshReconciles = await fresh.orchestrator.reconciledCoins
+        XCTAssertTrue(freshReconciles.isEmpty)
     }
 
     // MARK: Poller
@@ -2390,10 +2990,10 @@ final class TipGatewayTests: XCTestCase {
 
         let page = WEBConsoleHTML.document
         XCTAssertFalse(detector(page), "served console page carries the forbidden third-party brand")
-        XCTAssertTrue(page.contains("Self-Hosted Tip Gateway"))
+        XCTAssertTrue(page.contains("Tip payments"))
         let baseRows = englishRows(in: page)
         let tipBaseKeys = baseRows.keys.filter { $0.hasPrefix("tip") }
-        XCTAssertGreaterThanOrEqual(tipBaseKeys.count, 75, "the tipping i18n table shrank to \(tipBaseKeys.count) keys")
+        XCTAssertGreaterThanOrEqual(tipBaseKeys.count, 85, "the tipping i18n table shrank to \(tipBaseKeys.count) keys")
         let catalogs: [(name: String, rows: [ConsoleTranslations.Row])] = [
             ("pt-BR", ConsoleTranslations.portugueseRows),
             ("ko", ConsoleTranslations.koreanRows),
@@ -2539,37 +3139,43 @@ final class TipGatewayTests: XCTestCase {
     func testConsoleTipCompletionFormsCarryAllWizardStepsAndHandlers() {
         let page = WEBConsoleHTML.document
         for id in [
-            "tip-badge", "tip-stats", "tip-warning", "tip-scan", "tip-init",
-            "tip-runtimes", "tip-engine", "tip-coins", "tip-save-coins",
-            "tip-wallets", "tip-save-wallets", "tip-wallet-note", "tip-self-check",
-            "tip-checks", "tip-collect", "tip-poll", "tip-collect-note", "tip-recent"
+            "tip-badge", "tip-warning", "tip-quick-start", "tip-progress", "tip-progress-bar",
+            "tip-stages", "tip-admin-box", "tip-wallet-step", "tip-locked-note", "tip-coins",
+            "tip-wallets", "tip-save-wallets", "tip-wallet-note", "tip-advanced", "tip-limits",
+            "tip-pause", "tip-resume", "tip-restart", "tip-self-check", "tip-checks",
+            "tip-stats", "tip-collect", "tip-poll", "tip-collect-note", "tip-recent"
         ] {
             XCTAssertTrue(page.contains("id=\"\(id)\""), "missing tipping element id=\(id)")
         }
         for handler in [
-            "PPX.tipScan()", "PPX.tipInit()", "PPX.tipLifecycle('start')",
-            "PPX.tipLifecycle('stop')", "PPX.tipLifecycle('restart')",
-            "PPX.tipSaveCoins()", "PPX.tipSaveWallets()", "PPX.tipSelfCheck()",
+            "PPX.tipQuickStart()", "PPX.tipLifecycle('start')", "PPX.tipLifecycle('stop')",
+            "PPX.tipLifecycle('restart')", "PPX.tipSaveWallets()", "PPX.tipSelfCheck()",
             "PPX.tipCollect()", "PPX.tipPoll()", "PPX.tippingRefresh(true)"
         ] {
             XCTAssertTrue(page.contains("data-ppx-click=\"\(handler)\""), "missing handler \(handler)")
         }
         for key in [
-            "tipTitle", "tipDesc", "tipPrivacyNote", "tipStep1Title", "tipStep2Title",
-            "tipStep3Title", "tipStep4Title", "tipAutoCollectNote", "tipRecentTitle"
+            "tipTitle", "tipDesc", "tipPrivacyNote", "tipStep1Title", "tipStep1Help",
+            "tipQuickStart", "tipAdminPromptTitle", "tipAdminPrompt", "tipAdminWaiting",
+            "tipStep2Title", "tipStep2Help", "tipStep2Locked", "tipStep2Available",
+            "tipCoinsLabel", "tipAutoCollectNote", "tipSaveAndStart", "tipAdvanced",
+            "tipDefaultLimitNote", "tipLimitLabel", "tipAdvancedService", "tipPause",
+            "tipResume", "tipRestart", "tipSelfCheck", "tipRefresh", "tipDashboardTitle",
+            "tipRecentTitle", "tipCollect", "tipPoll"
         ] {
             XCTAssertTrue(page.contains("data-i18n=\"\(key)\""), "missing i18n hook \(key)")
         }
         for key in ["tipColTime", "tipColCoin", "tipColAmount", "tipColStatus", "tipColDelivery"] {
             XCTAssertTrue(page.contains("t(\"\(key)\")"), "missing recent-list column key \(key)")
         }
-        XCTAssertTrue(page.contains("function tipScan()"))
-        XCTAssertTrue(page.contains("function tipSaveCoins()"))
+        XCTAssertTrue(page.contains("function tipQuickStart()"))
         XCTAssertTrue(page.contains("function tipSaveWallets()"))
         XCTAssertTrue(page.contains("function tipSelfCheck()"))
         XCTAssertTrue(page.contains("function tipCollect()"))
         XCTAssertTrue(page.contains("function tipPoll()"))
-        XCTAssertTrue(page.contains("tipScan: tipScan"))
+        XCTAssertTrue(page.contains("function tipFriendlyErrorKey(error)"))
+        XCTAssertTrue(page.contains("function tipShowCollect(report)"))
+        XCTAssertTrue(page.contains("tipQuickStart: tipQuickStart"))
         XCTAssertTrue(page.contains("tipSaveWallets: tipSaveWallets"))
         XCTAssertTrue(page.contains("tippingRefresh: tippingRefresh"))
         XCTAssertTrue(page.contains("tippingSnapshot: \"/api/tipping\""))
@@ -2577,9 +3183,38 @@ final class TipGatewayTests: XCTestCase {
         XCTAssertTrue(page.contains("api(ROUTE.tippingSnapshot, { method: \"GET\" })"))
         XCTAssertTrue(page.contains("api(ROUTE.tippingControl, { method: \"POST\", json: fields })"))
         XCTAssertTrue(page.contains("autoCollect: true"))
-        XCTAssertTrue(page.contains("tipStep1Title"))
-        XCTAssertTrue(page.contains("tipStep4Title"))
+        XCTAssertTrue(page.contains("one_click_enable"))
+        XCTAssertTrue(page.contains("save_and_start"))
         XCTAssertTrue(page.contains("fetchTipping(true)"))
+        XCTAssertTrue(page.contains("renderTippingPanel()"))
+        for removed in [
+            "id=\"tip-scan\"", "id=\"tip-init\"", "id=\"tip-runtimes\"", "id=\"tip-engine\"",
+            "id=\"tip-save-coins\"", "PPX.tipScan()", "PPX.tipInit()", "PPX.tipSaveCoins()",
+            "function tipScan()", "function tipInit()", "function tipSaveCoins()",
+            "tipScan: tipScan", "tipInit: tipInit", "tipSaveCoins: tipSaveCoins",
+            "tipStep3Title", "tipStep4Title"
+        ] {
+            XCTAssertFalse(page.contains(removed), "legacy technical tipping surface survived: \(removed)")
+        }
+        let startMarker = "/* ----------------------------------------------- tip payments wizard */"
+        let endMarker = "function tippingRefresh(force) { return fetchTipping(force !== false); }"
+        guard let start = page.range(of: startMarker),
+              let end = page.range(of: endMarker, range: start.lowerBound..<page.endIndex) else {
+            return XCTFail("tipping wizard script region is missing")
+        }
+        let tipJS = String(page[start.lowerBound..<end.upperBound])
+        for raw in ["report.detail", "error.message", "setup.detail", "selfCheck.detail",
+                    "runtimeScan", "TIP_GATEWAY", "fail("] {
+            XCTAssertFalse(tipJS.contains(raw), "tipping script may surface raw technical detail: \(raw)")
+        }
+        for jargon in ["docker", "orbstack", "colima", "homebrew", "127.0.0.1", "8080", "container",
+                       "runtime", "loopback", "credential", "token", "port", "compose"] {
+            let pattern = "\\b" + jargon + "\\b"
+            let range = NSRange(tipJS.startIndex..., in: tipJS)
+            let hit = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+                .firstMatch(in: tipJS, range: range)
+            XCTAssertNil(hit, "tipping script copy leaks technical jargon: \(jargon)")
+        }
     }
 
     // MARK: SMP parser, localization, app wiring
@@ -2636,7 +3271,7 @@ final class TipGatewayTests: XCTestCase {
             ("settlement card label", "cardLabel: TipGatewayBrand.cardLabel"),
             ("facade snapshot", "public func tippingSnapshot() async -> TipGatewaySnapshot"),
             ("facade control", "public func tippingControl("),
-            ("assembled event", "Self-Hosted Tip Gateway assembled")
+            ("assembled event", "tip payments assembled")
         ]
         for (name, snippet) in requiredSnippets {
             XCTAssertTrue(source.contains(snippet), "app wiring missing \(name): \(snippet)")
@@ -2645,16 +3280,34 @@ final class TipGatewayTests: XCTestCase {
 
     func testTippingLocalizationCoversEveryConsoleCatalog() throws {
         let page = WEBConsoleHTML.document
-        let base = englishRows(in: page)
+        let rows = baseRows(in: page)
+        let base = rows.mapValues(\.en)
         let tipKeys = Set(base.keys.filter { $0.hasPrefix("tip") })
-        XCTAssertGreaterThanOrEqual(tipKeys.count, 75)
-        for key in ["tipTitle", "tipDesc", "tipPrivacyNote", "tipStep1Title", "tipStep2Title",
-                    "tipStep3Title", "tipStep4Title", "tipSelfCheck", "tipCollect", "tipPoll"] {
+        XCTAssertGreaterThanOrEqual(tipKeys.count, 85)
+        for key in ["tipTitle", "tipDesc", "tipPrivacyNote", "tipStep1Title", "tipStep1Help",
+                    "tipQuickStart", "tipStagePreparing", "tipStageActivating", "tipStageReady",
+                    "tipAdminPrompt", "tipReadyTitle", "tipStep2Title", "tipSaveAndStart",
+                    "tipAdvanced", "tipLimitLabel", "tipDashboardTitle", "tipSelfCheck",
+                    "tipCollect", "tipPoll", "tipCollectDone", "tipErrorNetwork",
+                    "tipErrorInput", "tipErrorUnexpected", "tipSetupFailed",
+                    "tipReadinessReady", "tipOrderPaid", "tipDeliveryDelivered"] {
             XCTAssertTrue(tipKeys.contains(key), "base i18n table lost \(key)")
         }
-        XCTAssertEqual(base["tipStep1Title"], "Step 1 · Check the local container runtime and initialize the engine")
-        XCTAssertTrue(base["tipDesc"]?.contains("127.0.0.1") == true)
-        XCTAssertTrue(base["tipStep1Help"]?.contains("64") == true)
+        XCTAssertEqual(base["tipStep1Title"], "Step 1 · Turn on payments")
+        XCTAssertEqual(base["tipStep2Title"], "Step 2 · Set up my receiving wallet")
+        XCTAssertEqual(base["tipQuickStart"], "Turn on tip payments")
+        XCTAssertEqual(base["tipSaveAndStart"], "Save and start accepting tips")
+        XCTAssertEqual(base["tipAdvanced"], "Advanced settings")
+        XCTAssertEqual(base["tipCollect"], "Withdraw to my wallet now")
+        XCTAssertEqual(base["tipPoll"], "Sync latest payments")
+        XCTAssertEqual(base["tipErrorNetwork"], "The network is recovering and will retry automatically")
+        XCTAssertTrue(base["tipAdminPrompt"]?.contains("Mac login password") == true)
+        XCTAssertFalse(base["tipDesc"]?.contains("127.0.0.1") == true)
+        XCTAssertFalse(base["tipStep1Help"]?.contains("64") == true)
+        XCTAssertEqual(rows["tipQuickStart"]?.zh, "一键开启打赏收款")
+        XCTAssertEqual(rows["tipSaveAndStart"]?.zh, "保存并开始收款")
+        XCTAssertEqual(rows["tipCollect"]?.zh, "立即提现到我的钱包")
+        XCTAssertTrue(rows["tipAdminPrompt"]?.zh.contains("Mac 开机密码") == true)
 
         let catalogs: [(name: String, script: ClosedRange<UInt32>, rows: [ConsoleTranslations.Row])] = [
             ("ko", 0xAC00...0xD7AF, ConsoleTranslations.koreanRows),
@@ -2675,13 +3328,7 @@ final class TipGatewayTests: XCTestCase {
             ConsoleTranslations.portugueseRows.map { ($0.key, $0.text) },
             uniquingKeysWith: { first, _ in first }
         )
-        XCTAssertEqual(Set(tipKeys).subtracting(portuguese.keys), [])
-        for key in tipKeys {
-            if let english = base[key], english.contains("127.0.0.1") {
-                let value = portuguese[key] ?? ""
-                XCTAssertTrue(value.contains("127.0.0.1"), "pt-BR.\(key) lost 127.0.0.1")
-            }
-        }
+        XCTAssertEqual(tipKeys.subtracting(portuguese.keys), [])
         let arabic = Dictionary(
             ConsoleTranslations.arabicRows.map { ($0.key, $0.text) },
             uniquingKeysWith: { first, _ in first }
@@ -2693,6 +3340,63 @@ final class TipGatewayTests: XCTestCase {
         let leaked = (Array(portuguese.values) + Array(arabic.values) + Array(korean.values))
             .filter { $0.lowercased().contains(forbiddenBrand.lowercased()) }
         XCTAssertTrue(leaked.isEmpty, "translations leak forbidden brand: \(leaked)")
+    }
+
+    func testTippingCopyIsPlainCommercialLanguageAcrossAllLocales() throws {
+        let page = WEBConsoleHTML.document
+        let base = baseRows(in: page)
+        let tipKeys = base.keys.filter { $0.hasPrefix("tip") }.sorted()
+        XCTAssertGreaterThanOrEqual(tipKeys.count, 85)
+        var values: [(label: String, text: String)] = []
+        for key in tipKeys {
+            guard let row = base[key] else { continue }
+            values.append(("zh.\(key)", row.zh))
+            values.append(("en.\(key)", row.en))
+        }
+        let catalogs: [(name: String, rows: [ConsoleTranslations.Row])] = [
+            ("pt-BR", ConsoleTranslations.portugueseRows),
+            ("ko", ConsoleTranslations.koreanRows),
+            ("ar", ConsoleTranslations.arabicRows)
+        ]
+        for catalog in catalogs {
+            let map = Dictionary(catalog.rows.map { ($0.key, $0.text) }, uniquingKeysWith: { first, _ in first })
+            for key in tipKeys {
+                if let text = map[key] { values.append(("\(catalog.name).\(key)", text)) }
+            }
+        }
+        XCTAssertGreaterThan(values.count, 400, "plain-language scan lost its corpus")
+
+        let rules: [(name: String, pattern: String, options: NSRegularExpression.Options, positiveControl: String)] = [
+            ("endpoint/tool names",
+             "127\\.0\\.0\\.1|localhost|docker|orbstack|colima|homebrew|https?://|8080|TIP_GATEWAY|compose|keychain|loopback",
+             [.caseInsensitive], "127.0.0.1:8080 docker compose"),
+            ("zh developer terms",
+             "容器|端口|运行时|环境变量|归集|冷钱包|轮询|回环|凭据|自托管|节点|引擎|令牌|网桥|镜像|命令行|终端|错误码",
+             [], "容器端口与运行时"),
+            ("en developer terms",
+             "\\b(?:container|port|runtime|collect|cold wallet|engine|gateway|poll|loopback|credential|token|compose|self-hosted|cli|terminal|shell|daemon|debug|log|error code|status code)\\b",
+             [.caseInsensitive], "Docker container port and runtime"),
+            ("pt developer terms",
+             "\\b(?:cont[eê]iner|porta|runtime|tempo de execu[cç][aã]o|coleta|coletar|motor|gateway|credencial|token|loopback|terminal|shell|daemon|depura[cç][aã]o|c[oó]digo de erro)\\b",
+             [.caseInsensitive], "contêiner na porta com runtime"),
+            ("ko developer terms",
+             "컨테이너|포트|런타임|환경 변수|노드|엔진|게이트웨이|토큰|루프백|자격 증명|셀프 호스팅|터미널|셸|데몬|오류 코드",
+             [], "컨테이너 포트 런타임"),
+            ("ar developer terms",
+             "حاوية|منفذ|بيئة التشغيل|متغير|عقدة|محرك|بوابة|رمز|اعتماد|حلقة|طرفية|صدفة|خادم|رمز الخطأ",
+             [], "حاوية منفذ بيئة التشغيل")
+        ]
+        for rule in rules {
+            let regex = try NSRegularExpression(pattern: rule.pattern, options: rule.options)
+            let controlRange = NSRange(rule.positiveControl.startIndex..., in: rule.positiveControl)
+            XCTAssertNotNil(regex.firstMatch(in: rule.positiveControl, range: controlRange),
+                            "\(rule.name) positive control was not detected")
+            let hits = values.filter { value in
+                let range = NSRange(value.text.startIndex..., in: value.text)
+                return regex.firstMatch(in: value.text, range: range) != nil
+            }
+            XCTAssertTrue(hits.isEmpty, "\(rule.name) leaked into ordinary-user tip copy: \(hits.map { "\($0.label)=\($0.text)" })")
+        }
     }
 }
 

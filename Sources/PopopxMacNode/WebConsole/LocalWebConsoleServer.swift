@@ -666,6 +666,7 @@ code,kbd,samp,.mono,.code,pre.raw,.term__body,.engine__ref,#cmd,#cmdout,[dir="lt
 @media (prefers-reduced-motion:no-preference){
   .btn--primary:hover{filter:brightness(1.07)}
 }
+.btn--hero{padding:15px 26px;min-width:min(100%,260px);font-size:var(--fs-md)}
 .btn--ghost{background:none;border-color:var(--hair);color:var(--dim);font-weight:500}
 .btn--mini{padding:5px 9px;font-size:var(--fs-xs);font-weight:500;border-radius:var(--r-s)}
 .btn--tiny{padding:3px 7px;font-size:var(--fs-xs);font-weight:500;border-radius:var(--r-s);color:var(--mute);border:1px solid var(--hair);background:none}
@@ -1042,6 +1043,7 @@ footer.app__foot{margin-top:var(--s5);padding-top:var(--s3);border-top:1px solid
   box-shadow:inset 0 1px 0 rgba(255,255,255,.32),inset 0 0 0 .5px rgba(255,255,255,.18),0 12px 30px -14px rgba(139,108,255,.9);
 }
 .btn--primary:hover{filter:brightness(1.06)}
+.btn--hero{padding:15px 26px;min-width:min(100%,260px);font-size:var(--fs-md)}
 .btn--ghost{background:transparent;box-shadow:inset 0 0 0 .5px rgba(255,255,255,.12);color:var(--dim)}
 .btn--mini{padding:5px 12px;font-size:var(--fs-xs)}
 .btn--tiny{padding:3px 10px;background:rgba(255,255,255,.03);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.09);color:var(--mute)}
@@ -2692,48 +2694,58 @@ input:focus,select:focus,textarea:focus{
     </div>
     <p class="panel__sub" data-i18n="tipDesc"></p>
     <p class="field__note" data-i18n="tipPrivacyNote"></p>
-    <div class="grid grid--stats" id="tip-stats"></div>
     <p class="field__note" id="tip-warning" hidden></p>
 
     <hr class="hair">
     <span class="field__label" data-i18n="tipStep1Title"></span>
     <p class="field__note" data-i18n="tipStep1Help"></p>
     <div class="btn-row">
-      <button class="btn btn--mini" id="tip-scan" data-ppx-click="PPX.tipScan()" data-i18n="tipScan"></button>
-      <button class="btn btn--primary" id="tip-init" data-ppx-click="PPX.tipInit()" data-i18n="tipInit"></button>
-      <button class="btn btn--tiny" data-ppx-click="PPX.tipLifecycle('start')" data-i18n="tipStart"></button>
-      <button class="btn btn--tiny" data-ppx-click="PPX.tipLifecycle('stop')" data-i18n="tipStop"></button>
-      <button class="btn btn--tiny" data-ppx-click="PPX.tipLifecycle('restart')" data-i18n="tipRestart"></button>
+      <button class="btn btn--primary btn--hero" id="tip-quick-start" data-ppx-click="PPX.tipQuickStart()" data-i18n="tipQuickStart"></button>
     </div>
-    <div id="tip-runtimes"></div>
-    <div id="tip-engine"></div>
+    <div id="tip-progress" hidden>
+      <div class="pullbar"><i id="tip-progress-bar"></i></div>
+      <div id="tip-stages"></div>
+    </div>
+    <div id="tip-admin-box" hidden>
+      <span class="field__label" data-i18n="tipAdminPromptTitle"></span>
+      <p class="field__note" data-i18n="tipAdminPrompt"></p>
+      <p class="field__note" data-i18n="tipAdminWaiting"></p>
+    </div>
 
     <hr class="hair">
     <span class="field__label" data-i18n="tipStep2Title"></span>
     <p class="field__note" data-i18n="tipStep2Help"></p>
-    <div id="tip-coins"></div>
-    <div class="btn-row">
-      <button class="btn btn--mini" id="tip-save-coins" data-ppx-click="PPX.tipSaveCoins()" data-i18n="tipSaveCoins"></button>
+    <p class="field__note" id="tip-locked-note" data-i18n="tipStep2Locked"></p>
+    <div id="tip-wallet-step" hidden>
+      <p class="field__note" data-i18n="tipStep2Available"></p>
+      <span class="field__label" data-i18n="tipCoinsLabel"></span>
+      <div id="tip-coins"></div>
+      <div id="tip-wallets"></div>
+      <p class="field__note" data-i18n="tipAutoCollectNote"></p>
+      <div class="btn-row">
+        <button class="btn btn--primary btn--hero" id="tip-save-wallets" data-ppx-click="PPX.tipSaveWallets()" data-i18n="tipSaveAndStart"></button>
+      </div>
+      <p class="field__note" id="tip-wallet-note" hidden></p>
+      <details id="tip-advanced">
+        <summary data-i18n="tipAdvanced"></summary>
+        <p class="field__note" data-i18n="tipDefaultLimitNote"></p>
+        <span class="field__label" data-i18n="tipLimitLabel"></span>
+        <div id="tip-limits"></div>
+        <span class="field__label" data-i18n="tipAdvancedService"></span>
+        <div class="btn-row">
+          <button class="btn btn--tiny" id="tip-pause" data-ppx-click="PPX.tipLifecycle('stop')" data-i18n="tipPause"></button>
+          <button class="btn btn--tiny" id="tip-resume" data-ppx-click="PPX.tipLifecycle('start')" data-i18n="tipResume"></button>
+          <button class="btn btn--tiny" id="tip-restart" data-ppx-click="PPX.tipLifecycle('restart')" data-i18n="tipRestart"></button>
+          <button class="btn btn--mini" id="tip-self-check" data-ppx-click="PPX.tipSelfCheck()" data-i18n="tipSelfCheck"></button>
+          <button class="btn btn--ghost" data-ppx-click="PPX.tippingRefresh(true)" data-i18n="tipRefresh"></button>
+        </div>
+        <div id="tip-checks"></div>
+      </details>
     </div>
 
     <hr class="hair">
-    <span class="field__label" data-i18n="tipStep3Title"></span>
-    <p class="field__note" data-i18n="tipStep3Help"></p>
-    <p class="field__note" data-i18n="tipAutoCollectNote"></p>
-    <div id="tip-wallets"></div>
-    <div class="btn-row">
-      <button class="btn btn--mini" id="tip-save-wallets" data-ppx-click="PPX.tipSaveWallets()" data-i18n="tipSaveWallets"></button>
-    </div>
-    <p class="field__note" id="tip-wallet-note" hidden></p>
-
-    <hr class="hair">
-    <span class="field__label" data-i18n="tipStep4Title"></span>
-    <p class="field__note" data-i18n="tipStep4Help"></p>
-    <div class="btn-row">
-      <button class="btn btn--mini" id="tip-self-check" data-ppx-click="PPX.tipSelfCheck()" data-i18n="tipSelfCheck"></button>
-      <button class="btn btn--ghost" data-ppx-click="PPX.tippingRefresh(true)" data-i18n="tipRefresh"></button>
-    </div>
-    <div id="tip-checks"></div>
+    <span class="field__label" data-i18n="tipDashboardTitle"></span>
+    <div class="grid grid--stats" id="tip-stats"></div>
 
     <hr class="hair">
     <span class="field__label" data-i18n="tipRecentTitle"></span>
@@ -3246,87 +3258,91 @@ var I18N = {
   chComputeSave: { zh: "保存开关", en: "Save switch" },
   chComputeSaved: { zh: "算力打赏已更新", en: "Compute tipping updated" },
   chComputeHelp: { zh: "开启后订阅者可用转发、转码、字幕等算力劳动换取观看时长；工作票据按 popopx.tips.compute.v1 验签后才写入徽章或会员天数。", en: "When on, subscribers trade relay, transcode or subtitle work for viewing time; work tickets are recorded as badges or reward days only after popopx.tips.compute.v1 verification." },
-  tipTitle: { zh: "节点自托管打赏收款（Self-Hosted Tip Gateway）", en: "Self-Hosted Tip Gateway" },
-  tipDesc: { zh: "在本机容器运行时中运行精简收款引擎，仅绑定 127.0.0.1；在下方四步中完成初始化、币种、冷钱包归集与连通性自检。", en: "Run the slim collection engine inside your local container runtime, bound only to 127.0.0.1; finish initialization, coins, cold-wallet collection and connectivity checks in the four steps below." },
-  tipPrivacyNote: { zh: "所有收款凭据由节点自动生成并保存在本地安全存储中，界面、日志与消息只显示掩码；无需公网 IP、域名或端口转发。", en: "All collection credentials are generated by this node and kept in local secure storage; the UI, logs and messages only show a mask. No public IP, domain or port forwarding is needed." },
-  tipStep1Title: { zh: "步骤 1 · 检查本地容器运行时并初始化引擎", en: "Step 1 · Check the local container runtime and initialize the engine" },
-  tipStep1Help: { zh: "检测 Docker Desktop、OrbStack 与 Colima；初始化后自动生成并注入 64 位随机内部访问凭据。", en: "Detects Docker Desktop, OrbStack and Colima; initialization mints and injects a 64-character random internal access credential." },
-  tipScan: { zh: "检测运行时", en: "Scan runtimes" },
-  tipInit: { zh: "一键初始化收款引擎", en: "Initialize tip gateway" },
-  tipStart: { zh: "启动", en: "Start" },
-  tipStop: { zh: "停止", en: "Stop" },
-  tipRestart: { zh: "重启", en: "Restart" },
-  tipStep2Title: { zh: "步骤 2 · 选择启用币种", en: "Step 2 · Choose enabled coins" },
-  tipStep2Help: { zh: "仅按需拉起所选低资源币种模块；未选中的组件不会被启动。", en: "Only the selected lightweight coin modules are started on demand; unchecked components never start." },
-  tipSaveCoins: { zh: "保存已选币种", en: "Save selected coins" },
-  tipStep3Title: { zh: "步骤 3 · 配置冷钱包归集地址与阈值", en: "Step 3 · Configure cold-wallet collection addresses and thresholds" },
-  tipStep3Help: { zh: "为每个已启用币种填入您自己的外部冷钱包地址与自动归集阈值（Limit），保存后节点会自动同步到底层引擎。", en: "Enter your own external cold-wallet address and auto-collect threshold (Limit) for every enabled coin; the node syncs them to the underlying engine on save." },
-  tipAutoCollectNote: { zh: "自动归集将被强制开启，打赏资金自动转入您的冷钱包。", en: "Automatic collection is forced on so tip funds are swept to your cold wallet automatically." },
-  tipSaveWallets: { zh: "同步归集配置", en: "Sync collection settings" },
-  tipStep4Title: { zh: "步骤 4 · 一键连通性自检", en: "Step 4 · One-click connectivity self-check" },
-  tipStep4Help: { zh: "实时显示各启用币种的节点就绪、区块同步中或离线状态徽标。", en: "Shows live readiness badges for each enabled coin: node ready, syncing blocks or offline." },
-  tipSelfCheck: { zh: "运行连通性自检", en: "Run self-check" },
-  tipRefresh: { zh: "刷新状态", en: "Refresh" },
-  tipRecentTitle: { zh: "日常运行看板 · 最近打赏记录", en: "Operations dashboard · recent tips" },
-  tipCollect: { zh: "一键手动归集", en: "Manual collect" },
-  tipPoll: { zh: "立即轮询结算", en: "Poll now" },
-  tipError: { zh: "打赏收款操作失败", en: "Tip gateway operation failed" },
-  tipUnavailable: { zh: "打赏收款服务尚未装配，请检查节点运行状态。", en: "The tip gateway service is not assembled; check the node runtime." },
-  tipUnavailableShort: { zh: "不可用", en: "Unavailable" },
-  tipRunning: { zh: "运行中", en: "Running" },
-  tipStopped: { zh: "已停止", en: "Stopped" },
-  tipUninitialized: { zh: "未初始化", en: "Uninitialized" },
-  tipStatEngine: { zh: "收款引擎状态", en: "Gateway health" },
-  tipStatCredential: { zh: "内部访问凭据", en: "Internal credential" },
-  tipStatPaid: { zh: "累计已到账打赏", en: "Paid tips" },
-  tipStatVolume: { zh: "累计到账金额", en: "Total received" },
-  tipRuntimeLabel: { zh: "运行时", en: "Runtime" },
-  tipStateLabel: { zh: "状态", en: "State" },
-  tipCredentialBacking: { zh: "存储位置", en: "Storage" },
-  tipStatPendingNote: { zh: "待支付/部分到账", en: "Pending/partial" },
-  tipStatDeliveredNote: { zh: "已下发回执", en: "Receipts delivered" },
-  tipRuntimeMissing: { zh: "未安装", en: "Not installed" },
-  tipRuntimeRunning: { zh: "运行中", en: "Running" },
-  tipRuntimeStopped: { zh: "已安装未运行", en: "Installed, not running" },
-  tipRuntimeSelected: { zh: "当前选用", en: "Selected" },
-  tipLoopbackOnly: { zh: "仅本地回环 127.0.0.1", en: "Loopback only 127.0.0.1" },
-  tipPortLabel: { zh: "端口", en: "Port" },
-  tipComposePresent: { zh: "本地编排模板已生成", en: "Compose template present" },
-  tipComposeMissing: { zh: "本地编排模板缺失", en: "Compose template missing" },
-  tipConfigured: { zh: "已配置", en: "Configured" },
-  tipNotConfigured: { zh: "未配置", en: "Not configured" },
-  tipNoEnabledCoins: { zh: "请先在步骤 2 保存至少一个启用币种。", en: "Save at least one enabled coin in step 2 first." },
-  tipAddrPlaceholder: { zh: "外部冷钱包归集地址", en: "External cold-wallet address" },
-  tipLimitPlaceholder: { zh: "自动归集阈值（Limit）", en: "Auto-collect limit" },
-  tipAutoCollectOn: { zh: "自动归集 已开启", en: "Auto-collect ON" },
-  tipCredentialLabel: { zh: "访问凭据", en: "Access credential" },
-  tipCheckedAt: { zh: "自检时间", en: "Checked" },
-  tipStep4Empty: { zh: "尚未启用币种或尚未执行自检。", en: "No coin is enabled or self-check has not run yet." },
+  tipTitle: { zh: "打赏收款", en: "Tip payments" },
+  tipDesc: { zh: "开启后，访客可以直接向您打赏；款项会自动转入您设置的收款钱包，无需任何额外设置。", en: "When turned on, visitors can tip you directly; funds go automatically to the receiving wallet you set up, with no extra setup." },
+  tipPrivacyNote: { zh: "收款记录与设置仅保存在本机安全位置，界面不会完整显示您的钱包地址或隐私。", en: "Payment records and settings stay in a secure place on this Mac; the screen never shows your full wallet address or private details." },
+  tipStep1Title: { zh: "第 1 步 · 一键开启收款", en: "Step 1 · Turn on payments" },
+  tipStep1Help: { zh: "点击下方按钮，系统会自动准备好安全收款环境，全程无需手动配置。", en: "Click the button below and the system prepares a secure payment environment for you automatically, with no manual setup." },
+  tipQuickStart: { zh: "一键开启打赏收款", en: "Turn on tip payments" },
+  tipStagePreparing: { zh: "正在准备安全收款环境…", en: "Preparing a secure payment environment…" },
+  tipStageActivating: { zh: "正在激活收款通道…", en: "Activating your payment channel…" },
+  tipStageReady: { zh: "已就绪", en: "Ready" },
+  tipStageFailed: { zh: "暂时未能开启，请重试", en: "Could not turn on. Please try again" },
+  tipAdminPromptTitle: { zh: "需要您的确认", en: "One quick confirmation" },
+  tipAdminPrompt: { zh: "请在系统弹窗中输入您的 Mac 开机密码，以完成安全收款环境授权", en: "Please enter your Mac login password in the system dialog to authorize the secure payment environment" },
+  tipAdminWaiting: { zh: "系统会自动继续，无需其他操作。", en: "The system will continue automatically — nothing else to do." },
+  tipReadyTitle: { zh: "已开启收款", en: "Payments are on" },
+  tipReadyHelp: { zh: "收款环境已就绪。接下来设置您的收款钱包即可开始收款。", en: "Your payment environment is ready. Next, set up your receiving wallet to start accepting tips." },
+  tipStep2Title: { zh: "第 2 步 · 设置我的收款钱包", en: "Step 2 · Set up my receiving wallet" },
+  tipStep2Help: { zh: "勾选您要收款的币种，填写自己的钱包地址，然后点击保存。", en: "Choose the coins you want to accept, enter your wallet address, then save." },
+  tipStep2Locked: { zh: "请先完成第 1 步开启收款。", en: "Complete step 1 first to turn on payments." },
+  tipStep2Available: { zh: "设置好钱包后，打赏会自动转入您的钱包。", en: "Once your wallet is set up, tips go to your wallet automatically." },
+  tipCoinsLabel: { zh: "接收币种", en: "Accepted coins" },
+  tipAddrPlaceholder: { zh: "填写您的收款钱包地址", en: "Enter your wallet address" },
+  tipAutoCollectNote: { zh: "自动转入本人钱包已默认开启，打赏到账后会自动转入您的钱包。", en: "Auto-transfer to your own wallet is on by default, so received tips go to your wallet automatically." },
+  tipSaveAndStart: { zh: "保存并开始收款", en: "Save and start accepting tips" },
+  tipDefaultLimitNote: { zh: "以下是自动转入的默认金额，通常无需修改。", en: "These are the default amounts for auto-transfer; you usually do not need to change them." },
+  tipAdvanced: { zh: "高级设置", en: "Advanced settings" },
+  tipLimitLabel: { zh: "自动转入金额", en: "Auto-transfer amount" },
+  tipLimitPlaceholder: { zh: "自动转入金额", en: "Auto-transfer amount" },
+  tipAdvancedService: { zh: "收款服务管理", en: "Payment service controls" },
+  tipPause: { zh: "暂停收款", en: "Pause payments" },
+  tipResume: { zh: "恢复收款", en: "Resume payments" },
+  tipRestart: { zh: "重新开启", en: "Restart payments" },
+  tipSelfCheck: { zh: "检查收款状态", en: "Check payment status" },
+  tipRefresh: { zh: "刷新", en: "Refresh" },
+  tipDashboardTitle: { zh: "我的收款看板", en: "My payments dashboard" },
+  tipStatStatus: { zh: "收款状态", en: "Payment status" },
+  tipStatPaid: { zh: "累计收款笔数", en: "Completed payments" },
+  tipStatVolume: { zh: "累计收款金额", en: "Total received" },
+  tipStatPendingNote: { zh: "待到账 / 部分到账", en: "Awaiting / partial" },
+  tipStatDeliveredNote: { zh: "已发送回执", en: "Receipts sent" },
+  tipRunning: { zh: "收款中", en: "Accepting tips" },
+  tipStopped: { zh: "已暂停", en: "Paused" },
+  tipUninitialized: { zh: "未开启", en: "Not enabled" },
+  tipUnavailableShort: { zh: "暂不可用", en: "Unavailable" },
+  tipUnavailable: { zh: "打赏收款服务尚未准备好，请稍后重试。", en: "Tip payments are not ready yet. Please try again shortly." },
+  tipConfigured: { zh: "已设置", en: "Set up" },
+  tipNotConfigured: { zh: "待设置", en: "Not set up" },
+  tipRecentTitle: { zh: "最近收款记录", en: "Recent payments" },
+  tipCollect: { zh: "立即提现到我的钱包", en: "Withdraw to my wallet now" },
+  tipPoll: { zh: "同步最新到账", en: "Sync latest payments" },
   tipColTime: { zh: "时间", en: "Time" },
   tipColCoin: { zh: "币种", en: "Coin" },
   tipColAmount: { zh: "金额", en: "Amount" },
-  tipColStatus: { zh: "链上状态", en: "On-chain status" },
-  tipColDelivery: { zh: "回执状态", en: "Receipt delivery" },
-  tipRecentEmpty: { zh: "暂无打赏记录。", en: "No tip records yet." },
-  tipOrderUnpaid: { zh: "待支付", en: "Unpaid" },
-  tipOrderPartial: { zh: "部分到账", en: "Partial" },
-  tipOrderPaid: { zh: "已到账", en: "Paid" },
+  tipColStatus: { zh: "收款状态", en: "Payment status" },
+  tipColDelivery: { zh: "回执状态", en: "Receipt status" },
+  tipRecentEmpty: { zh: "还没有收款记录。", en: "No payments yet." },
+  tipOrderUnpaid: { zh: "待支付", en: "Awaiting payment" },
+  tipOrderPartial: { zh: "部分到账", en: "Partially received" },
+  tipOrderPaid: { zh: "已到账", en: "Received" },
   tipOrderExpired: { zh: "已过期", en: "Expired" },
-  tipDeliveryNone: { zh: "无需下发", en: "None" },
-  tipDeliveryPending: { zh: "待下发", en: "Pending" },
-  tipDeliveryDelivered: { zh: "已下发", en: "Delivered" },
-  tipDeliveryFailed: { zh: "下发失败", en: "Failed" },
-  tipCollectRowOk: { zh: "归集已触发", en: "Collect triggered" },
-  tipCollectRowFailed: { zh: "归集失败", en: "Collect failed" },
-  tipScanDone: { zh: "运行时检测完成", en: "Runtime scan finished" },
-  tipInitDone: { zh: "初始化请求已完成", en: "Initialization finished" },
-  tipLifecycleDone: { zh: "生命周期操作已完成", en: "Lifecycle action finished" },
-  tipCoinsSaved: { zh: "启用币种已保存", en: "Enabled coins saved" },
-  tipWalletsSaved: { zh: "归集配置已同步", en: "Collection settings synced" },
-  tipCheckDone: { zh: "连通性自检完成", en: "Self-check finished" },
-  tipCollectDone: { zh: "手动归集请求已完成", en: "Manual collection request finished" },
-  tipPollDone: { zh: "轮询完成", en: "Poll finished" },
+  tipDeliveryNone: { zh: "无需发送", en: "Not needed" },
+  tipDeliveryPending: { zh: "准备发送", en: "Preparing" },
+  tipDeliveryDelivered: { zh: "已发送", en: "Sent" },
+  tipDeliveryFailed: { zh: "发送失败", en: "Not sent" },
+  tipCollectRowOk: { zh: "提现已受理", en: "Withdrawal submitted" },
+  tipCollectRowFailed: { zh: "暂时无法提现", en: "Withdrawal unavailable" },
+  tipCollectDone: { zh: "提现申请已提交", en: "Withdrawal requested" },
+  tipCollectPartial: { zh: "部分币种的提现暂时未能完成，请稍后重试。", en: "Some withdrawals could not be completed. Please try again shortly." },
+  tipPollDone: { zh: "已同步最新到账", en: "Latest payments synced" },
+  tipCheckDone: { zh: "收款状态已检查", en: "Payment status checked" },
+  tipSaveStartDone: { zh: "已保存，开始收款", en: "Saved. You can now accept tips" },
   tipCoinsRequired: { zh: "请至少勾选一个币种。", en: "Select at least one coin." },
+  tipAddressRequired: { zh: "请填写收款钱包地址。", en: "Enter your wallet address." },
+  tipWalletInvalid: { zh: "钱包地址格式不正确，请检查后重试。", en: "That wallet address is not valid. Please check and try again." },
+  tipLimitInvalid: { zh: "自动转入金额设置不正确，请检查后重试。", en: "That auto-transfer amount is not valid. Please check and try again." },
+  tipError: { zh: "操作未完成", en: "Something went wrong" },
+  tipErrorNetwork: { zh: "网络正在恢复，系统将自动重试", en: "The network is recovering and will retry automatically" },
+  tipErrorInput: { zh: "请检查填写的内容后重试", en: "Please check the details and try again" },
+  tipErrorUnexpected: { zh: "操作暂时未能完成，请稍后重试", en: "This could not be completed right now. Please try again shortly." },
+  tipSetupFailed: { zh: "安全收款环境暂时未能就绪，请稍后重试", en: "The secure payment environment is not ready yet. Please try again shortly." },
+  tipLifecycleDone: { zh: "收款状态已更新", en: "Payment status updated" },
+  tipReadinessReady: { zh: "收款通道已就绪", en: "Payment channel ready" },
+  tipReadinessSyncing: { zh: "正在接通收款通道", en: "Connecting payment channel" },
+  tipReadinessOffline: { zh: "收款通道暂时不可用", en: "Payment channel unavailable" },
+  tipChecksEmpty: { zh: "还没有可检查的收款币种。", en: "No payment coins to check yet." },
+  tipCheckedAt: { zh: "最近检查", en: "Last checked" },
   chChannelNeeded: { zh: "先填写频道", en: "Fill in the channel first" },
   chIngestTitle: { zh: "外部视频导入", en: "External video import" },
   chIngestHelp: { zh: "支持 .mp4/.mov/.m4v/.mkv/.webm/.avi：标准容器且为 H.264/HEVC + AAC 时秒级无损重封装；其他编码自动走 VideoToolbox 硬件转码、移动端黄金编码与 Ed25519 签名。", en: "Supports .mp4/.mov/.m4v/.mkv/.webm/.avi: standard containers with H.264/HEVC + AAC remux losslessly in seconds; other codecs go through VideoToolbox hardware transcode, the mobile golden encode and Ed25519 signing." },
@@ -4888,8 +4904,13 @@ var S = {
   chQRUrl: "",
   tipLoading: false,
   tipSnapshot: null,
-  tipError: null,
-  tipScan: null,
+  tipErrorKey: null,
+  tipDraft: null,
+  tipFormErrorKey: null,
+  tipBusy: false,
+  tipSetupTimer: null,
+  tipRetryTimer: null,
+  tipCollectReport: null,
   gauge: null,
   drillResult: null,
   booted: false
@@ -5198,6 +5219,7 @@ function applyLang() {
      `setConn` already null-checks both, so a language flip cannot throw. */
   setConn(CONN.state);
   renderAll();
+  renderTippingPanel();
 }
 
 /* ------------------------------------------------------- connection state */
@@ -7809,8 +7831,9 @@ function renderBTCPay() {
   }
 }
 
-/* ------------------------------------------ self-hosted tip gateway */
+/* ----------------------------------------------- tip payments wizard */
 var TIP_COINS = ["USDT-TRC20", "USDT-POLYGON", "LTC", "BTC"];
+var TIP_DEFAULT_LIMITS = { "USDT-TRC20": "100", "USDT-POLYGON": "100", "LTC": "1", "BTC": "0.01" };
 function tipCoinId(coin) { return String(coin || "").replace(/[^A-Za-z0-9]/g, "_"); }
 function tipInput(id) { var node = el(id); return node ? String(node.value || "").trim() : ""; }
 function tipStamp(value) {
@@ -7825,17 +7848,24 @@ function tipCoinConfig(coin) {
   config.forEach(function (row) { if (row && String(row.coin || "") === coin) { found = row; } });
   return found;
 }
-function tipEnabledFromInputs() {
-  var out = [];
+function tipDraftState() {
+  if (!S.tipDraft) { S.tipDraft = { enabled: {}, address: {}, limit: {} }; }
+  return S.tipDraft;
+}
+function tipEnsureDraft(snap) {
+  if (!snap) { return null; }
+  var draft = tipDraftState();
   TIP_COINS.forEach(function (coin) {
-    var box = el("tip-coin-" + tipCoinId(coin));
-    if (box && box.checked) { out.push(coin); }
+    var row = tipCoinConfig(coin) || {};
+    if (draft.enabled[coin] === undefined) { draft.enabled[coin] = Boolean(row.enabled); }
+    if (draft.address[coin] === undefined) { draft.address[coin] = String(row.address || ""); }
+    if (draft.limit[coin] === undefined) { draft.limit[coin] = String(row.limit || TIP_DEFAULT_LIMITS[coin] || ""); }
   });
-  return out;
+  return draft;
 }
 function tipOrderLabel(status) {
   var map = { UNPAID: "tipOrderUnpaid", PARTIAL: "tipOrderPartial", PAID: "tipOrderPaid", EXPIRED: "tipOrderExpired" };
-  return map[status] ? t(map[status]) : String(status || "—");
+  return map[status] ? t(map[status]) : "—";
 }
 function tipOrderKind(status) {
   if (status === "PAID") { return "ok"; }
@@ -7845,7 +7875,7 @@ function tipOrderKind(status) {
 }
 function tipDeliveryLabel(status) {
   var map = { NONE: "tipDeliveryNone", PENDING: "tipDeliveryPending", DELIVERED: "tipDeliveryDelivered", FAILED: "tipDeliveryFailed" };
-  return map[status] ? t(map[status]) : String(status || "—");
+  return map[status] ? t(map[status]) : "—";
 }
 function tipDeliveryKind(status) {
   if (status === "DELIVERED") { return "ok"; }
@@ -7854,32 +7884,52 @@ function tipDeliveryKind(status) {
   return "off";
 }
 function tipReadinessKey(readiness) {
-  if (readiness === "ready") { return "tipReady"; }
-  if (readiness === "syncing") { return "tipSyncing"; }
-  return "tipOffline";
+  if (readiness === "ready") { return "tipReadinessReady"; }
+  if (readiness === "syncing") { return "tipReadinessSyncing"; }
+  return "tipReadinessOffline";
 }
 function tipReadinessKind(readiness) {
   if (readiness === "ready") { return "ok"; }
   if (readiness === "syncing") { return "warn"; }
   return "bad";
 }
-function tipShowCollect(report) {
-  var note = el("tip-collect-note");
-  if (!note) { return; }
-  var rows = (report && report.rows) || [];
-  var parts = rows.map(function (row) {
-    return String(row.coin || "") + " " + t(row.ok ? "tipCollectRowOk" : "tipCollectRowFailed");
-  });
-  if (report && report.detail) { parts.push(String(report.detail)); }
-  note.textContent = parts.join(" · ");
-  note.hidden = parts.length === 0;
+function tipFriendlyErrorKey(error) {
+  if (!error || typeof error.status !== "number" || error.status === 0) { return "tipErrorNetwork"; }
+  if (error.status === 400 || error.status === 403 || error.status === 409 || error.status === 422) { return "tipErrorInput"; }
+  return "tipErrorUnexpected";
+}
+function tipGatewayPhase(snap) {
+  var setup = (snap && snap.setup) || null;
+  var gateway = (snap && snap.gateway) || {};
+  if (setup && setup.active) { return setup.phase === "activating" ? "activating" : "preparing"; }
+  if (setup && setup.phase === "failed") { return "failed"; }
+  if (gateway.initialized) { return "ready"; }
+  if (setup && setup.phase === "ready") { return "ready"; }
+  return "idle";
+}
+function tipShowCollect(report) { S.tipCollectReport = report || null; }
+function tipEnsureSetupPolling(active) {
+  if (active && !S.tipSetupTimer) {
+    S.tipSetupTimer = window.setTimeout(function () {
+      S.tipSetupTimer = null;
+      fetchTipping(true);
+    }, 900);
+  } else if (!active && S.tipSetupTimer) {
+    window.clearTimeout(S.tipSetupTimer);
+    S.tipSetupTimer = null;
+  }
 }
 function renderTippingPanel() {
   var snap = S.tipSnapshot;
   var gateway = (snap && snap.gateway) || {};
   var stats = (snap && snap.stats) || {};
   var selfCheck = (snap && snap.selfCheck) || {};
-  var coins = (snap && snap.coins) || [];
+  var setup = (snap && snap.setup) || null;
+  var loaded = Boolean(snap);
+  var phase = tipGatewayPhase(snap);
+  var active = phase === "preparing" || phase === "activating";
+  var unlocked = phase === "ready";
+
   var badge = el("tip-badge");
   if (badge) {
     var badgeLabel = t("loadingShort"), badgeKind = "off";
@@ -7887,72 +7937,79 @@ function renderTippingPanel() {
       if (!snap.available) { badgeLabel = t("tipUnavailableShort"); badgeKind = "bad"; }
       else if (gateway.running) { badgeLabel = t("tipRunning"); badgeKind = "ok"; }
       else if (gateway.initialized) { badgeLabel = t("tipStopped"); badgeKind = "warn"; }
+      else if (phase === "preparing") { badgeLabel = t("tipStagePreparing"); badgeKind = "accent"; }
+      else if (phase === "activating") { badgeLabel = t("tipStageActivating"); badgeKind = "accent"; }
+      else if (phase === "failed") { badgeLabel = t("tipStageFailed"); badgeKind = "bad"; }
       else { badgeLabel = t("tipUninitialized"); badgeKind = "off"; }
     }
     badge.className = "tag tag--" + badgeKind;
     badge.textContent = badgeLabel;
   }
+
   var warning = el("tip-warning");
   if (warning) {
-    var warningText = S.tipError ? t("tipError") + " · " + S.tipError
-      : (snap && snap.available === false ? t("tipUnavailable") : "");
+    var warningText = "";
+    if (S.tipErrorKey) { warningText = t(S.tipErrorKey); }
+    else if (phase === "failed") { warningText = t("tipSetupFailed"); }
+    else if (snap && snap.available === false) { warningText = t("tipUnavailable"); }
     warning.textContent = warningText;
     warning.hidden = !warningText;
   }
 
-  var statsSlot = el("tip-stats");
-  if (statsSlot) {
-    clear(statsSlot);
-    if (S.tipLoading && !snap) {
-      statsSlot.appendChild(emptyState("loadingShort"));
-    } else {
-      var totals = (stats.totalByCoin || []).map(function (row) {
-        return String(row.coin || "") + " " + String(row.amount || "");
-      }).join(" · ");
-      var engineValue = gateway.initialized ? (gateway.running ? t("tipRunning") : t("tipStopped")) : t("tipUninitialized");
-      var engineNote = gateway.runtime ? t("tipRuntimeLabel") + " " + String(gateway.runtime) : t("tipStateLabel") + " " + String(gateway.state || "—");
-      statsSlot.appendChild(statCard("tipStatEngine", engineValue, engineNote, true));
-      statsSlot.appendChild(statCard("tipStatCredential", String(gateway.credentialMasked || "—"),
-        t("tipCredentialBacking") + " " + String(gateway.credentialBacking || "—"), true, true));
-      statsSlot.appendChild(statCard("tipStatPaid", String(stats.totalPaidOrders || 0),
-        t("tipStatPendingNote") + " " + String(stats.pendingOrders || 0) + " · " + String(stats.partialOrders || 0), true));
-      statsSlot.appendChild(statCard("tipStatVolume", totals || "—",
-        t("tipStatDeliveredNote") + " " + String(stats.deliveredReceipts || 0), true, true));
-    }
+  var quick = el("tip-quick-start");
+  if (quick) {
+    quick.hidden = unlocked || active;
+    quick.disabled = Boolean(S.tipBusy) || !loaded;
   }
 
-  var rtSlot = el("tip-runtimes");
-  if (rtSlot) {
-    clear(rtSlot);
-    var scan = S.tipScan;
-    if (scan && scan.candidates) {
-      scan.candidates.forEach(function (candidate) {
-        var key = !candidate.installed ? "tipRuntimeMissing" : (candidate.running ? "tipRuntimeRunning" : "tipRuntimeStopped");
-        var kind = !candidate.installed ? "off" : (candidate.running ? "ok" : "warn");
-        rtSlot.appendChild(h("div", { cls: "list__row" }, [
-          h("span", { cls: "mono", text: String(candidate.kind || "") }),
-          pvTag(t(key), kind),
-          h("span", { cls: "field__note mono", text: String(candidate.version || "") || "—" })
+  var progress = el("tip-progress");
+  var showProgress = loaded && phase !== "idle";
+  if (progress) { progress.hidden = !showProgress; }
+  if (showProgress) {
+    var order = { preparing: 0, activating: 1, ready: 2 };
+    var current = order[phase];
+    var failedIndex = Math.max(0, Math.min(2, (Number(setup && setup.step) || 1) - 1));
+    var pct = phase === "ready" ? 100 : Math.round((((phase === "failed" ? failedIndex + 1 : (current === undefined ? 1 : current + 1))) / 3) * 100);
+    var bar = el("tip-progress-bar");
+    if (bar) { bar.style.width = pct + "%"; }
+    var stagesSlot = el("tip-stages");
+    if (stagesSlot) {
+      clear(stagesSlot);
+      ["tipStagePreparing", "tipStageActivating", "tipStageReady"].forEach(function (key, index) {
+        var kind = "off";
+        if (phase === "failed") {
+          kind = index < failedIndex ? "ok" : (index === failedIndex ? "bad" : "off");
+        } else if (phase === "ready") {
+          kind = "ok";
+        } else if (current !== undefined) {
+          kind = index < current ? "ok" : (index === current ? "accent" : "off");
+        }
+        stagesSlot.appendChild(h("div", { cls: "list__row" }, [
+          pvTag(t(key), kind)
         ]));
       });
-      if (scan.selected) {
-        rtSlot.appendChild(h("p", { cls: "field__note", text: t("tipRuntimeSelected") + " · " + String(scan.selected) }));
-      }
     }
   }
 
-  var engineSlot = el("tip-engine");
-  if (engineSlot) {
-    clear(engineSlot);
-    if (snap && snap.available) {
-      engineSlot.appendChild(h("div", { cls: "list__row" }, [
-        pvTag(gateway.initialized ? (gateway.running ? t("tipRunning") : t("tipStopped")) : t("tipUninitialized"),
-          gateway.running ? "ok" : gateway.initialized ? "warn" : "off"),
-        h("span", { cls: "field__note", text: t("tipLoopbackOnly") + " · " + t("tipPortLabel") + " " + String(gateway.port || "—") }),
-        pvTag(gateway.composePresent ? t("tipComposePresent") : t("tipComposeMissing"), gateway.composePresent ? "ok" : "off")
-      ]));
-    }
+  var adminBox = el("tip-admin-box");
+  if (adminBox) {
+    adminBox.hidden = !(phase === "preparing" && setup && setup.requiresAdminAuthorization);
   }
+  tipEnsureSetupPolling(Boolean(snap && snap.available) && active);
+
+  var lockedNote = el("tip-locked-note");
+  if (lockedNote) { lockedNote.hidden = unlocked || !loaded; }
+  var walletStep = el("tip-wallet-step");
+  if (walletStep) { walletStep.hidden = !unlocked; }
+
+  var walletNote = el("tip-wallet-note");
+  if (walletNote) {
+    var walletText = S.tipFormErrorKey ? t(S.tipFormErrorKey) : "";
+    walletNote.textContent = walletText;
+    walletNote.hidden = !walletText;
+  }
+
+  var draft = unlocked ? tipEnsureDraft(snap) : null;
 
   var coinSlot = el("tip-coins");
   if (coinSlot) {
@@ -7960,7 +8017,10 @@ function renderTippingPanel() {
     TIP_COINS.forEach(function (coin) {
       var row = tipCoinConfig(coin) || {};
       var box = h("input", { type: "checkbox", id: "tip-coin-" + tipCoinId(coin) });
-      box.checked = Boolean(row.enabled);
+      box.checked = Boolean(draft && draft.enabled[coin]);
+      box.addEventListener("change", function () {
+        tipDraftState().enabled[coin] = Boolean(box.checked);
+      });
       var configured = Boolean(row.enabled && row.address && row.limit);
       coinSlot.appendChild(h("div", { cls: "list__row" }, [
         h("label", { cls: "check" }, [box, h("span", { cls: "mono", text: coin })]),
@@ -7972,24 +8032,64 @@ function renderTippingPanel() {
   var walletSlot = el("tip-wallets");
   if (walletSlot) {
     clear(walletSlot);
-    var enabledRows = coins.filter(function (row) { return row && row.enabled; });
-    if (!enabledRows.length) {
-      walletSlot.appendChild(emptyState("tipNoEnabledCoins"));
-    } else {
-      enabledRows.forEach(function (row) {
-        var coin = String(row.coin || "");
-        var key = tipCoinId(coin);
-        var address = h("input", { type: "text", id: "tip-addr-" + key, dir: "ltr", spellcheck: "false", placeholder: t("tipAddrPlaceholder") });
-        address.value = String(row.address || "");
-        var limit = h("input", { type: "text", id: "tip-limit-" + key, dir: "ltr", spellcheck: "false", placeholder: t("tipLimitPlaceholder") });
-        limit.value = String(row.limit || "");
-        walletSlot.appendChild(h("div", { cls: "list__row" }, [
-          h("span", { cls: "mono", text: coin }),
-          address,
-          limit,
-          pvTag(t("tipAutoCollectOn"), "ok")
-        ]));
+    TIP_COINS.forEach(function (coin) {
+      var key = tipCoinId(coin);
+      var address = h("input", {
+        type: "text", id: "tip-addr-" + key, dir: "ltr", spellcheck: "false",
+        placeholder: t("tipAddrPlaceholder"), "aria-label": coin + " " + t("tipAddrPlaceholder")
       });
+      address.value = String((draft && draft.address[coin]) || "");
+      address.addEventListener("input", function () {
+        tipDraftState().address[coin] = address.value;
+      });
+      walletSlot.appendChild(h("div", { cls: "list__row" }, [
+        h("span", { cls: "mono", text: coin }), address
+      ]));
+    });
+  }
+
+  var limitSlot = el("tip-limits");
+  if (limitSlot) {
+    clear(limitSlot);
+    TIP_COINS.forEach(function (coin) {
+      var key = tipCoinId(coin);
+      var limit = h("input", {
+        type: "text", id: "tip-limit-" + key, dir: "ltr", spellcheck: "false",
+        placeholder: t("tipLimitPlaceholder"), "aria-label": coin + " " + t("tipLimitLabel")
+      });
+      limit.value = String((draft && draft.limit[coin]) || TIP_DEFAULT_LIMITS[coin] || "");
+      limit.addEventListener("input", function () {
+        tipDraftState().limit[coin] = limit.value;
+      });
+      limitSlot.appendChild(h("div", { cls: "list__row" }, [
+        h("span", { cls: "mono", text: coin }), limit
+      ]));
+    });
+  }
+
+  var saveWallets = el("tip-save-wallets");
+  if (saveWallets) { saveWallets.disabled = Boolean(S.tipBusy) || !unlocked; }
+
+  var statsSlot = el("tip-stats");
+  if (statsSlot) {
+    clear(statsSlot);
+    if (S.tipLoading && !snap) {
+      statsSlot.appendChild(emptyState("loadingShort"));
+    } else if (!snap || !snap.available) {
+      statsSlot.appendChild(emptyState("tipUnavailable"));
+    } else {
+      var totals = (stats.totalByCoin || []).map(function (row) {
+        return String(row.coin || "") + " " + String(row.amount || "");
+      }).join(" · ");
+      var statusValue;
+      if (phase === "preparing") { statusValue = t("tipStagePreparing"); }
+      else if (phase === "activating") { statusValue = t("tipStageActivating"); }
+      else { statusValue = gateway.initialized ? (gateway.running ? t("tipRunning") : t("tipStopped")) : t("tipUninitialized"); }
+      statsSlot.appendChild(statCard("tipStatStatus", statusValue,
+        t("tipStatPendingNote") + " " + String(stats.pendingOrders || 0) + " · " + String(stats.partialOrders || 0), true));
+      statsSlot.appendChild(statCard("tipStatPaid", String(stats.totalPaidOrders || 0),
+        t("tipStatDeliveredNote") + " " + String(stats.deliveredReceipts || 0), true));
+      statsSlot.appendChild(statCard("tipStatVolume", totals || "—", "", true, true));
     }
   }
 
@@ -7998,7 +8098,7 @@ function renderTippingPanel() {
     clear(checkSlot);
     var checkRows = selfCheck.coins || [];
     if (!checkRows.length) {
-      checkSlot.appendChild(emptyState("tipStep4Empty"));
+      checkSlot.appendChild(emptyState("tipChecksEmpty"));
     } else {
       checkRows.forEach(function (row) {
         var readiness = String(row.readiness || "offline");
@@ -8007,7 +8107,25 @@ function renderTippingPanel() {
           pvTag(t(tipReadinessKey(readiness)), tipReadinessKind(readiness))
         ]));
       });
-      checkSlot.appendChild(h("p", { cls: "field__note", text: t("tipCredentialLabel") + " " + String(selfCheck.credentialMasked || "—") + " · " + t("tipCheckedAt") + " " + tipStamp(selfCheck.checkedAt) }));
+      checkSlot.appendChild(h("p", { cls: "field__note", text: t("tipCheckedAt") + " " + tipStamp(selfCheck.checkedAt) }));
+    }
+  }
+
+  var collectNote = el("tip-collect-note");
+  if (collectNote) {
+    var report = S.tipCollectReport;
+    if (!report) {
+      collectNote.textContent = "";
+      collectNote.hidden = true;
+    } else {
+      var collectRows = report.rows || [];
+      var parts = collectRows.map(function (row) {
+        return String(row.coin || "") + " " + t(row.ok ? "tipCollectRowOk" : "tipCollectRowFailed");
+      });
+      var allOK = collectRows.length > 0 && collectRows.every(function (row) { return Boolean(row.ok); });
+      parts.push(t(allOK || (report.ok && !collectRows.length) ? "tipCollectDone" : "tipCollectPartial"));
+      collectNote.textContent = parts.join(" · ");
+      collectNote.hidden = false;
     }
   }
 
@@ -8041,63 +8159,90 @@ function fetchTipping(force) {
   if (S.tipLoading) { return Promise.resolve(S.tipSnapshot); }
   if (!force && S.tipSnapshot) { renderTippingPanel(); return Promise.resolve(S.tipSnapshot); }
   S.tipLoading = true;
-  S.tipError = null;
   renderTippingPanel();
   return api(ROUTE.tippingSnapshot, { method: "GET" }).then(function (snapshot) {
     S.tipLoading = false;
     S.tipSnapshot = snapshot || null;
+    S.tipErrorKey = null;
+    if (S.tipRetryTimer) { window.clearTimeout(S.tipRetryTimer); S.tipRetryTimer = null; }
     renderTippingPanel();
     return S.tipSnapshot;
   }).catch(function (error) {
     S.tipLoading = false;
-    S.tipError = error && error.message ? String(error.message) : String(error);
+    S.tipErrorKey = tipFriendlyErrorKey(error);
+    if (!S.tipRetryTimer) {
+      S.tipRetryTimer = window.setTimeout(function () {
+        S.tipRetryTimer = null;
+        fetchTipping(true);
+      }, 4000);
+    }
     renderTippingPanel();
   });
 }
 function tipSend(fields, okKey) {
+  if (S.tipBusy) { return Promise.resolve(null); }
+  var walletSave = Boolean(fields && fields.verb === "save_and_start");
+  S.tipBusy = true;
+  S.tipErrorKey = null;
+  if (walletSave) { S.tipFormErrorKey = null; }
+  renderTippingPanel();
   return api(ROUTE.tippingControl, { method: "POST", json: fields }).then(function (report) {
-    if (report && report.runtimeScan) { S.tipScan = report.runtimeScan; }
+    S.tipBusy = false;
     if (report && report.snapshot) { S.tipSnapshot = report.snapshot; }
+    if (walletSave) { S.tipDraft = null; S.tipFormErrorKey = null; }
     if (report && report.collect) { tipShowCollect(report.collect); }
-    S.tipError = null;
-    renderTippingPanel();
     if (report && report.ok === false) {
-      toast("warn", t(okKey) + " · " + String(report.detail || ""));
-    } else {
+      var key = walletSave ? "tipErrorUnexpected" : (fields && fields.verb === "manual_collect" ? "tipCollectPartial" : "tipErrorUnexpected");
+      if (walletSave) { S.tipFormErrorKey = key; } else { S.tipErrorKey = key; }
+      toast("warn", t(key));
+    } else if (okKey) {
       toast("ok", t(okKey));
     }
+    renderTippingPanel();
     return report;
   }).catch(function (error) {
-    fail("tipError", error);
+    S.tipBusy = false;
+    var key = tipFriendlyErrorKey(error);
+    if (walletSave) { S.tipFormErrorKey = key; } else { S.tipErrorKey = key; }
+    toast("err", t("tipError") + " · " + t(key));
+    renderTippingPanel();
     return null;
   });
 }
-function tipScan() { return tipSend({ verb: "scan_runtimes" }, "tipScanDone"); }
-function tipInit() {
-  var coins = tipEnabledFromInputs();
-  if (!coins.length) {
-    var saved = (S.tipSnapshot && S.tipSnapshot.coins) || [];
-    saved.forEach(function (row) { if (row && row.enabled) { coins.push(String(row.coin || "")); } });
-  }
-  if (!coins.length) { coins = TIP_COINS.slice(); }
-  return tipSend({ verb: "initialize", coins: coins }, "tipInitDone");
-}
-function tipLifecycle(verb) { return tipSend({ verb: String(verb || "") }, "tipLifecycleDone"); }
-function tipSaveCoins() {
-  var coins = tipEnabledFromInputs();
-  if (!coins.length) { toast("warn", t("tipCoinsRequired")); return Promise.resolve(null); }
-  return tipSend({ verb: "set_coins", coins: coins }, "tipCoinsSaved");
+function tipQuickStart() {
+  return tipSend({ verb: "one_click_enable" }, "");
 }
 function tipSaveWallets() {
-  var saved = (S.tipSnapshot && S.tipSnapshot.coins) || [];
-  var enabled = saved.filter(function (row) { return row && row.enabled; });
-  if (!enabled.length) { toast("warn", t("tipNoEnabledCoins")); return Promise.resolve(null); }
-  var wallets = enabled.map(function (row) {
-    var coin = String(row.coin || "");
-    var key = tipCoinId(coin);
-    return { coin: coin, address: tipInput("tip-addr-" + key), limit: tipInput("tip-limit-" + key), autoCollect: true };
-  });
-  return tipSend({ verb: "configure_wallets", wallets: wallets }, "tipWalletsSaved");
+  if (S.tipBusy) { return Promise.resolve(null); }
+  var draft = tipDraftState();
+  var coins = TIP_COINS.filter(function (coin) { return Boolean(draft.enabled[coin]); });
+  function reject(key) {
+    S.tipFormErrorKey = key;
+    toast("warn", t(key));
+    renderTippingPanel();
+    return null;
+  }
+  if (!coins.length) { return Promise.resolve(reject("tipCoinsRequired")); }
+  var wallets = [];
+  for (var index = 0; index < coins.length; index += 1) {
+    var coin = coins[index];
+    var address = String(draft.address[coin] || "").trim();
+    if (!address) { return Promise.resolve(reject("tipAddressRequired")); }
+    var limit = String(draft.limit[coin] || "").trim();
+    if (!limit) { limit = String(TIP_DEFAULT_LIMITS[coin] || ""); }
+    var numeric = Number(limit);
+    if (!limit || !isFinite(numeric) || numeric <= 0 || !/^[0-9]+(\.[0-9]+)?$/.test(limit)) {
+      return Promise.resolve(reject("tipLimitInvalid"));
+    }
+    wallets.push({ coin: coin, address: address, limit: limit, autoCollect: true });
+  }
+  S.tipFormErrorKey = null;
+  return tipSend({ verb: "save_and_start", wallets: wallets }, "tipSaveStartDone");
+}
+function tipLifecycle(verb) {
+  var action = String(verb || "");
+  if (action !== "start" && action !== "stop" && action !== "restart") { return Promise.resolve(null); }
+  return tipSend({ verb: action }, "tipLifecycleDone");
 }
 function tipSelfCheck() { return tipSend({ verb: "self_check" }, "tipCheckDone"); }
 function tipCollect() { return tipSend({ verb: "manual_collect" }, "tipCollectDone"); }
@@ -13132,10 +13277,8 @@ var PPX = {
   channelPayInvoices: channelPayInvoices,
   channelPayTest: channelPayTest,
   channelCompute: channelCompute,
-  tipScan: tipScan,
-  tipInit: tipInit,
+  tipQuickStart: tipQuickStart,
   tipLifecycle: tipLifecycle,
-  tipSaveCoins: tipSaveCoins,
   tipSaveWallets: tipSaveWallets,
   tipSelfCheck: tipSelfCheck,
   tipCollect: tipCollect,

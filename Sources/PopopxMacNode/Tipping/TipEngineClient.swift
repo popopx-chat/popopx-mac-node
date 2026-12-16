@@ -115,18 +115,18 @@ public struct TipEngineClient: Sendable {
 
     private func request(method: String, path: String, body: [String: Any]? = nil) async throws -> [String: Any] {
         guard let port = await portProvider() else {
-            throw TipGatewayFailure.unavailable("本地收款引擎未运行 / the local tip gateway is not running")
+            throw TipGatewayFailure.unavailable("收款服务暂时不可用，请稍后重试 / the payment service is temporarily unavailable. Please try again shortly.")
         }
         guard let token = await tokenProvider(), TipCredentialGenerator.isValid(token) else {
-            throw TipGatewayFailure.unavailable("本地收款引擎访问凭据未就绪 / the local tip gateway credential is not ready")
+            throw TipGatewayFailure.unavailable("收款服务暂时不可用，请稍后重试 / the payment service is temporarily unavailable. Please try again shortly.")
         }
         guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else {
-            throw TipGatewayFailure.failed("本地收款引擎地址无效 / the local tip gateway address is invalid")
+            throw TipGatewayFailure.failed("收款服务暂时不可用，请稍后重试 / the payment service is temporarily unavailable. Please try again shortly.")
         }
         var payload: Data?
         if let body {
             guard let encoded = try? JSONSerialization.data(withJSONObject: body, options: []) else {
-                throw TipGatewayFailure.invalid("请求无法编码 / the request could not be encoded")
+                throw TipGatewayFailure.invalid("提交的内容暂时无法处理，请检查后重试 / the request could not be processed. Please check and try again.")
             }
             payload = encoded
         }
@@ -145,13 +145,13 @@ public struct TipEngineClient: Sendable {
         do {
             response = try await transport.perform(request)
         } catch {
-            throw TipGatewayFailure.unavailable("本地收款引擎无响应 / the local tip gateway did not answer")
+            throw TipGatewayFailure.unavailable("网络正在恢复，系统将自动重试 / the network is recovering and will retry automatically")
         }
         guard (200..<300).contains(response.status) else {
             throw Self.failure(forStatus: response.status)
         }
         guard let object = response.jsonObject() else {
-            throw TipGatewayFailure.failed("收款引擎响应格式无效 / the tip gateway answered with an invalid payload")
+            throw TipGatewayFailure.failed("收款服务响应暂时无法读取，请稍后重试 / the payment service response could not be read. Please try again shortly.")
         }
         return object
     }
@@ -159,17 +159,17 @@ public struct TipEngineClient: Sendable {
     static func failure(forStatus status: Int) -> TipGatewayFailure {
         switch status {
         case 400, 422:
-            return .invalid("收款引擎拒绝了请求 / the tip gateway rejected the request")
+            return .invalid("请检查填写的内容后重试 / please check the details and try again")
         case 401, 403:
-            return .refused("收款引擎拒绝了凭据 / the tip gateway refused the credential")
+            return .refused("收款服务暂时无法确认，请稍后重试 / the payment service could not confirm this right now. Please try again shortly.")
         case 404:
-            return .notFound("收款引擎未找到请求的资源 / the tip gateway did not find the requested resource")
+            return .notFound("请求的内容暂时无法找到，请稍后重试 / the requested details could not be found. Please try again shortly.")
         case 409:
-            return .conflict("收款引擎状态冲突 / the tip gateway reported a state conflict")
+            return .conflict("当前收款状态已变化，请刷新后重试 / the payment status has changed. Please refresh and try again.")
         case 503:
-            return .unavailable("本地收款引擎暂不可用 / the local tip gateway is unavailable")
+            return .unavailable("收款服务暂时不可用，请稍后重试 / the payment service is temporarily unavailable. Please try again shortly.")
         default:
-            return .failed("收款引擎操作失败 / the tip gateway operation failed (HTTP \(status))")
+            return .failed("收款操作暂时未能完成，请稍后重试 / the payment operation could not be completed. Please try again shortly.")
         }
     }
 
@@ -193,7 +193,7 @@ public struct TipEngineClient: Sendable {
     public func coinStatuses() async throws -> [TipEngineCoinStatus] {
         let object = try await request(method: "GET", path: "/api/coins/status")
         guard let rows = object["coins"] as? [[String: Any]] else {
-            throw TipGatewayFailure.failed("收款引擎响应格式无效 / the tip gateway answered with an invalid payload")
+            throw TipGatewayFailure.failed("收款服务响应暂时无法读取，请稍后重试 / the payment service response could not be read. Please try again shortly.")
         }
         var result: [TipEngineCoinStatus] = []
         for row in rows {
@@ -213,24 +213,24 @@ public struct TipEngineClient: Sendable {
         ]
         let object = try await request(method: "POST", path: "/api/invoices", body: body)
         guard let id = object["id"] as? String, let safeID = Self.safeInvoiceID(id) else {
-            throw TipGatewayFailure.failed("收款引擎响应格式无效 / the tip gateway answered with an invalid payload")
+            throw TipGatewayFailure.failed("收款服务响应暂时无法读取，请稍后重试 / the payment service response could not be read. Please try again shortly.")
         }
         if let echoed = object["coin"] as? String, TipCoin.parse(echoed) != coin {
-            throw TipGatewayFailure.failed("收款引擎返回了不匹配的币种 / the tip gateway answered for a different coin")
+            throw TipGatewayFailure.failed("收款服务响应暂时无法确认，请稍后重试 / the payment service response could not be confirmed. Please try again shortly.")
         }
         guard let address = object["address"] as? String, coin.validateAddress(address) else {
-            throw TipGatewayFailure.failed("收款引擎返回的收款地址无效 / the tip gateway returned an unusable subaddress")
+            throw TipGatewayFailure.failed("收款信息暂时无法确认，请稍后重试 / the payment details could not be confirmed. Please try again shortly.")
         }
         let amountText = (object["amount"] as? String) ?? amount
         guard let due = TipAmount(amountText, maxFractionDigits: coin.decimals), due.isPositive else {
-            throw TipGatewayFailure.failed("收款引擎返回的金额无效 / the tip gateway returned an unusable amount")
+            throw TipGatewayFailure.failed("收款金额暂时无法确认，请稍后重试 / the payment amount could not be confirmed. Please try again shortly.")
         }
         return TipEngineInvoice(engineInvoiceID: safeID, coin: coin, address: address, amountDue: due.description)
     }
 
     public func invoiceStatus(engineInvoiceID: String, coin: TipCoin) async throws -> TipEngineInvoiceState {
         guard let safeID = Self.safeInvoiceID(engineInvoiceID) else {
-            throw TipGatewayFailure.invalid("收款引擎账单标识无效 / the engine invoice id is invalid")
+            throw TipGatewayFailure.invalid("收款信息暂时无法处理，请稍后重试 / the payment details could not be processed. Please try again shortly.")
         }
         let object = try await request(method: "GET", path: "/api/invoices/\(safeID)")
         let statusText = (object["status"] as? String) ?? ""
@@ -255,10 +255,10 @@ public struct TipEngineClient: Sendable {
         ]
         let object = try await request(method: "POST", path: "/api/wallets/sync", body: body)
         if let ok = object["ok"] as? Bool, !ok {
-            throw TipGatewayFailure.failed("收款引擎拒绝了归集配置 / the tip gateway refused the collection settings")
+            throw TipGatewayFailure.failed("收款设置暂时未能保存，请稍后重试 / the payment settings could not be saved. Please try again.")
         }
         if let forced = object["autoCollect"] as? Bool, !forced {
-            throw TipGatewayFailure.failed("自动归集未能启用 / automatic collection could not be enabled")
+            throw TipGatewayFailure.failed("自动转入暂时未能开启，请稍后重试 / auto-transfer could not be enabled. Please try again.")
         }
         return TipEngineWalletSync(coin: coin, autoCollect: true)
     }
@@ -266,7 +266,7 @@ public struct TipEngineClient: Sendable {
     public func collect(coin: TipCoin) async throws {
         let object = try await request(method: "POST", path: "/api/wallets/collect", body: ["coin": coin.rawValue])
         if let ok = object["ok"] as? Bool, !ok {
-            throw TipGatewayFailure.failed("手动归集被拒 / manual collection was refused")
+            throw TipGatewayFailure.failed("提现暂时未能完成，请稍后重试 / the withdrawal could not be completed. Please try again.")
         }
     }
 }

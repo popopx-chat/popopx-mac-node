@@ -1607,87 +1607,91 @@ chDirectSave	Salvar interruptor de conexão direta
 chDirectSaved	Política de conexão direta atualizada
 chDirectStateDefault	Relay primeiro (IPs públicos mascarados)
 chDirectStateOn	Aceleração direta pública permitida
-tipTitle	Gateway de gorjetas auto-hospedado (Self-Hosted Tip Gateway)
-tipDesc	Execute o motor de cobrança compacto no tempo de execução de contêineres local, vinculado apenas a 127.0.0.1; conclua inicialização, moedas, coleta para carteira fria e verificação de conectividade nos quatro passos abaixo.
-tipPrivacyNote	Todas as credenciais de cobrança são geradas pelo nó e guardadas no armazenamento seguro local; interface, logs e mensagens exibem apenas a máscara. Não precisa de IP público, domínio ou encaminhamento de portas.
-tipStep1Title	Passo 1 · Verificar o tempo de execução local de contêineres e inicializar o motor
-tipStep1Help	Detecta Docker Desktop, OrbStack e Colima; a inicialização gera e injeta uma credencial interna aleatória de 64 caracteres.
-tipScan	Detectar tempos de execução
-tipInit	Inicializar gateway de gorjetas
-tipStart	Iniciar
-tipStop	Parar
-tipRestart	Reiniciar
-tipStep2Title	Passo 2 · Escolher moedas ativadas
-tipStep2Help	Apenas os módulos de moeda leves selecionados são iniciados sob demanda; componentes não marcados nunca iniciam.
-tipSaveCoins	Salvar moedas selecionadas
-tipStep3Title	Passo 3 · Configurar endereços e limites de coleta para carteira fria
-tipStep3Help	Informe seu próprio endereço externo de carteira fria e o limite de coleta automática (Limit) para cada moeda ativada; o nó sincroniza com o motor subjacente ao salvar.
-tipAutoCollectNote	A coleta automática é forçada a ficar ativa para que os fundos das gorjetas sejam transferidos automaticamente para sua carteira fria.
-tipSaveWallets	Sincronizar configurações de coleta
-tipStep4Title	Passo 4 · Autoverificação de conectividade com um clique
-tipStep4Help	Mostra selos ao vivo de prontidão para cada moeda ativada: nó pronto, sincronizando blocos ou offline.
-tipSelfCheck	Executar autoverificação
+tipTitle	Recebimentos de gorjetas
+tipDesc	Quando ativado, os visitantes podem enviar gorjetas diretamente para você; os valores vão automaticamente para a carteira de recebimento que você configurar, sem ajustes extras.
+tipPrivacyNote	Os registros e ajustes de recebimento ficam guardados em local seguro neste Mac; a tela não mostra seu endereço completo da carteira nem detalhes privados.
+tipStep1Title	Passo 1 · Ativar recebimentos
+tipStep1Help	Clique no botão abaixo e o sistema prepara automaticamente um ambiente de pagamento seguro, sem configuração manual.
+tipQuickStart	Ativar recebimentos de gorjetas
+tipStagePreparing	Preparando um ambiente de pagamento seguro…
+tipStageActivating	Ativando seu canal de pagamento…
+tipStageReady	Tudo pronto
+tipStageFailed	Não foi possível ativar. Tente novamente
+tipAdminPromptTitle	Só falta sua confirmação
+tipAdminPrompt	Digite a senha de login do seu Mac na janela do sistema para autorizar o ambiente de pagamento seguro
+tipAdminWaiting	O sistema continua automaticamente, sem mais nada para fazer.
+tipReadyTitle	Recebimentos ativos
+tipReadyHelp	Seu ambiente de pagamento está pronto. Agora configure sua carteira de recebimento para começar a receber.
+tipStep2Title	Passo 2 · Configurar minha carteira de recebimento
+tipStep2Help	Marque as moedas que deseja receber, preencha o endereço da sua carteira e toque em salvar.
+tipStep2Locked	Conclua o passo 1 para ativar os recebimentos primeiro.
+tipStep2Available	Depois de configurar sua carteira, as gorjetas vão para ela automaticamente.
+tipCoinsLabel	Moedas aceitas
+tipAddrPlaceholder	Digite o endereço da sua carteira de recebimento
+tipAutoCollectNote	A transferência automática para sua própria carteira já vem ativada; os valores recebidos vão para ela automaticamente.
+tipSaveAndStart	Salvar e começar a receber
+tipDefaultLimitNote	Estes são os valores padrão de transferência automática; normalmente não é preciso alterar.
+tipAdvanced	Configurações avançadas
+tipLimitLabel	Valor da transferência automática
+tipLimitPlaceholder	Valor da transferência automática
+tipAdvancedService	Controles do serviço de pagamento
+tipPause	Pausar recebimentos
+tipResume	Retomar recebimentos
+tipRestart	Reiniciar recebimentos
+tipSelfCheck	Verificar status do recebimento
 tipRefresh	Atualizar
-tipRecentTitle	Painel diário · gorjetas recentes
-tipCollect	Coleta manual
-tipPoll	Sondar agora
-tipError	Falha na operação do gateway de gorjetas
-tipUnavailable	O serviço de gorjetas auto-hospedado não está montado; verifique o estado do nó.
-tipUnavailableShort	Indisponível
-tipRunning	Em execução
-tipStopped	Parado
-tipUninitialized	Não inicializado
-tipStatEngine	Saúde do gateway
-tipStatCredential	Credencial interna
-tipStatPaid	Gorjetas pagas
+tipDashboardTitle	Meu painel de recebimentos
+tipStatStatus	Status do recebimento
+tipStatPaid	Pagamentos concluídos
 tipStatVolume	Total recebido
-tipRuntimeLabel	Tempo de execução
-tipStateLabel	Estado
-tipCredentialBacking	Armazenamento
-tipStatPendingNote	Pendentes/parciais
-tipStatDeliveredNote	Recibos entregues
-tipRuntimeMissing	Não instalado
-tipRuntimeRunning	Em execução
-tipRuntimeStopped	Instalado, não iniciado
-tipRuntimeSelected	Selecionado
-tipLoopbackOnly	Somente loopback local 127.0.0.1
-tipPortLabel	Porta
-tipComposePresent	Modelo de composição local presente
-tipComposeMissing	Modelo de composição local ausente
+tipStatPendingNote	Aguardando / parcial
+tipStatDeliveredNote	Comprovantes enviados
+tipRunning	Recebendo
+tipStopped	Pausado
+tipUninitialized	Não ativado
+tipUnavailableShort	Indisponível
+tipUnavailable	Os recebimentos de gorjetas ainda não estão prontos. Tente novamente em instantes.
 tipConfigured	Configurado
-tipNotConfigured	Não configurado
-tipNoEnabledCoins	Salve ao menos uma moeda ativada no passo 2 primeiro.
-tipAddrPlaceholder	Endereço externo da carteira fria
-tipLimitPlaceholder	Limite de coleta automática
-tipAutoCollectOn	Coleta automática LIGADA
-tipCredentialLabel	Credencial de acesso
-tipCheckedAt	Verificado
-tipStep4Empty	Nenhuma moeda está ativada ou a autoverificação ainda não foi executada.
+tipNotConfigured	Falta configurar
+tipRecentTitle	Recebimentos recentes
+tipCollect	Sacar agora para minha carteira
+tipPoll	Sincronizar últimos recebimentos
 tipColTime	Hora
 tipColCoin	Moeda
 tipColAmount	Valor
-tipColStatus	Estado on-chain
-tipColDelivery	Entrega do recibo
-tipRecentEmpty	Ainda não há registros de gorjetas.
-tipOrderUnpaid	Não pago
-tipOrderPartial	Parcial
-tipOrderPaid	Pago
+tipColStatus	Status do recebimento
+tipColDelivery	Status do comprovante
+tipRecentEmpty	Ainda não há recebimentos.
+tipOrderUnpaid	Aguardando pagamento
+tipOrderPartial	Recebido em parte
+tipOrderPaid	Recebido
 tipOrderExpired	Expirado
-tipDeliveryNone	Nenhum
-tipDeliveryPending	Pendente
-tipDeliveryDelivered	Entregue
-tipDeliveryFailed	Falhou
-tipCollectRowOk	Coleta acionada
-tipCollectRowFailed	Falha na coleta
-tipScanDone	Detecção de tempos de execução concluída
-tipInitDone	Inicialização concluída
-tipLifecycleDone	Ação de ciclo de vida concluída
-tipCoinsSaved	Moedas ativadas salvas
-tipWalletsSaved	Configurações de coleta sincronizadas
-tipCheckDone	Autoverificação concluída
-tipCollectDone	Solicitação de coleta manual concluída
-tipPollDone	Sondagem concluída
-tipCoinsRequired	Selecione ao menos uma moeda.
+tipDeliveryNone	Não necessário
+tipDeliveryPending	Preparando envio
+tipDeliveryDelivered	Enviado
+tipDeliveryFailed	Não enviado
+tipCollectRowOk	Saque solicitado
+tipCollectRowFailed	Saque indisponível
+tipCollectDone	Solicitação de saque enviada
+tipCollectPartial	Alguns saques não puderam ser concluídos. Tente novamente em instantes.
+tipPollDone	Últimos recebimentos sincronizados
+tipCheckDone	Status do recebimento verificado
+tipSaveStartDone	Salvo. Você já pode receber
+tipCoinsRequired	Escolha pelo menos uma moeda.
+tipAddressRequired	Digite o endereço da carteira de recebimento.
+tipWalletInvalid	Esse endereço de carteira não é válido. Confira e tente novamente.
+tipLimitInvalid	Esse valor de transferência automática não é válido. Confira e tente novamente.
+tipError	Algo não deu certo
+tipErrorNetwork	A rede está se recuperando e o sistema vai tentar de novo automaticamente
+tipErrorInput	Confira os dados preenchidos e tente novamente
+tipErrorUnexpected	Não foi possível concluir agora. Tente novamente em instantes.
+tipSetupFailed	O ambiente de pagamento seguro ainda não está pronto. Tente novamente em instantes.
+tipLifecycleDone	Status do recebimento atualizado
+tipReadinessReady	Canal de pagamento pronto
+tipReadinessSyncing	Conectando o canal de pagamento
+tipReadinessOffline	Canal de pagamento indisponível
+tipChecksEmpty	Ainda não há moedas de recebimento para verificar.
+tipCheckedAt	Última verificação
 """#
 
     /// 한국어 — translated in full 2026-11-27.
@@ -3260,87 +3264,91 @@ chDirectSave	직접 연결 스위치 저장
 chDirectSaved	직접 연결 정책이 업데이트되었습니다
 chDirectStateDefault	릴레이 우선 (공용 IP 마스킹됨)
 chDirectStateOn	공용 직접 가속 허용됨
-tipTitle	노드 자체 호스팅 팁 게이트웨이(Self-Hosted Tip Gateway)
-tipDesc	로컬 컨테이너 런타임에서 간소화된 수집 엔진을 127.0.0.1에만 바인딩하여 실행합니다. 아래 네 단계에서 초기화, 코인, 콜드월렛 수집, 연결성 자체 점검을 마치세요.
-tipPrivacyNote	모든 수집 자격 증명은 노드가 자동으로 생성하여 로컬 보안 저장소에 보관하며 UI, 로그, 메시지에는 마스크만 표시됩니다. 공인 IP, 도메인, 포트 포워딩이 필요 없습니다.
-tipStep1Title	1단계 · 로컬 컨테이너 런타임 확인 및 엔진 초기화
-tipStep1Help	Docker Desktop, OrbStack, Colima를 감지합니다. 초기화하면 64자리 무작위 내부 액세스 자격 증명이 생성되어 주입됩니다.
-tipScan	런타임 감지
-tipInit	팁 게이트웨이 초기화
-tipStart	시작
-tipStop	중지
-tipRestart	재시작
-tipStep2Title	2단계 · 활성화할 코인 선택
-tipStep2Help	선택한 경량 코인 모듈만 필요 시 시작되며 선택하지 않은 구성 요소는 시작되지 않습니다.
-tipSaveCoins	선택한 코인 저장
-tipStep3Title	3단계 · 콜드월렛 수집 주소와 임계값 설정
-tipStep3Help	활성화된 각 코인에 대해 운영자 본인의 외부 콜드월렛 주소와 자동 수집 임계값(Limit)을 입력하세요. 저장하면 노드가 하위 엔진에 자동으로 동기화합니다.
-tipAutoCollectNote	자동 수집이 강제로 켜져 팁 자금이 콜드월렛으로 자동 이체됩니다.
-tipSaveWallets	수집 설정 동기화
-tipStep4Title	4단계 · 원클릭 연결성 자체 점검
-tipStep4Help	활성화된 각 코인의 노드 준비, 블록 동기화 중, 오프라인 상태 배지를 실시간으로 표시합니다.
-tipSelfCheck	자체 점검 실행
+tipTitle	팁 결제
+tipDesc	켜면 방문자가 바로 팁을 보낼 수 있으며, 받은 금액은 설정한 수취 지갑으로 추가 설정 없이 자동으로 들어옵니다.
+tipPrivacyNote	결제 기록과 설정은 이 Mac의 안전한 위치에만 보관되며, 화면에는 지갑 주소 전체나 개인 정보가 표시되지 않습니다.
+tipStep1Title	1단계 · 결제 켜기
+tipStep1Help	아래 버튼을 누르면 안전한 결제 환경이 자동으로 준비되며 수동 설정은 필요 없습니다.
+tipQuickStart	팁 결제 켜기
+tipStagePreparing	안전한 결제 환경을 준비하는 중…
+tipStageActivating	결제 채널을 활성화하는 중…
+tipStageReady	준비 완료
+tipStageFailed	켜지 못했습니다. 다시 시도해 주세요
+tipAdminPromptTitle	확인이 한 번 필요합니다
+tipAdminPrompt	안전한 결제 환경을 승인하려면 시스템 창에서 Mac 로그인 암호를 입력하세요
+tipAdminWaiting	시스템이 자동으로 이어서 진행하므로 다른 작업은 필요 없습니다.
+tipReadyTitle	결제가 켜졌습니다
+tipReadyHelp	결제 환경이 준비되었습니다. 이제 수취 지갑을 설정하면 팁을 받기 시작합니다.
+tipStep2Title	2단계 · 내 수취 지갑 설정
+tipStep2Help	받을 코인을 선택하고 지갑 주소를 입력한 뒤 저장을 누르세요.
+tipStep2Locked	먼저 1단계에서 결제를 켜 주세요.
+tipStep2Available	지갑을 설정하면 팁이 지갑으로 자동으로 들어옵니다.
+tipCoinsLabel	받을 코인
+tipAddrPlaceholder	수취 지갑 주소를 입력하세요
+tipAutoCollectNote	내 지갑으로 자동 이체가 기본으로 켜져 있어 받은 팁이 지갑으로 자동 이동합니다.
+tipSaveAndStart	저장하고 결제 시작
+tipDefaultLimitNote	아래는 자동 이체 기본 금액이며 보통 변경할 필요가 없습니다.
+tipAdvanced	고급 설정
+tipLimitLabel	자동 이체 금액
+tipLimitPlaceholder	자동 이체 금액
+tipAdvancedService	결제 서비스 관리
+tipPause	결제 일시 중지
+tipResume	결제 다시 시작
+tipRestart	결제 다시 켜기
+tipSelfCheck	결제 상태 확인
 tipRefresh	새로고침
-tipRecentTitle	일일 대시보드 · 최근 팁 기록
-tipCollect	수동 수집
-tipPoll	지금 폴링
-tipError	팁 게이트웨이 작업 실패
-tipUnavailable	팁 게이트웨이 서비스가 아직 조립되지 않았습니다. 노드 실행 상태를 확인하세요.
-tipUnavailableShort	사용 불가
-tipRunning	실행 중
-tipStopped	중지됨
-tipUninitialized	초기화되지 않음
-tipStatEngine	게이트웨이 상태
-tipStatCredential	내부 자격 증명
-tipStatPaid	누적 결제 팁
-tipStatVolume	누적 수령액
-tipRuntimeLabel	런타임
-tipStateLabel	상태
-tipCredentialBacking	저장 위치
-tipStatPendingNote	대기/부분 결제
+tipDashboardTitle	내 결제 현황판
+tipStatStatus	결제 상태
+tipStatPaid	완료된 결제 수
+tipStatVolume	누적 수령 금액
+tipStatPendingNote	대기 / 부분 입금
 tipStatDeliveredNote	영수증 발송됨
-tipRuntimeMissing	설치되지 않음
-tipRuntimeRunning	실행 중
-tipRuntimeStopped	설치됨, 실행 안 함
-tipRuntimeSelected	현재 선택됨
-tipLoopbackOnly	로컬 루프백 전용 127.0.0.1
-tipPortLabel	포트
-tipComposePresent	로컬 구성 템플릿 준비됨
-tipComposeMissing	로컬 구성 템플릿 없음
-tipConfigured	구성됨
-tipNotConfigured	미구성
-tipNoEnabledCoins	2단계에서 활성화된 코인을 하나 이상 저장하세요.
-tipAddrPlaceholder	외부 콜드월렛 주소
-tipLimitPlaceholder	자동 수집 임계값
-tipAutoCollectOn	자동 수집 켜짐
-tipCredentialLabel	액세스 자격 증명
-tipCheckedAt	점검 시각
-tipStep4Empty	활성화된 코인이 없거나 자체 점검을 아직 실행하지 않았습니다.
+tipRunning	결제 중
+tipStopped	일시 중지됨
+tipUninitialized	꺼짐
+tipUnavailableShort	사용할 수 없음
+tipUnavailable	팁 결제가 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.
+tipConfigured	설정됨
+tipNotConfigured	설정 필요
+tipRecentTitle	최근 결제 기록
+tipCollect	지금 내 지갑으로 출금
+tipPoll	최신 입금 확인
 tipColTime	시간
 tipColCoin	코인
 tipColAmount	금액
-tipColStatus	온체인 상태
-tipColDelivery	영수증 발송
-tipRecentEmpty	아직 팁 기록이 없습니다.
-tipOrderUnpaid	미결제
-tipOrderPartial	부분 결제
-tipOrderPaid	결제 완료
+tipColStatus	결제 상태
+tipColDelivery	영수증 상태
+tipRecentEmpty	아직 결제 기록이 없습니다.
+tipOrderUnpaid	결제 대기
+tipOrderPartial	부분 입금
+tipOrderPaid	입금 완료
 tipOrderExpired	만료됨
-tipDeliveryNone	필요 없음
-tipDeliveryPending	발송 대기
+tipDeliveryNone	발송 불필요
+tipDeliveryPending	발송 준비 중
 tipDeliveryDelivered	발송됨
-tipDeliveryFailed	발송 실패
-tipCollectRowOk	수집이 시작됨
-tipCollectRowFailed	수집 실패
-tipScanDone	런타임 감지 완료
-tipInitDone	초기화 완료
-tipLifecycleDone	수명 주기 작업 완료
-tipCoinsSaved	활성화 코인 저장됨
-tipWalletsSaved	수집 설정 동기화됨
-tipCheckDone	자체 점검 완료
-tipCollectDone	수동 수집 요청 완료
-tipPollDone	폴링 완료
+tipDeliveryFailed	발송 안 됨
+tipCollectRowOk	출금 접수됨
+tipCollectRowFailed	출금할 수 없음
+tipCollectDone	출금 신청이 접수되었습니다
+tipCollectPartial	일부 코인의 출금을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.
+tipPollDone	최신 입금을 확인했습니다
+tipCheckDone	결제 상태를 확인했습니다
+tipSaveStartDone	저장되었으며 결제를 시작할 수 있습니다
 tipCoinsRequired	코인을 하나 이상 선택하세요.
+tipAddressRequired	수취 지갑 주소를 입력하세요.
+tipWalletInvalid	지갑 주소 형식이 올바르지 않습니다. 확인 후 다시 시도해 주세요.
+tipLimitInvalid	자동 이체 금액이 올바르지 않습니다. 확인 후 다시 시도해 주세요.
+tipError	작업을 완료하지 못했습니다
+tipErrorNetwork	네트워크가 복구 중이며 시스템이 자동으로 다시 시도합니다
+tipErrorInput	입력한 내용을 확인한 뒤 다시 시도해 주세요
+tipErrorUnexpected	지금은 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.
+tipSetupFailed	안전한 결제 환경이 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.
+tipLifecycleDone	결제 상태가 업데이트되었습니다
+tipReadinessReady	결제 채널 준비 완료
+tipReadinessSyncing	결제 채널에 연결하는 중
+tipReadinessOffline	결제 채널을 사용할 수 없음
+tipChecksEmpty	확인할 결제 코인이 아직 없습니다.
+tipCheckedAt	최근 확인
 """#
 
     /// العربية — translated in full 2026-11-27; the page flips to `dir="rtl"` for this catalog.
@@ -4913,86 +4921,90 @@ chDirectSave	حفظ مفتاح الاتصال المباشر
 chDirectSaved	تم تحديث سياسة الاتصال المباشر
 chDirectStateDefault	المرحّل أولاً (عناوين IP العامة مخفية)
 chDirectStateOn	تسريع الاتصال المباشر العام مسموح
-tipTitle	بوابة إكراميات مستضافة ذاتيًا (Self-Hosted Tip Gateway)
-tipDesc	شغّل محرك التحصيل المصغّر داخل بيئة الحاويات المحلية على 127.0.0.1 فقط؛ أكمل التهيئة والعملات والتحصيل إلى المحفظة الباردة وفحص الاتصال في الخطوات الأربع أدناه.
-tipPrivacyNote	يولّد العقدة جميع بيانات اعتماد التحصيل ويحفظها في التخزين الآمن المحلي؛ تعرض الواجهة والسجلات والرسائل قناعًا فقط. لا حاجة إلى عنوان IP عام أو نطاق أو تمرير منافذ.
-tipStep1Title	الخطوة 1 · فحص بيئة الحاويات المحلية وتهيئة المحرك
-tipStep1Help	يكتشف Docker Desktop وOrbStack وColima؛ تنشئ التهيئة بيانات اعتماد داخلية عشوائية من 64 حرفًا وتضخّها تلقائيًا.
-tipScan	فحص البيئات
-tipInit	تهيئة بوابة الإكراميات
-tipStart	تشغيل
-tipStop	إيقاف
-tipRestart	إعادة تشغيل
-tipStep2Title	الخطوة 2 · اختيار العملات المفعّلة
-tipStep2Help	تُشغَّل وحدات العملات الخفيفة المختارة فقط عند الطلب؛ ولا تبدأ المكوّنات غير المحددة أبدًا.
-tipSaveCoins	حفظ العملات المختارة
-tipStep3Title	الخطوة 3 · ضبط عناوين وحدود التحصيل للمحفظة الباردة
-tipStep3Help	أدخل عنوان محفظتك الباردة الخارجية وحد التحصيل التلقائي (Limit) لكل عملة مفعّلة؛ وتزامن العقدة الإعدادات مع المحرك الأساسي عند الحفظ.
-tipAutoCollectNote	يُفرض تشغيل التحصيل التلقائي لتُحوَّل أموال الإكراميات تلقائيًا إلى محفظتك الباردة.
-tipSaveWallets	مزامنة إعدادات التحصيل
-tipStep4Title	الخطوة 4 · فحص اتصال بنقرة واحدة
-tipStep4Help	يعرض شارات الجهوزية المباشرة لكل عملة مفعّلة: العقدة جاهزة أو مزامنة الكتل أو دون اتصال.
-tipSelfCheck	تشغيل الفحص الذاتي
+tipTitle	استلام الإكراميات
+tipDesc	عند التفعيل، يمكن للزوار إرسال الإكراميات إليك مباشرة، وتصل الأموال تلقائيًا إلى محفظة الاستلام التي تحددها دون أي إعداد إضافي.
+tipPrivacyNote	تُحفظ سجلات الدفع وإعداداته في مكان آمن على هذا الـ Mac فقط، ولا تعرض الشاشة عنوان محفظتك كاملًا أو تفاصيلك الخاصة.
+tipStep1Title	الخطوة 1 · تفعيل استلام المدفوعات
+tipStep1Help	اضغط على الزر أدناه وسيهيئ النظام بيئة دفع آمنة تلقائيًا دون أي إعداد يدوي.
+tipQuickStart	تفعيل استلام الإكراميات
+tipStagePreparing	جارٍ تجهيز بيئة دفع آمنة…
+tipStageActivating	جارٍ تفعيل قناة الدفع…
+tipStageReady	جاهز
+tipStageFailed	تعذر التفعيل. يرجى المحاولة مرة أخرى
+tipAdminPromptTitle	تأكيد سريع واحد
+tipAdminPrompt	أدخل كلمة سر الدخول إلى الـ Mac في نافذة النظام لتفويض بيئة الدفع الآمنة
+tipAdminWaiting	سيكمل النظام تلقائيًا، ولا يلزم أي إجراء آخر.
+tipReadyTitle	استلام المدفوعات مفعّل
+tipReadyHelp	بيئة الدفع جاهزة. الآن أعد محفظة الاستلام لتبدأ في استقبال الإكراميات.
+tipStep2Title	الخطوة 2 · إعداد محفظة الاستلام
+tipStep2Help	اختر العملات التي تريد استلامها، وأدخل عنوان محفظتك، ثم اضغط حفظ.
+tipStep2Locked	أكمل الخطوة 1 أولًا لتفعيل استلام المدفوعات.
+tipStep2Available	بعد إعداد محفظتك، تذهب الإكراميات إليها تلقائيًا.
+tipCoinsLabel	العملات المقبولة
+tipAddrPlaceholder	أدخل عنوان محفظة الاستلام
+tipAutoCollectNote	التحويل التلقائي إلى محفظتك مفعّل افتراضيًا، لذا تنتقل الإكراميات المستلمة إلى محفظتك تلقائيًا.
+tipSaveAndStart	حفظ وبدء الاستلام
+tipDefaultLimitNote	هذه هي المبالغ الافتراضية للتحويل التلقائي، ولا يلزم تغييرها عادة.
+tipAdvanced	الإعدادات المتقدمة
+tipLimitLabel	مبلغ التحويل التلقائي
+tipLimitPlaceholder	مبلغ التحويل التلقائي
+tipAdvancedService	إدارة خدمة الدفع
+tipPause	إيقاف استلام المدفوعات مؤقتًا
+tipResume	استئناف استلام المدفوعات
+tipRestart	إعادة تشغيل استلام المدفوعات
+tipSelfCheck	التحقق من حالة الدفع
 tipRefresh	تحديث
-tipRecentTitle	لوحة التشغيل اليومية · أحدث الإكراميات
-tipCollect	تحصيل يدوي
-tipPoll	استعلام الآن
-tipError	فشلت عملية بوابة الإكراميات
-tipUnavailable	خدمة بوابة الإكراميات غير مجمّعة بعد؛ تحقق من حالة تشغيل العقدة.
-tipUnavailableShort	غير متاحة
-tipRunning	قيد التشغيل
-tipStopped	متوقفة
-tipUninitialized	غير مهيأة
-tipStatEngine	حالة البوابة
-tipStatCredential	بيانات الاعتماد الداخلية
-tipStatPaid	إجمالي الإكراميات المدفوعة
-tipStatVolume	إجمالي المستلم
-tipRuntimeLabel	البيئة
-tipStateLabel	الحالة
-tipCredentialBacking	التخزين
-tipStatPendingNote	معلّقة/جزئية
-tipStatDeliveredNote	إيصالات مُرسلة
-tipRuntimeMissing	غير مثبّتة
-tipRuntimeRunning	قيد التشغيل
-tipRuntimeStopped	مثبّتة وغير مشغّلة
-tipRuntimeSelected	المختارة حاليًا
-tipLoopbackOnly	استرجاع محلي فقط 127.0.0.1
-tipPortLabel	المنفذ
-tipComposePresent	قالب التنسيق المحلي موجود
-tipComposeMissing	قالب التنسيق المحلي مفقود
-tipConfigured	مُهيّأة
-tipNotConfigured	غير مُهيّأة
-tipNoEnabledCoins	احفظ عملة مفعّلة واحدة على الأقل في الخطوة 2 أولًا.
-tipAddrPlaceholder	عنوان المحفظة الباردة الخارجية
-tipLimitPlaceholder	حد التحصيل التلقائي
-tipAutoCollectOn	التحصيل التلقائي مفعّل
-tipCredentialLabel	بيانات اعتماد الوصول
-tipCheckedAt	وقت الفحص
-tipStep4Empty	لا توجد عملة مفعّلة أو لم يُنفَّذ الفحص الذاتي بعد.
+tipDashboardTitle	لوحة استلام مدفوعاتي
+tipStatStatus	حالة الدفع
+tipStatPaid	عدد المدفوعات المكتملة
+tipStatVolume	إجمالي المبالغ المستلمة
+tipStatPendingNote	بانتظار / جزئي
+tipStatDeliveredNote	الإيصالات المرسلة
+tipRunning	يستقبل المدفوعات
+tipStopped	متوقف مؤقتًا
+tipUninitialized	غير مفعّل
+tipUnavailableShort	غير متاح حاليًا
+tipUnavailable	استلام الإكراميات غير جاهز بعد. يرجى المحاولة مرة أخرى بعد قليل.
+tipConfigured	تم الإعداد
+tipNotConfigured	بانتظار الإعداد
+tipRecentTitle	مدفوعات الإكراميات الأخيرة
+tipCollect	السحب الآن إلى محفظتي
+tipPoll	مزامنة أحدث المبالغ المستلمة
 tipColTime	الوقت
 tipColCoin	العملة
 tipColAmount	المبلغ
-tipColStatus	حالة السلسلة
-tipColDelivery	إرسال الإيصال
-tipRecentEmpty	لا توجد سجلات إكراميات بعد.
-tipOrderUnpaid	غير مدفوعة
-tipOrderPartial	جزئية
-tipOrderPaid	مدفوعة
-tipOrderExpired	منتهية
-tipDeliveryNone	لا يلزم
-tipDeliveryPending	بانتظار الإرسال
-tipDeliveryDelivered	أُرسل
-tipDeliveryFailed	فشل الإرسال
-tipCollectRowOk	بدأ التحصيل
-tipCollectRowFailed	فشل التحصيل
-tipScanDone	اكتمل فحص البيئات
-tipInitDone	اكتملت التهيئة
-tipLifecycleDone	اكتملت عملية دورة الحياة
-tipCoinsSaved	حُفظت العملات المفعّلة
-tipWalletsSaved	تمت مزامنة إعدادات التحصيل
-tipCheckDone	اكتمل الفحص الذاتي
-tipCollectDone	اكتمل طلب التحصيل اليدوي
-tipPollDone	اكتمل الاستعلام
+tipColStatus	حالة الدفع
+tipColDelivery	حالة الإيصال
+tipRecentEmpty	لا توجد مدفوعات إكراميات بعد.
+tipOrderUnpaid	بانتظار الدفع
+tipOrderPartial	مستلم جزئيًا
+tipOrderPaid	تم الاستلام
+tipOrderExpired	منتهي الصلاحية
+tipDeliveryNone	لا يلزم الإرسال
+tipDeliveryPending	جارٍ التحضير للإرسال
+tipDeliveryDelivered	تم الإرسال
+tipDeliveryFailed	لم يُرسل
+tipCollectRowOk	تم قبول السحب
+tipCollectRowFailed	السحب غير متاح حاليًا
+tipCollectDone	تم إرسال طلب السحب
+tipCollectPartial	تعذر إكمال بعض عمليات السحب. يرجى المحاولة مرة أخرى بعد قليل.
+tipPollDone	تمت مزامنة أحدث المبالغ المستلمة
+tipCheckDone	تم التحقق من حالة الدفع
+tipSaveStartDone	تم الحفظ ويمكنك الآن استلام المدفوعات
 tipCoinsRequired	اختر عملة واحدة على الأقل.
+tipAddressRequired	أدخل عنوان محفظة الاستلام.
+tipWalletInvalid	عنوان المحفظة غير صحيح. يرجى التحقق والمحاولة مرة أخرى.
+tipLimitInvalid	مبلغ التحويل التلقائي غير صحيح. يرجى التحقق والمحاولة مرة أخرى.
+tipError	لم تكتمل العملية
+tipErrorNetwork	الشبكة تعود تدريجيًا وسيعيد النظام المحاولة تلقائيًا
+tipErrorInput	يرجى التحقق مما أدخلته والمحاولة مرة أخرى
+tipErrorUnexpected	تعذر الإكمال الآن. يرجى المحاولة مرة أخرى بعد قليل.
+tipSetupFailed	بيئة الدفع الآمنة غير جاهزة بعد. يرجى المحاولة مرة أخرى بعد قليل.
+tipLifecycleDone	تم تحديث حالة الدفع
+tipReadinessReady	قناة الدفع جاهزة
+tipReadinessSyncing	جارٍ ربط قناة الدفع
+tipReadinessOffline	قناة الدفع غير متاحة حاليًا
+tipChecksEmpty	لا توجد عملات دفع للتحقق منها بعد.
+tipCheckedAt	آخر تحقق
 """#
 }

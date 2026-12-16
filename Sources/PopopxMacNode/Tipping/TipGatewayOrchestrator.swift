@@ -185,6 +185,7 @@ public enum TipGatewayCompose {
 
 public protocol TipGatewayOrchestrating: Sendable {
     func scanRuntimes() async -> TipRuntimeScan
+    func prepareRuntime() async throws -> TipRuntimeKind
     func initialize(coins: [TipCoin]) async throws -> TipGatewayStatus
     func start() async throws -> TipGatewayStatus
     func stop() async throws -> TipGatewayStatus
@@ -192,6 +193,17 @@ public protocol TipGatewayOrchestrating: Sendable {
     func reconcile(coins: [TipCoin]) async throws -> TipGatewayStatus
     func status() async -> TipGatewayStatus
     func engineEndpoint() async -> TipEngineEndpoint?
+}
+
+public extension TipGatewayOrchestrating {
+    func prepareRuntime() async throws -> TipRuntimeKind {
+        let scan = await scanRuntimes()
+        guard let selected = scan.selected else {
+            throw TipGatewayFailure.unavailable(
+                "安全收款环境暂时未能就绪，请稍后重试 / the secure payment environment is not ready yet. Please try again.")
+        }
+        return selected
+    }
 }
 
 public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
@@ -209,17 +221,20 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
     private let paths: TipGatewayPaths
     private let portFactory: @Sendable () -> UInt16
     private let probe: TipRuntimeProbe
+    private let installer: TipDependencyInstaller
     private var state: State?
 
     public init(runner: any TipCommandRunning,
                 vault: TipCredentialVault,
                 paths: TipGatewayPaths,
-                portFactory: @escaping @Sendable () -> UInt16 = { TipGatewayOrchestrator.randomPort() }) {
+                portFactory: @escaping @Sendable () -> UInt16 = { TipGatewayOrchestrator.randomPort() },
+                installer: TipDependencyInstaller? = nil) {
         self.runner = runner
         self.vault = vault
         self.paths = paths
         self.portFactory = portFactory
         self.probe = TipRuntimeProbe(runner: runner)
+        self.installer = installer ?? TipDependencyInstaller(runner: runner)
     }
 
     public static func randomPort() -> UInt16 {
@@ -245,7 +260,7 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
             try HardenedFileWrite.write(data, to: paths.stateFile)
             state = next
         } catch {
-            throw TipGatewayFailure.failed("收款引擎状态无法保存 / tip gateway state could not be saved")
+            throw TipGatewayFailure.failed("收款状态暂时无法保存，请稍后重试 / the payment state could not be saved. Please try again.")
         }
     }
 
@@ -253,7 +268,7 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
         do {
             try HardenedFileWrite.write(Data(text.utf8), to: paths.composeFile)
         } catch {
-            throw TipGatewayFailure.failed("本地编排模板无法写入 / the local compose template could not be saved")
+            throw TipGatewayFailure.failed("收款环境暂时无法准备，请稍后重试 / the payment environment could not be prepared. Please try again.")
         }
     }
 
@@ -261,7 +276,7 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
         do {
             try TipGatewayEngineImage.write(to: paths.directory)
         } catch {
-            throw TipGatewayFailure.failed("本地收款引擎构建文件无法写入 / the local engine build context could not be saved")
+            throw TipGatewayFailure.failed("收款环境暂时无法准备，请稍后重试 / the payment environment could not be prepared. Please try again.")
         }
     }
 
@@ -279,18 +294,23 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
         let outcome = await runner.run(command)
         if outcome.ok { return }
         if !outcome.launched || outcome.exitCode == 127 {
-            throw TipGatewayFailure.unavailable("本机容器运行时不可用 / the local container runtime is unavailable")
+            throw TipGatewayFailure.unavailable("安全收款环境暂时未能就绪，请稍后重试 / the secure payment environment is not ready yet. Please try again.")
         }
         if outcome.timedOut {
-            throw TipGatewayFailure.unavailable("容器运行时命令超时 / the container runtime command timed out")
+            throw TipGatewayFailure.unavailable("安全收款环境响应超时，请稍后重试 / the secure payment environment timed out. Please try again.")
         }
-        throw TipGatewayFailure.failed("收款引擎操作失败 / tip gateway operation failed: \(operation)")
+        _ = operation
+        throw TipGatewayFailure.failed("收款操作暂时未能完成，请稍后重试 / the payment operation could not be completed. Please try again.")
     }
 
     // MARK: Protocol
 
     public func scanRuntimes() async -> TipRuntimeScan {
         await probe.scan()
+    }
+
+    public func prepareRuntime() async throws -> TipRuntimeKind {
+        try await installer.prepare()
     }
 
     public func status() async -> TipGatewayStatus {
@@ -326,11 +346,7 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
         guard !normalized.isEmpty else {
             throw TipGatewayFailure.invalid("至少启用一个币种 / at least one coin must be enabled")
         }
-        let scan = await probe.scan()
-        guard let runtime = scan.selected else {
-            throw TipGatewayFailure.unavailable(
-                "未检测到运行中的本地容器运行时（Docker Desktop / OrbStack / Colima）/ no running local container runtime was found")
-        }
+        let runtime = try await prepareRuntime()
         let token = try await vault.loadOrCreateToken().token
         let existing = loadState()
         let port = existing?.port ?? portFactory()
@@ -357,11 +373,12 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
 
     public func start() async throws -> TipGatewayStatus {
         guard let saved = loadState(), saved.initialized else {
-            throw TipGatewayFailure.invalid("收款引擎尚未初始化 / the tip gateway is not initialized yet")
+            throw TipGatewayFailure.invalid("请先完成第 1 步「一键开启收款」 / complete step 1 first to turn on payments")
         }
         guard FileManager.default.fileExists(atPath: paths.composeFile.path) else {
-            throw TipGatewayFailure.failed("本地编排模板缺失 / the local compose template is missing")
+            throw TipGatewayFailure.failed("收款环境暂时无法恢复，请稍后重试 / the payment environment could not be restored. Please try again.")
         }
+        _ = try await prepareRuntime()
         let token = try await vault.loadOrCreateToken().token
         try writeEngineImage()
         try await runCompose(token: token, arguments: ["up", "-d", "--wait"], operation: "start")
@@ -390,11 +407,12 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
 
     public func restart() async throws -> TipGatewayStatus {
         guard let saved = loadState(), saved.initialized else {
-            throw TipGatewayFailure.invalid("收款引擎尚未初始化 / the tip gateway is not initialized yet")
+            throw TipGatewayFailure.invalid("请先完成第 1 步「一键开启收款」 / complete step 1 first to turn on payments")
         }
         guard FileManager.default.fileExists(atPath: paths.composeFile.path) else {
-            throw TipGatewayFailure.failed("本地编排模板缺失 / the local compose template is missing")
+            throw TipGatewayFailure.failed("收款环境暂时无法恢复，请稍后重试 / the payment environment could not be restored. Please try again.")
         }
+        _ = try await prepareRuntime()
         let token = try await vault.loadOrCreateToken().token
         try writeEngineImage()
         try await runCompose(token: token, arguments: ["restart"], operation: "restart")
@@ -412,6 +430,7 @@ public actor TipGatewayOrchestrator: TipGatewayOrchestrating {
         }
         let existing = loadState()
         if let saved = existing, saved.initialized {
+            _ = try await prepareRuntime()
             let token = try await vault.loadOrCreateToken().token
             let rendered = TipGatewayCompose.render(port: saved.port, enabledCoins: normalized)
             try writeEngineImage()
