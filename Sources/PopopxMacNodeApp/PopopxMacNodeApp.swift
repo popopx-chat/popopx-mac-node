@@ -926,7 +926,7 @@ public actor NodeConsole: NodeConsoleFacade {
         guard let tipping = tipGateway else {
             return CommandResult(
                 commandID: command.id, engine: .creatorPaywallHub, ok: false, deterministic: true,
-                headline: "本地打赏收款服务未装配 / no tip gateway service is assembled",
+                headline: "打赏收款服务暂时不可用，请稍后重试 / tip payments are temporarily unavailable. Please try again shortly.",
                 cardLabel: label
             )
         }
@@ -934,7 +934,7 @@ public actor NodeConsole: NodeConsoleFacade {
             guard let request = Self.tipOrderRequest(from: command.payload) else {
                 return CommandResult(
                     commandID: command.id, engine: .creatorPaywallHub, ok: false, deterministic: true,
-                    headline: "打赏请求无效 / malformed tip request", cardLabel: label
+                    headline: "打赏请求无效，请稍后重试 / this tip request is not valid. Please try again.", cardLabel: label
                 )
             }
             do {
@@ -962,19 +962,19 @@ public actor NodeConsole: NodeConsoleFacade {
             guard let orderID = Self.tipOrderID(from: command.payload) else {
                 return CommandResult(
                     commandID: command.id, engine: .creatorPaywallHub, ok: false, deterministic: true,
-                    headline: "缺少打赏订单编号 / tip order id is required", cardLabel: label
+                    headline: "缺少订单编号 / order number is required", cardLabel: label
                 )
             }
             do {
                 guard let order = try await tipping.order(id: orderID) else {
                     return CommandResult(
                         commandID: command.id, engine: .creatorPaywallHub, ok: false, deterministic: true,
-                        headline: "未找到打赏订单 / tip order was not found", cardLabel: label
+                        headline: "未找到该笔打赏 / this tip record was not found", cardLabel: label
                     )
                 }
                 return CommandResult(
                     commandID: command.id, engine: .creatorPaywallHub, ok: true, deterministic: true,
-                    headline: "打赏订单状态 / tip order status: \(order.status.rawValue)",
+                    headline: "打赏订单状态 / tip order status",
                     body: TipGatewayText.statusBody(order: order),
                     metrics: Self.tipMetrics(order: order, source: source),
                     cardLabel: label
@@ -988,7 +988,7 @@ public actor NodeConsole: NodeConsoleFacade {
         }
         return CommandResult(
             commandID: command.id, engine: .creatorPaywallHub, ok: false, deterministic: true,
-            headline: "未知打赏操作 / unknown tipping action: \(action)", cardLabel: label
+            headline: "暂不支持该操作 / this action is not supported", cardLabel: label
         )
     }
 
@@ -2653,7 +2653,7 @@ public actor NodeConsole: NodeConsoleFacade {
         let status = await tipGatewayOrchestrator?.status()
         await hub.publish(
             .system,
-            "节点自托管打赏收款已装配 / Self-Hosted Tip Gateway assembled",
+            "打赏收款已装配 / tip payments assembled",
             level: .notice,
             payload: [
                 "loopbackOnly": .bool(true),
@@ -2759,7 +2759,7 @@ public actor NodeConsole: NodeConsoleFacade {
 
     static func tipFailureMessage(_ error: Error) -> String {
         if let failure = error as? TipGatewayFailure { return failure.message }
-        return "打赏收款操作失败 / tip gateway operation failed"
+        return "打赏收款操作暂时未能完成，请稍后重试 / tip payments could not be completed right now. Please try again shortly."
     }
 
     private static func tipPayer(_ senderPublicKey: String) -> String {
@@ -3139,14 +3139,14 @@ public actor NodeConsole: NodeConsoleFacade {
         _ request: TipGatewayControlRequest
     ) async -> Result<TipGatewayControlReport, ChannelFailure> {
         guard let tipGateway else {
-            return .failure(.unavailable("本地打赏收款服务未装配 / no tip gateway service is assembled"))
+            return .failure(.unavailable("打赏收款服务暂时不可用，请稍后重试 / tip payments are temporarily unavailable. Please try again shortly."))
         }
         do {
             return .success(try await tipGateway.control(request))
         } catch let failure as TipGatewayFailure {
             return .failure(failure.channelFailure)
         } catch {
-            return .failure(.failed("打赏收款操作失败 / tip gateway operation failed"))
+            return .failure(.failed("打赏收款操作暂时未能完成，请稍后重试 / tip payments could not be completed right now. Please try again shortly."))
         }
     }
 

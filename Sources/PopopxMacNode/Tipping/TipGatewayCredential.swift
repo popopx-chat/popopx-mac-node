@@ -161,10 +161,10 @@ public actor TipCredentialVault {
         }
         let fresh = generator()
         guard TipCredentialGenerator.isValid(fresh) else {
-            throw TipGatewayFailure.failed("内部访问凭据生成失败 / could not generate the internal access credential")
+            throw TipGatewayFailure.failed("安全收款环境暂时未能就绪，请稍后重试 / the secure payment environment is not ready yet. Please try again.")
         }
         guard storage.save(fresh) else {
-            throw TipGatewayFailure.failed("内部访问凭据无法写入安全存储 / the internal access credential could not be stored securely")
+            throw TipGatewayFailure.failed("安全收款环境暂时未能就绪，请稍后重试 / the secure payment environment is not ready yet. Please try again.")
         }
         cached = fresh
         return (fresh, true)
@@ -173,10 +173,10 @@ public actor TipCredentialVault {
     public func rotateToken() throws -> String {
         let fresh = generator()
         guard TipCredentialGenerator.isValid(fresh) else {
-            throw TipGatewayFailure.failed("内部访问凭据生成失败 / could not generate the internal access credential")
+            throw TipGatewayFailure.failed("安全收款环境暂时未能就绪，请稍后重试 / the secure payment environment is not ready yet. Please try again.")
         }
         guard storage.save(fresh) else {
-            throw TipGatewayFailure.failed("内部访问凭据无法写入安全存储 / the internal access credential could not be stored securely")
+            throw TipGatewayFailure.failed("安全收款环境暂时未能就绪，请稍后重试 / the secure payment environment is not ready yet. Please try again.")
         }
         cached = fresh
         return fresh

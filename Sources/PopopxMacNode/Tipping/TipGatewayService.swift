@@ -141,6 +141,8 @@ public actor TipGatewayService {
     private let mutex = TipAsyncMutex()
     private var config: TipGatewayConfig?
     private var ledger: TipGatewayLedger?
+    private var setupProgress: TipSetupProgress = .idle
+    private var setupTask: Task<Void, Never>?
 
     public init(paths: TipGatewayPaths,
                 orchestrator: any TipGatewayOrchestrating,
@@ -183,7 +185,7 @@ public actor TipGatewayService {
             config = decoded
             return decoded
         } catch {
-            throw TipGatewayFailure.failed("本地收款配置无法读取 / the local tipping configuration could not be read")
+            throw TipGatewayFailure.failed("收款设置暂时无法读取，请稍后重试 / the payment settings could not be read. Please try again.")
         }
     }
 
@@ -201,7 +203,7 @@ public actor TipGatewayService {
             ledger = decoded
             return decoded
         } catch {
-            throw TipGatewayFailure.failed("本地打赏账本无法读取 / the local tipping ledger could not be read")
+            throw TipGatewayFailure.failed("收款记录暂时无法读取，请稍后重试 / the payment records could not be read. Please try again.")
         }
     }
 
@@ -211,7 +213,7 @@ public actor TipGatewayService {
             try HardenedFileWrite.write(data, to: paths.configFile)
             config = value
         } catch {
-            throw TipGatewayFailure.failed("本地收款配置无法保存 / the local tipping configuration could not be saved")
+            throw TipGatewayFailure.failed("收款设置暂时无法保存，请稍后重试 / the payment settings could not be saved. Please try again.")
         }
     }
 
@@ -221,7 +223,7 @@ public actor TipGatewayService {
             try HardenedFileWrite.write(data, to: paths.ledgerFile)
             ledger = value
         } catch {
-            throw TipGatewayFailure.failed("本地打赏账本无法保存 / the local tipping ledger could not be saved")
+            throw TipGatewayFailure.failed("收款记录暂时无法保存，请稍后重试 / the payment records could not be saved. Please try again.")
         }
     }
 
@@ -259,7 +261,7 @@ public actor TipGatewayService {
         let masked = status.credentialMasked
 
         func offlineReport(_ detail: String, healthy: Bool = false) -> TipSelfCheckReport {
-            let reports = enabled.map { TipCoinReadinessReport(coin: $0, readiness: .offline, detail: "离线 / offline") }
+            let reports = enabled.map { TipCoinReadinessReport(coin: $0, readiness: .offline, detail: "暂时无法连接 / temporarily unavailable") }
             return TipSelfCheckReport(ok: false, engineHealthy: healthy, checkedAt: moment,
                                       coins: reports, detail: detail, credentialMasked: masked)
         }
@@ -267,7 +269,7 @@ public actor TipGatewayService {
         do {
             let health = try await engine.health()
             guard health.healthy else {
-                return offlineReport("收款引擎健康检查未通过 / the tip gateway health check did not pass")
+                return offlineReport("收款服务暂时不可用，请稍后重试 / the payment service is temporarily unavailable. Please try again shortly.")
             }
             let states = try await engine.coinStatuses()
             var byCoin: [TipCoin: TipEngineCoinStatus] = [:]
@@ -276,19 +278,19 @@ public actor TipGatewayService {
             }
             guard !enabled.isEmpty else {
                 return TipSelfCheckReport(ok: false, engineHealthy: true, checkedAt: moment, coins: [],
-                                          detail: "尚未启用币种 / no coin is enabled", credentialMasked: masked)
+                                          detail: "尚未选择收款币种 / no payment coin selected yet", credentialMasked: masked)
             }
             let reports: [TipCoinReadinessReport] = enabled.map { coin in
                 guard let row = byCoin[coin] else {
                     return TipCoinReadinessReport(coin: coin, readiness: .offline,
-                                                  detail: "未上报节点状态 / no node status reported")
+                                                  detail: "正在等待收款通道响应 / waiting for the payment channel to respond")
                 }
                 let readiness = row.readiness
                 let detail: String
                 switch readiness {
-                case .ready: detail = "节点就绪 / node ready"
-                case .syncing: detail = "区块同步中 / syncing blocks"
-                case .offline: detail = "离线 / offline"
+                case .ready: detail = "收款通道已就绪 / payment channel ready"
+                case .syncing: detail = "正在接通收款通道 / connecting the payment channel"
+                case .offline: detail = "暂时无法连接 / temporarily unavailable"
                 }
                 return TipCoinReadinessReport(coin: coin, readiness: readiness, detail: detail)
             }
@@ -296,18 +298,18 @@ public actor TipGatewayService {
             let anyOffline = reports.contains { $0.readiness == .offline }
             let detail: String
             if allReady {
-                detail = "全部币种节点就绪 / all coin nodes are ready"
+                detail = "全部收款通道已就绪 / all payment channels are ready"
             } else if anyOffline {
-                detail = "存在离线币种 / some coin nodes are offline"
+                detail = "部分收款通道暂时无法连接 / some payment channels are temporarily unavailable"
             } else {
-                detail = "部分币种正在同步 / some coin nodes are syncing"
+                detail = "收款通道正在接通，请稍候 / payment channels are still connecting"
             }
             return TipSelfCheckReport(ok: allReady, engineHealthy: true, checkedAt: moment,
                                       coins: reports, detail: detail, credentialMasked: masked)
         } catch let failure as TipGatewayFailure {
             return offlineReport(failure.message)
         } catch {
-            return offlineReport("本地收款引擎不可用 / the local tip gateway is unavailable")
+            return offlineReport("收款服务暂时不可用，请稍后重试 / the payment service is temporarily unavailable. Please try again shortly.")
         }
     }
 
@@ -389,6 +391,7 @@ public actor TipGatewayService {
             stats: stats,
             recent: recent,
             selfCheck: check,
+            setup: setupProgress,
             updatedAt: currentLedger.updatedAt ?? currentConfig.updatedAt
         )
     }
@@ -400,7 +403,7 @@ public actor TipGatewayService {
         defer { mutex.release() }
         let normalized = TipCoin.allCases.filter { coins.contains($0) }
         guard !normalized.isEmpty else {
-            throw TipGatewayFailure.invalid("至少启用一个币种 / at least one coin must be enabled")
+            throw TipGatewayFailure.invalid("请至少选择一种收款币种 / choose at least one coin")
         }
         var current = try loadedConfig()
         current.coins = normalizedConfigCoins(current.coins)
@@ -426,31 +429,33 @@ public actor TipGatewayService {
         current.coins = normalizedConfigCoins(current.coins)
         let enabled = current.enabledCoins
         guard !enabled.isEmpty else {
-            throw TipGatewayFailure.invalid("请先启用至少一个币种 / enable at least one coin first")
+            throw TipGatewayFailure.invalid("请先选择至少一种收款币种 / choose at least one coin first")
         }
         var byCoin: [TipCoin: TipWalletInput] = [:]
         for input in wallets {
             guard let coin = TipCoin.parse(input.coin) else {
-                throw TipGatewayFailure.invalid("未知币种 / unknown coin")
+                throw TipGatewayFailure.invalid("暂不支持该收款币种 / this coin is not supported")
             }
             guard enabled.contains(coin) else {
-                throw TipGatewayFailure.invalid("币种未启用 / coin is not enabled: \(coin.rawValue)")
+                throw TipGatewayFailure.invalid("请先勾选该币种 / enable this coin first")
             }
             guard byCoin[coin] == nil else {
-                throw TipGatewayFailure.invalid("重复的归集配置 / duplicate wallet settings for \(coin.rawValue)")
+                throw TipGatewayFailure.invalid("同一币种只需填写一次 / enter each coin only once")
             }
             let address = input.address.trimmingCharacters(in: .whitespacesAndNewlines)
             guard coin.validateAddress(address) else {
-                throw TipGatewayFailure.invalid("归集地址格式无效 / invalid collection address for \(coin.rawValue)")
+                throw TipGatewayFailure.invalid("钱包地址格式不正确，请检查后重试 / the wallet address is not valid. Please check and try again.")
             }
-            guard let limit = TipAmount(input.limit, maxFractionDigits: coin.decimals), limit.isPositive else {
-                throw TipGatewayFailure.invalid("自动归集阈值无效 / invalid auto-collect limit for \(coin.rawValue)")
+            let rawLimit = input.limit.trimmingCharacters(in: .whitespacesAndNewlines)
+            let limitText = rawLimit.isEmpty ? coin.defaultAutoCollectLimit : rawLimit
+            guard let limit = TipAmount(limitText, maxFractionDigits: coin.decimals), limit.isPositive else {
+                throw TipGatewayFailure.invalid("自动转入金额设置不正确，请检查后重试 / the auto-transfer amount is not valid. Please check and try again.")
             }
             // `input.autoCollect` is intentionally ignored: collection is always forced on.
             byCoin[coin] = TipWalletInput(coin: coin.rawValue, address: address, limit: limit.description, autoCollect: true)
         }
         for coin in enabled where byCoin[coin] == nil {
-            throw TipGatewayFailure.invalid("缺少归集配置 / missing wallet settings for \(coin.rawValue)")
+            throw TipGatewayFailure.invalid("请为每种已选币种填写收款钱包地址 / enter a wallet address for every selected coin")
         }
         for coin in enabled {
             guard let input = byCoin[coin] else { continue }
@@ -486,25 +491,25 @@ public actor TipGatewayService {
         let currentConfig = try loadedConfig()
         let enabledConfigured = currentConfig.coins.filter { $0.enabled && $0.isConfigured }.map(\.coin)
         guard currentConfig.configured, !enabledConfigured.isEmpty else {
-            throw TipGatewayFailure.refused("打赏收款尚未完成归集配置 / tip gateway collection settings are not configured")
+            throw TipGatewayFailure.refused("请先完成「设置我的收款钱包」 / set up your receiving wallet first")
         }
         var selected = enabledConfigured
         if let requested = request.coins {
             guard let parsed = TipCoin.parseList(requested), !parsed.isEmpty else {
-                throw TipGatewayFailure.invalid("币种列表无效 / the coin list is invalid")
+                throw TipGatewayFailure.invalid("收款币种设置不正确，请检查后重试 / the coin selection is not valid. Please check and try again.")
             }
             selected = TipCoin.allCases.filter { parsed.contains($0) && enabledConfigured.contains($0) }
             guard !selected.isEmpty else {
-                throw TipGatewayFailure.invalid("所选币种未启用 / none of the requested coins is enabled")
+                throw TipGatewayFailure.invalid("所选币种暂未开启收款 / none of the selected coins is enabled")
             }
         }
         let minDecimals = selected.map(\.decimals).min() ?? 8
         guard let amount = TipAmount(request.amount, maxFractionDigits: minDecimals), amount.isPositive else {
-            throw TipGatewayFailure.invalid("打赏金额无效 / the tip amount is invalid")
+            throw TipGatewayFailure.invalid("打赏金额不正确，请检查后重试 / the tip amount is not valid. Please check and try again.")
         }
         let expiry = request.expiresInSeconds ?? 900
         guard expiry >= 60, expiry <= 3600 else {
-            throw TipGatewayFailure.invalid("有效期需在 60–3600 秒之间 / expiry must be between 60 and 3600 seconds")
+            throw TipGatewayFailure.invalid("支付有效期需在 1 到 60 分钟之间 / the payment window must be between 1 and 60 minutes")
         }
         let memo = String((request.memo ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(140))
         let expiresAt = moment.addingTimeInterval(TimeInterval(expiry))
@@ -722,15 +727,15 @@ public actor TipGatewayService {
         let current = try loadedConfig()
         let enabled = current.coins.filter { $0.enabled && $0.isConfigured }
         guard !enabled.isEmpty else {
-            throw TipGatewayFailure.refused("尚未完成归集配置 / collection settings are not configured")
+            throw TipGatewayFailure.refused("请先完成「设置我的收款钱包」 / set up your receiving wallet first")
         }
         let targets: [TipCoinConfig]
         if let raw = coin?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
             guard let parsed = TipCoin.parse(raw) else {
-                throw TipGatewayFailure.invalid("未知币种 / unknown coin")
+                throw TipGatewayFailure.invalid("暂不支持该收款币种 / this coin is not supported")
             }
             guard let entry = enabled.first(where: { $0.coin == parsed }) else {
-                throw TipGatewayFailure.invalid("币种未启用或未配置 / coin is not enabled and configured: \(parsed.rawValue)")
+                throw TipGatewayFailure.invalid("该币种暂未开启收款 / this coin is not enabled for payments")
             }
             targets = [entry]
         } else {
@@ -740,18 +745,151 @@ public actor TipGatewayService {
         for entry in targets {
             do {
                 try await engine.collect(coin: entry.coin)
-                rows.append(TipCollectRow(coin: entry.coin, ok: true, detail: "已触发归集 / collection triggered"))
+                rows.append(TipCollectRow(coin: entry.coin, ok: true, detail: "提现已提交，款项将自动转入您的钱包 / withdrawal submitted; funds will be transferred to your wallet automatically"))
             } catch let failure as TipGatewayFailure {
                 rows.append(TipCollectRow(coin: entry.coin, ok: false, detail: failure.message))
             } catch {
-                rows.append(TipCollectRow(coin: entry.coin, ok: false, detail: "归集请求失败 / collection request failed"))
+                rows.append(TipCollectRow(coin: entry.coin, ok: false, detail: "提现暂时未能完成，请稍后重试 / the withdrawal could not be completed. Please try again."))
             }
         }
         let allOK = rows.allSatisfy(\.ok)
         return TipCollectReport(
             ok: allOK, rows: rows,
-            detail: allOK ? "手动归集已触发 / manual collection triggered" : "部分币种归集失败 / some collections failed"
+            detail: allOK
+                ? "提现申请已提交，款项将自动转入您的钱包 / withdrawal requested; funds will be transferred to your wallet automatically"
+                : "部分币种的提现暂时未能完成，请稍后重试 / some withdrawals could not be completed. Please try again."
         )
+    }
+
+    // MARK: One-click activation & wallet setup
+
+    private func beginOneClickSetup() async -> TipSetupProgress {
+        if setupTask != nil, setupProgress.active { return setupProgress }
+        let scan = await orchestrator.scanRuntimes()
+        let progress = TipSetupProgress(
+            active: true,
+            phase: .preparing,
+            step: 1,
+            totalSteps: 3,
+            requiresAdminAuthorization: TipDependencyInstaller.requiresAdminAuthorization(scan: scan),
+            detail: "正在准备安全收款环境… / preparing the secure payment environment…",
+            updatedAt: clock()
+        )
+        setupProgress = progress
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.runOneClickSetup()
+        }
+        setupTask = task
+        return progress
+    }
+
+    private func runOneClickSetup() async {
+        defer { setupTask = nil }
+        do {
+            _ = try await orchestrator.prepareRuntime()
+            setupProgress = TipSetupProgress(
+                active: true,
+                phase: .activating,
+                step: 2,
+                totalSteps: 3,
+                requiresAdminAuthorization: false,
+                detail: "正在激活收款通道… / activating your payment channel…",
+                updatedAt: clock()
+            )
+            let existing = (try? loadedConfig()) ?? TipGatewayConfig()
+            let chosen = existing.enabledCoins.isEmpty ? TipCoin.allCases : TipCoin.allCases.filter { existing.enabledCoins.contains($0) }
+            let gateway = await orchestrator.status()
+            if !gateway.initialized {
+                _ = try await initializeGateway(coins: chosen)
+            } else if !gateway.running {
+                _ = try await orchestrator.start()
+            }
+            let finalStatus = await orchestrator.status()
+            guard finalStatus.initialized, finalStatus.running else {
+                throw TipGatewayFailure.unavailable(
+                    "安全收款环境暂时未能就绪，请稍后重试 / the secure payment environment is not ready yet. Please try again.")
+            }
+            setupProgress = TipSetupProgress(
+                active: false,
+                phase: .ready,
+                step: 3,
+                totalSteps: 3,
+                requiresAdminAuthorization: false,
+                detail: "安全收款环境已就绪 / the secure payment environment is ready",
+                updatedAt: clock()
+            )
+        } catch {
+            let message: String
+            if let failure = error as? TipGatewayFailure {
+                message = failure.message
+            } else {
+                message = "安全收款环境暂时未能就绪，请稍后重试 / the secure payment environment is not ready yet. Please try again."
+            }
+            setupProgress = TipSetupProgress(
+                active: false,
+                phase: .failed,
+                step: setupProgress.step,
+                totalSteps: 3,
+                requiresAdminAuthorization: false,
+                detail: message,
+                updatedAt: clock()
+            )
+        }
+    }
+
+    public func saveAndStart(_ wallets: [TipWalletInput]) async throws -> TipGatewayConfig {
+        await mutex.acquire()
+        defer { mutex.release() }
+        guard !wallets.isEmpty else {
+            throw TipGatewayFailure.invalid("请至少选择一种收款币种并填写钱包地址 / choose at least one coin and enter a wallet address")
+        }
+        let gateway = await orchestrator.status()
+        guard gateway.initialized, gateway.running else {
+            throw TipGatewayFailure.refused("请先完成第 1 步「一键开启收款」 / complete step 1 first to turn on payments")
+        }
+        var current = try loadedConfig()
+        current.coins = normalizedConfigCoins(current.coins)
+        var entries: [(coin: TipCoin, address: String, limit: TipAmount)] = []
+        var seen = Set<TipCoin>()
+        for input in wallets {
+            guard let coin = TipCoin.parse(input.coin) else {
+                throw TipGatewayFailure.invalid("暂不支持该收款币种 / this coin is not supported")
+            }
+            guard seen.insert(coin).inserted else {
+                throw TipGatewayFailure.invalid("同一币种只需填写一次 / enter each coin only once")
+            }
+            let address = input.address.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard coin.validateAddress(address) else {
+                throw TipGatewayFailure.invalid("钱包地址格式不正确，请检查后重试 / the wallet address is not valid. Please check and try again.")
+            }
+            let rawLimit = input.limit.trimmingCharacters(in: .whitespacesAndNewlines)
+            let limitText = rawLimit.isEmpty ? coin.defaultAutoCollectLimit : rawLimit
+            guard let limit = TipAmount(limitText, maxFractionDigits: coin.decimals), limit.isPositive else {
+                throw TipGatewayFailure.invalid("自动转入金额设置不正确，请检查后重试 / the auto-transfer amount is not valid. Please check and try again.")
+            }
+            entries.append((coin, address, limit))
+        }
+        for entry in entries {
+            _ = try await engine.syncWallet(coin: entry.coin, address: entry.address, limit: entry.limit.description)
+        }
+        let coins = TipCoin.allCases.filter { coin in entries.contains(where: { $0.coin == coin }) }
+        _ = try await orchestrator.reconcile(coins: coins)
+        for index in current.coins.indices {
+            let coin = current.coins[index].coin
+            current.coins[index].autoCollect = true
+            if let entry = entries.first(where: { $0.coin == coin }) {
+                current.coins[index].enabled = true
+                current.coins[index].address = entry.address
+                current.coins[index].limit = entry.limit.description
+            } else {
+                current.coins[index].enabled = false
+            }
+        }
+        current.configured = true
+        current.updatedAt = clock()
+        try persistConfig(current)
+        return current
     }
 
     // MARK: Control plane
@@ -761,7 +899,7 @@ public actor TipGatewayService {
         defer { mutex.release() }
         let normalized = TipCoin.allCases.filter { coins.contains($0) }
         guard !normalized.isEmpty else {
-            throw TipGatewayFailure.invalid("至少启用一个币种 / at least one coin must be enabled")
+            throw TipGatewayFailure.invalid("请至少选择一种收款币种 / choose at least one coin")
         }
         let status = try await orchestrator.initialize(coins: normalized)
         var current = try loadedConfig()
@@ -793,7 +931,7 @@ public actor TipGatewayService {
     private func requestedCoins(_ raw: [String]?, fallback: [TipCoin]) throws -> [TipCoin] {
         guard let raw else { return fallback }
         guard let parsed = TipCoin.parseList(raw), !parsed.isEmpty else {
-            throw TipGatewayFailure.invalid("币种列表无效 / the coin list is invalid")
+            throw TipGatewayFailure.invalid("收款币种设置不正确，请检查后重试 / the coin selection is not valid. Please check and try again.")
         }
         return parsed
     }
@@ -803,46 +941,60 @@ public actor TipGatewayService {
         switch verb {
         case "status", "snapshot":
             let snap = await snapshot()
-            return report(verb: verb, detail: "状态已更新 / status refreshed", snapshot: snap)
+            return report(verb: verb, detail: "收款状态已更新 / payment status refreshed", snapshot: snap)
+        case "one_click_enable", "one_click", "quick_start":
+            _ = await beginOneClickSetup()
+            let snap = await snapshot()
+            let detail = snap.setup?.phase == .ready
+                ? "安全收款环境已就绪 / the secure payment environment is ready"
+                : "正在开启收款 / turning on payments"
+            return report(verb: verb, detail: detail, snapshot: snap)
+        case "save_and_start", "save_wallets_and_start":
+            guard let wallets = request.wallets, !wallets.isEmpty else {
+                throw TipGatewayFailure.invalid("请至少选择一种收款币种并填写钱包地址 / choose at least one coin and enter a wallet address")
+            }
+            _ = try await saveAndStart(wallets)
+            let snap = await snapshot()
+            return report(verb: verb, detail: "收款钱包已保存，开始收款 / wallet saved and tips are on", snapshot: snap)
         case "scan_runtimes", "scan":
             let scan = await orchestrator.scanRuntimes()
             let snap = await snapshot()
             let detail = scan.available
-                ? "已检测到可用容器运行时 / a local container runtime is ready"
-                : "未检测到运行中的容器运行时 / no running container runtime was found"
+                ? "已检测到可用的安全收款环境 / secure payment environment found"
+                : "暂未检测到可用的安全收款环境 / no secure payment environment found yet"
             return report(verb: verb, detail: detail, snapshot: snap, runtimeScan: scan)
         case "initialize", "init":
             let currentEnabled = (try? loadedConfig())?.enabledCoins ?? []
             let coins = try requestedCoins(request.coins, fallback: currentEnabled.isEmpty ? TipCoin.allCases : currentEnabled)
             _ = try await initializeGateway(coins: coins)
             let snap = await snapshot()
-            return report(verb: verb, detail: "收款引擎已初始化 / tip gateway initialized", snapshot: snap)
+            return report(verb: verb, detail: "安全收款环境已开启 / payment environment is on", snapshot: snap)
         case "start":
             _ = try await orchestrator.start()
             let snap = await snapshot()
-            return report(verb: verb, detail: "收款引擎已启动 / tip gateway started", snapshot: snap)
+            return report(verb: verb, detail: "收款已恢复 / payments resumed", snapshot: snap)
         case "stop":
             _ = try await orchestrator.stop()
             let snap = await snapshot()
-            return report(verb: verb, detail: "收款引擎已停止 / tip gateway stopped", snapshot: snap)
+            return report(verb: verb, detail: "收款已暂停 / payments paused", snapshot: snap)
         case "restart":
             _ = try await orchestrator.restart()
             let snap = await snapshot()
-            return report(verb: verb, detail: "收款引擎已重启 / tip gateway restarted", snapshot: snap)
+            return report(verb: verb, detail: "收款已重新开启 / payments restarted", snapshot: snap)
         case "set_coins":
             guard let raw = request.coins, let parsed = TipCoin.parseList(raw), !parsed.isEmpty else {
-                throw TipGatewayFailure.invalid("请选择至少一个币种 / select at least one coin")
+                throw TipGatewayFailure.invalid("请至少选择一种收款币种 / choose at least one coin")
             }
             _ = try await setCoins(parsed)
             let snap = await snapshot()
-            return report(verb: verb, detail: "收款币种已更新 / enabled coins updated", snapshot: snap)
+            return report(verb: verb, detail: "收款币种已更新 / payment coins updated", snapshot: snap)
         case "configure_wallets", "sync_wallets":
             guard let wallets = request.wallets, !wallets.isEmpty else {
-                throw TipGatewayFailure.invalid("缺少归集配置 / wallet settings are required")
+                throw TipGatewayFailure.invalid("请选择收款币种并填写钱包地址 / choose a coin and enter a wallet address")
             }
             _ = try await configureWallets(wallets)
             let snap = await snapshot()
-            return report(verb: verb, detail: "归集配置已同步并强制开启自动归集 / collection settings synced with automatic collection enabled", snapshot: snap)
+            return report(verb: verb, detail: "收款钱包已保存，自动转入已开启 / wallet saved with auto-transfer enabled", snapshot: snap)
         case "self_check", "self-check", "check":
             let check = await selfCheck()
             let snap = await snapshot()
@@ -853,7 +1005,7 @@ public actor TipGatewayService {
             return report(verb: verb, detail: collect.detail, snapshot: snap, collect: collect)
         case "create_order", "create_invoice", "invoice":
             guard let amount = request.amount else {
-                throw TipGatewayFailure.invalid("缺少打赏金额 / tip amount is required")
+                throw TipGatewayFailure.invalid("请填写打赏金额 / enter the tip amount")
             }
             let orderRequest = TipOrderRequest(amount: amount, memo: request.memo,
                                                expiresInSeconds: request.expiresInSeconds,
@@ -861,20 +1013,22 @@ public actor TipGatewayService {
             let order = try await createOrder(orderRequest, payer: request.payer ?? "console",
                                               originServiceID: "console", originCommandID: nil)
             let snap = await snapshot()
-            return report(verb: verb, detail: "打赏订单已创建 / tip order created", snapshot: snap, order: order)
+            return report(verb: verb, detail: "收款订单已创建 / payment order created", snapshot: snap, order: order)
         case "order_status", "order":
             guard let orderID = request.orderId, let found = try await order(id: orderID) else {
-                throw TipGatewayFailure.notFound("未找到打赏订单 / tip order was not found")
+                throw TipGatewayFailure.notFound("未找到该笔收款记录 / payment record not found")
             }
             let snap = await snapshot()
-            return report(verb: verb, detail: "订单状态已更新 / order status refreshed", snapshot: snap, order: found)
+            return report(verb: verb, detail: "收款记录已更新 / payment record refreshed", snapshot: snap, order: found)
         case "poll":
             let poll = try await pollOnce()
             let snap = await snapshot()
-            let detail = poll.slept ? "无待支付订单，轮询已休眠 / no pending orders, poller asleep" : "轮询完成 / poll finished"
+            let detail = poll.slept
+                ? "暂无待支付的收款订单 / no payments awaiting payment right now"
+                : "最新到账已同步 / latest payments synced"
             return report(verb: verb, detail: detail, snapshot: snap, poll: poll)
         default:
-            throw TipGatewayFailure.invalid("未知操作 / unknown tipping operation")
+            throw TipGatewayFailure.invalid("暂不支持该操作 / this action is not supported")
         }
     }
 }

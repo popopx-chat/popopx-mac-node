@@ -16,9 +16,9 @@ import CryptoKit
 
 /// One product name, in one place, with no third-party branding anywhere.
 public enum TipGatewayBrand {
-    public static let displayName = "节点自托管打赏收款（Self-Hosted Tip Gateway）"
-    public static let cardLabel = "节点自托管打赏收款 / Self-Hosted Tip Gateway"
-    public static let shortName = "节点自托管打赏收款"
+    public static let displayName = "打赏收款"
+    public static let cardLabel = "打赏收款 / Tips"
+    public static let shortName = "打赏收款"
 }
 
 /// SMP service id and action names for the tipping order flow.
@@ -132,6 +132,14 @@ public enum TipCoin: String, Codable, CaseIterable, Sendable, Identifiable {
         case .usdtPolygon: return "Polygon"
         case .ltc: return "Litecoin"
         case .btc: return "Bitcoin"
+        }
+    }
+
+    public var defaultAutoCollectLimit: String {
+        switch self {
+        case .usdtTRC20, .usdtPolygon: return "100"
+        case .ltc: return "1"
+        case .btc: return "0.01"
         }
     }
 
@@ -760,9 +768,9 @@ public struct TipCoinReadinessReport: Codable, Sendable, Equatable {
         self.coin = coin
         self.readiness = readiness
         switch readiness {
-        case .ready: badge = "节点就绪"
-        case .syncing: badge = "区块同步中"
-        case .offline: badge = "离线"
+        case .ready: badge = "收款通道就绪"
+        case .syncing: badge = "正在接通"
+        case .offline: badge = "暂时离线"
         }
         self.detail = detail
     }
@@ -871,6 +879,42 @@ public struct TipCollectReport: Codable, Sendable, Equatable {
     }
 }
 
+public enum TipSetupPhase: String, Codable, Sendable, CaseIterable {
+    case idle
+    case preparing
+    case activating
+    case ready
+    case failed
+}
+
+public struct TipSetupProgress: Codable, Sendable, Equatable {
+    public var active: Bool
+    public var phase: TipSetupPhase
+    public var step: Int
+    public var totalSteps: Int
+    public var requiresAdminAuthorization: Bool
+    public var detail: String
+    public var updatedAt: Date?
+
+    public init(active: Bool = false,
+                phase: TipSetupPhase = .idle,
+                step: Int = 0,
+                totalSteps: Int = 3,
+                requiresAdminAuthorization: Bool = false,
+                detail: String = "",
+                updatedAt: Date? = nil) {
+        self.active = active
+        self.phase = phase
+        self.step = step
+        self.totalSteps = totalSteps
+        self.requiresAdminAuthorization = requiresAdminAuthorization
+        self.detail = detail
+        self.updatedAt = updatedAt
+    }
+
+    public static let idle = TipSetupProgress()
+}
+
 public struct TipGatewaySnapshot: Codable, Sendable, Equatable {
     public var available: Bool
     public var displayName: String
@@ -879,6 +923,7 @@ public struct TipGatewaySnapshot: Codable, Sendable, Equatable {
     public var stats: TipGatewayStats
     public var recent: [TipGatewayRecord]
     public var selfCheck: TipSelfCheckReport
+    public var setup: TipSetupProgress?
     public var updatedAt: Date?
 
     public init(available: Bool = false,
@@ -888,6 +933,7 @@ public struct TipGatewaySnapshot: Codable, Sendable, Equatable {
                 stats: TipGatewayStats = TipGatewayStats(),
                 recent: [TipGatewayRecord] = [],
                 selfCheck: TipSelfCheckReport = TipSelfCheckReport(),
+                setup: TipSetupProgress? = .idle,
                 updatedAt: Date? = nil) {
         self.available = available
         self.displayName = displayName
@@ -896,6 +942,7 @@ public struct TipGatewaySnapshot: Codable, Sendable, Equatable {
         self.stats = stats
         self.recent = recent
         self.selfCheck = selfCheck
+        self.setup = setup
         self.updatedAt = updatedAt
     }
 }
@@ -982,19 +1029,19 @@ public enum TipGatewayText {
     public static func invoiceBody(order: TipOrder) -> String {
         var lines = [
             TipGatewayBrand.displayName,
-            "订单 / Order: \(order.id)",
+            "订单编号 / Order: \(order.id)",
             "应付金额 / Amount: \(order.requestedAmount)",
             "有效期至 / Expires: \(TipJSON.dateString(order.expiresAt))"
         ]
         if !order.memo.isEmpty {
             lines.append("备注 / Memo: \(order.memo)")
         }
-        lines.append("请使用以下任一币种与精确金额支付 / Pay with any listed coin and exact amount:")
+        lines.append("请使用以下任一币种支付精确金额 / Pay with any listed coin using the exact amount:")
         for quote in order.quotes {
             lines.append("- \(quote.coin.rawValue): \(quote.amountDue) -> \(quote.address)")
-            lines.append("  URI: \(quote.paymentURI)")
+            lines.append("  付款链接 / Payment link: \(quote.paymentURI)")
         }
-        lines.append("付款后本节点自动确认并通过 SMP 下发签章回执 / The node confirms automatically and returns a signed receipt over SMP.")
+        lines.append("付款后系统会自动确认并发送签名回执 / After payment, the system confirms automatically and sends a signed receipt.")
         return lines.joined(separator: "\n")
     }
 
@@ -1002,21 +1049,21 @@ public enum TipGatewayText {
         [
             "感谢打赏 / Thank you for your tip",
             TipGatewayBrand.displayName,
-            "订单 / Order: \(order.id)",
+            "订单编号 / Order: \(order.id)",
             "币种 / Coin: \(receipt.coin)",
             "应付 / Due: \(receipt.amountDue)",
             "实付 / Paid: \(receipt.amountPaid)",
             "回执编号 / Receipt: \(receipt.receiptID)",
-            "签章公钥 / Signer: \(receipt.signerPublicKey)",
-            "回执已签章，可用公钥校验 / Signed receipt, verifiable with the signer key above."
+            "验证信息 / Verification: \(receipt.signerPublicKey)",
+            "回执已签名，可使用上方验证信息核验 / This receipt is signed and can be verified with the details above."
         ].joined(separator: "\n")
     }
 
     public static func statusBody(order: TipOrder) -> String {
         var lines = [
             TipGatewayBrand.displayName,
-            "订单 / Order: \(order.id)",
-            "状态 / Status: \(order.status.rawValue)",
+            "订单编号 / Order: \(order.id)",
+            "状态 / Status: \(statusLabel(order.status))",
             "应付金额 / Amount: \(order.requestedAmount)",
             "有效期至 / Expires: \(TipJSON.dateString(order.expiresAt))"
         ]
@@ -1027,5 +1074,14 @@ public enum TipGatewayText {
             lines.append("回执编号 / Receipt: \(receipt.receiptID)")
         }
         return lines.joined(separator: "\n")
+    }
+
+    private static func statusLabel(_ status: TipOrderStatus) -> String {
+        switch status {
+        case .unpaid: return "待支付 / Awaiting payment"
+        case .partial: return "部分到账 / Partially received"
+        case .paid: return "已到账 / Received"
+        case .expired: return "已过期 / Expired"
+        }
     }
 }
