@@ -178,6 +178,70 @@ final class AgentCapabilityEvaluationTests: XCTestCase {
         XCTAssertEqual(denial(decision), .grantRevoked)
     }
 
+    func testBestGrantReturnsTheOnlyUnrevokedGrant() async throws {
+        let registry = makeRegistry()
+        _ = try await registry.registerAgent(id: "agent.alpha", name: "Alpha")
+        let grant = try await registry.issueGrant(
+            agentID: "agent.alpha",
+            deviceFingerprint: "device-aaa",
+            leaseID: "lease-1",
+            capability: AgentCapability(engines: [.shadowCos], tools: ["engine.shadow_cos.briefing"])
+        )
+
+        let best = await registry.bestGrant(for: "agent.alpha")
+        XCTAssertEqual(best?.id, grant.id)
+        XCTAssertNil(best?.revokedAt)
+    }
+
+    func testBestGrantKeepsTheEarlierUnrevokedGrantWhenTheNewestIsRevoked() async throws {
+        let registry = makeRegistry()
+        _ = try await registry.registerAgent(id: "agent.alpha", name: "Alpha")
+        let earlier = try await registry.issueGrant(
+            agentID: "agent.alpha",
+            deviceFingerprint: "device-aaa",
+            leaseID: "lease-1",
+            capability: AgentCapability(engines: [.shadowCos], tools: ["engine.shadow_cos.briefing"])
+        )
+        let newer = try await registry.issueGrant(
+            agentID: "agent.alpha",
+            deviceFingerprint: "device-aaa",
+            leaseID: "lease-1",
+            capability: AgentCapability(engines: [.chronoArk], tools: ["engine.chrono_ark.seal"])
+        )
+        _ = try await registry.revokeGrant(id: newer.id)
+
+        let best = await registry.bestGrant(for: "agent.alpha")
+        XCTAssertEqual(best?.id, earlier.id)
+        XCTAssertEqual(best?.capability.version, earlier.capability.version)
+
+        let decision = await registry.evaluate(scopeRequest())
+        XCTAssertNil(denial(decision), "the earlier unrevoked grant must stay operative")
+    }
+
+    func testBestGrantReturnsNilAndEvaluationDeniesWhenEveryGrantIsRevoked() async throws {
+        let registry = makeRegistry()
+        _ = try await registry.registerAgent(id: "agent.alpha", name: "Alpha")
+        let first = try await registry.issueGrant(
+            agentID: "agent.alpha",
+            deviceFingerprint: "device-aaa",
+            leaseID: "lease-1",
+            capability: AgentCapability(engines: [.shadowCos], tools: ["engine.shadow_cos.briefing"])
+        )
+        let second = try await registry.issueGrant(
+            agentID: "agent.alpha",
+            deviceFingerprint: "device-aaa",
+            leaseID: "lease-1",
+            capability: AgentCapability(engines: [.shadowCos], tools: ["engine.shadow_cos.briefing"])
+        )
+        _ = try await registry.revokeGrant(id: first.id)
+        _ = try await registry.revokeGrant(id: second.id)
+
+        let best = await registry.bestGrant(for: "agent.alpha")
+        XCTAssertNil(best)
+        let decision = await registry.evaluate(scopeRequest())
+        XCTAssertEqual(denial(decision), .grantRevoked)
+    }
+
     func testCapabilityVersionIsAssignedByTheRegistryAndStaleBindingsDeny() async throws {
         let registry = makeRegistry()
         _ = try await registry.registerAgent(id: "agent.alpha", name: "Alpha")
